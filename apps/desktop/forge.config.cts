@@ -1,6 +1,6 @@
 import crypto from "node:crypto"
 import fs, { readdirSync } from "node:fs"
-import { cp, readdir } from "node:fs/promises"
+import { cp, readdir, rm } from "node:fs/promises"
 
 import { FuseV1Options, FuseVersion } from "@electron/fuses"
 import { MakerDeb } from "@electron-forge/maker-deb"
@@ -123,7 +123,22 @@ async function cleanSources(buildPath, _electronVersion, platform, _arch, callba
     }),
   )
 
+  // Source maps are not used at runtime, so production builds leave them out of the app, also
+  // the ones that come with the copied node_modules
+  if (!isStaging) {
+    await removeSourceMaps(buildPath)
+  }
+
   callback()
+}
+
+async function removeSourceMaps(dir: string) {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true })
+  await Promise.all(
+    entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".map"))
+      .map((entry) => rm(path.join(entry.parentPath, entry.name))),
+  )
 }
 
 const noopAfterCopy = (_buildPath, _electronVersion, _platform, _arch, callback) => callback()
