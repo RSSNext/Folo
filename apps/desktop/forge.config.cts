@@ -16,6 +16,8 @@ import yaml from "js-yaml"
 import path, { resolve } from "pathe"
 import { rimraf, rimrafSync } from "rimraf"
 
+import { checkPackagedApp, getPackagedAppPath } from "./scripts/check-package.impl"
+
 const ResolvedMakerAppImage: typeof MakerAppImage = (MakerAppImage as any).default || MakerAppImage
 const platform = process.argv.find((arg) => arg.startsWith("--platform"))?.split("=")[1]
 const mode = process.argv.find((arg) => arg.startsWith("--mode"))?.split("=")[1]
@@ -334,6 +336,18 @@ const config: ForgeConfig = {
     },
   ],
   hooks: {
+    // Fails the build if a package has cookie encryption off, or ships source maps in production
+    postPackage: async (config, { platform, outputPaths }) => {
+      for (const outputPath of outputPaths) {
+        const problems = await checkPackagedApp({
+          appPath: getPackagedAppPath({ outputPath, platform, name: config.packagerConfig.name! }),
+          allowSourceMaps: isStaging,
+        })
+        if (problems.length > 0) {
+          throw new Error(`The package in ${outputPath} failed its checks:\n${problems.join("\n")}`)
+        }
+      }
+    },
     postMake: async (_config, makeResults) => {
       const yml: {
         version?: string
