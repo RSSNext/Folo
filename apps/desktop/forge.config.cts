@@ -295,6 +295,11 @@ const config: ForgeConfig = {
     new FusesPlugin({
       version: FuseVersion.V1,
       [FuseV1Options.RunAsNode]: false,
+      // Encrypts the cookie store, which holds the session token, with a key kept by the OS
+      // (Keychain on macOS, DPAPI on Windows, the secret service on Linux). Cookies written before
+      // stay readable and are encrypted when next written. Never turn this off again: a build
+      // without it can't read the encrypted cookies, which signs every user out.
+      [FuseV1Options.EnableCookieEncryption]: true,
       [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
       [FuseV1Options.EnableNodeCliInspectArguments]: false,
       [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
