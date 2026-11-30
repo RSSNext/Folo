@@ -22,7 +22,6 @@ import manifestPlugin from "./plugins/vite/manifest"
 import { createPlatformSpecificImportPlugin } from "./plugins/vite/specific-import"
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url))
-const isCI = process.env.CI === "true" || process.env.CI === "1"
 const ROOT = resolve(__dirname, "./layer/renderer")
 
 const devPrint = (): PluginOption => ({
@@ -96,7 +95,9 @@ export default ({ mode }) => {
     build: {
       outDir: resolve(__dirname, "out/web"),
       target: "ES2022",
-      sourcemap: isCI,
+      // Everything in out/web is served publicly, by the web app's Worker and by the SSR Worker,
+      // so the build emits no source maps
+      sourcemap: false,
       rollupOptions: {
         input: {
           main: resolve(ROOT, "/index.html"),
