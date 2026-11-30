@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { clearLocalDataOfAnotherAccount } from "./clear"
+import {
+  clearLocalDataOfAnotherAccount,
+  clearLocalPersistStoreData,
+  reloadWhenAnotherTabClearsLocalData,
+} from "./clear"
 
 const mocks = vi.hoisted(() => ({
   deleteDB: vi.fn(async () => {}),
@@ -56,5 +60,52 @@ describe("clearLocalDataOfAnotherAccount", () => {
     expect(localStorage.getItem("follow:general")).toBeNull()
     expect(localStorage.getItem("follow:auth_session_token")).toBeNull()
     expect(mocks.reloadAtAppRoot).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("local data cleared with other tabs open", () => {
+  const otherTabs: BroadcastChannel[] = []
+  // The channel of the app in another tab
+  const openOtherTab = () => {
+    const channel = new BroadcastChannel("follow:local-data-cleared")
+    otherTabs.push(channel)
+    return channel
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    for (const channel of otherTabs.splice(0)) channel.close()
+  })
+
+  it("tells the other tabs, whose open database holds the deletion back", async () => {
+    const received = vi.fn()
+    openOtherTab().onmessage = received
+
+    await clearLocalPersistStoreData()
+
+    await vi.waitFor(() => expect(received).toHaveBeenCalledTimes(1))
+  })
+
+  it("reloads on the start page when another tab cleared it", async () => {
+    reloadWhenAnotherTabClearsLocalData()
+
+    openOtherTab().postMessage(null)
+
+    await vi.waitFor(() => expect(mocks.reloadAtAppRoot).toHaveBeenCalledTimes(1))
+  })
+
+  it("leaves the reload of the tab that cleared it to its caller", async () => {
+    reloadWhenAnotherTabClearsLocalData()
+    const received = vi.fn()
+    openOtherTab().onmessage = received
+
+    await clearLocalPersistStoreData()
+
+    await vi.waitFor(() => expect(received).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(mocks.reloadAtAppRoot).not.toHaveBeenCalled()
   })
 })

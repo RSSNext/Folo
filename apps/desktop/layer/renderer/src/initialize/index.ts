@@ -14,7 +14,10 @@ import { initI18n } from "~/i18n"
 import { hydrateSessionsFromLocalDb } from "~/modules/ai-chat-session"
 import { settingSyncQueue } from "~/modules/settings/helper/sync-queue"
 import { ElectronCloseEvent, ElectronShowEvent } from "~/providers/invalidate-query-provider"
-import { clearLocalDataOfAnotherAccount } from "~/store/utils/clear"
+import {
+  clearLocalDataOfAnotherAccount,
+  reloadWhenAnotherTabClearsLocalData,
+} from "~/store/utils/clear"
 
 import { appLog } from "../lib/log"
 import { initAnalytics } from "./analytics"
@@ -41,6 +44,8 @@ export const initializeApp = async () => {
     clearingForAnotherAccount = true
     void clearLocalDataOfAnotherAccount()
   })
+  // Before the database opens: from then on this tab holds back a deletion by another one
+  reloadWhenAnotherTabClearsLocalData()
 
   const dataHydratedTime = await apm("hydrateDatabaseToStore", () => {
     return hydrateDatabaseToStore({

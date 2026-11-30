@@ -8,8 +8,32 @@ import { notionLocalClient } from "~/modules/integration/notion-local"
 
 import { clearImageDimensionsDb } from "../image/db"
 
+let localDataChannel: BroadcastChannel | undefined
+// One channel object both sends and receives: it does not receive its own messages, so the tab
+// that deleted the data reloads only the way its caller asks
+const getLocalDataChannel = () => {
+  if (typeof BroadcastChannel === "undefined") return
+  localDataChannel ??= new BroadcastChannel(getStorageNS("local-data-cleared"))
+  return localDataChannel
+}
+
 export const clearLocalPersistStoreData = async () => {
   await Promise.all([deleteDB(), clearImageDimensionsDb()])
+  // The deletion waits until every tab has closed the database, and the reload that follows
+  // opens it only after the deletion. Another tab keeping it open would leave this one on the
+  // skeleton until that tab was closed, so the other tabs reload as well.
+  getLocalDataChannel()?.postMessage(null)
+}
+
+/**
+ * Reload when another tab deleted the local database (see clearLocalPersistStoreData), on the
+ * start page: the data of the page that was open is gone, and it may belong to the account
+ * before.
+ */
+export const reloadWhenAnotherTabClearsLocalData = () => {
+  const channel = getLocalDataChannel()
+  if (!channel) return
+  channel.onmessage = () => reloadAtAppRoot()
 }
 
 /**
