@@ -124,14 +124,6 @@ export const useChatError = () => {
   return store((state) => state.error)
 }
 
-/**
- * Hook to get the chat scene
- */
-export const useChatScene = () => {
-  const store = useAIChatStore()
-  return store((state) => state.scene)
-}
-
 export const useChatBlockSelector = <T>(selector: (state: Pick<BlockSlice, "blocks">) => T) => {
   const store = useAIChatStore()
   return store(useShallow((state) => selector(state)))

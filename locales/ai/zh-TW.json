@@ -121,7 +121,6 @@
   "chat.model.label": "模型：{{model}}",
   "chat.placeholder.edit_message": "編輯訊息...",
   "chat.placeholder.entry": "詢問關於此條目的任何問題...",
-  "chat.placeholder.onboarding": "輸入訊息",
   "chat.placeholder.search_context": "搜尋上下文...",
   "chat.placeholder.timeline": "詢問關於此時間軸的任何問題...",
   "chat.reasoning.calling_tool": "正在呼叫 [{{tool}}]",

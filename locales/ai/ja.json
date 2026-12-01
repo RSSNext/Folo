@@ -121,7 +121,6 @@
   "chat.model.label": "モデル: {{model}}",
   "chat.placeholder.edit_message": "メッセージを編集...",
   "chat.placeholder.entry": "このエントリーについて何でも質問してください...",
-  "chat.placeholder.onboarding": "メッセージを入力",
   "chat.placeholder.search_context": "コンテキストを検索...",
   "chat.placeholder.timeline": "このタイムラインについて何でも質問してください...",
   "chat.reasoning.calling_tool": "[{{tool}}] を呼び出し中",

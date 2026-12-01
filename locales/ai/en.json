@@ -121,7 +121,6 @@
   "chat.model.label": "Model: {{model}}",
   "chat.placeholder.edit_message": "Edit your message...",
   "chat.placeholder.entry": "Ask anything about this entry...",
-  "chat.placeholder.onboarding": "Enter your message",
   "chat.placeholder.search_context": "Search for context...",
   "chat.placeholder.timeline": "Ask anything about this timeline...",
   "chat.reasoning.calling_tool": "Calling [{{tool}}]",
