@@ -105,8 +105,11 @@ class FollowImageURLSchemeHandler: NSObject, WKURLSchemeHandler {
                 if let response = response as? HTTPURLResponse, let data = data {
                     guard !self.stoppedTasks.contains(taskID) else { return }
 
-                    // Cache the image data
-                    self.imageCache.storeImageData(toDisk: data, forKey: cacheKey)
+                    // Cache only successful responses: a cached body is served as a 200 later,
+                    // and the entry WebView retries failed images through this handler
+                    if (200..<300).contains(response.statusCode) {
+                        self.imageCache.storeImageData(toDisk: data, forKey: cacheKey)
+                    }
 
                     var newHeaders = response.allHeaderFields as? [String: String] ?? [:]
 
