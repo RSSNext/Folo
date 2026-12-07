@@ -1,3 +1,4 @@
+import type { Root, RootContent } from "hast"
 import { describe, expect, it } from "vitest"
 
 import { parseHtml } from "./html"
@@ -107,5 +108,46 @@ describe("links in plain text", () => {
     const href = "https://en.wikipedia.org/wiki/Rust_(programming_language)"
 
     expect(linkOf(`<p>See ${href}.</p>`).links).toEqual([{ href, text: href }])
+  })
+})
+
+describe("style elements in SVG and MathML", () => {
+  const styleTextsOf = (html: string) => {
+    const texts: string[][] = []
+    const walk = (node: Root | RootContent) => {
+      if (node.type === "element" && node.tagName === "style") {
+        texts.push(node.children.map((child) => (child.type === "text" ? child.value : child.type)))
+      }
+      if ("children" in node) node.children.forEach(walk)
+    }
+    walk(parseHtml(html).hastTree)
+    return texts
+  }
+
+  it("keeps an SVG style element that holds CSS text", () => {
+    const css = ".a > .b { fill: red }"
+
+    expect(
+      styleTextsOf(`<svg><style>${css}</style><rect width="1" height="1"></rect></svg>`),
+    ).toEqual([[css]])
+  })
+
+  it.each([
+    ["encoded markup", `<svg><style>&lt;img src="x"&gt;</style></svg>`],
+    ["encoded markup in a nested element", `<svg><g><style>&lt;img src="x"&gt;</style></g></svg>`],
+    [
+      "markup moved up from foreignObject",
+      `<svg><foreignObject><style><img src="x"></style></foreignObject></svg>`,
+    ],
+    ["markup moved up from a MathML element", `<math><mi><style><img src="x"></style></mi></math>`],
+    ["an element", `<svg><style><a href="https://example.com/">a</a></style></svg>`],
+  ])("drops a style element holding %s", (_, html) => {
+    expect(styleTextsOf(`<p>Text</p>${html}`)).toEqual([])
+  })
+
+  it("leaves style elements outside SVG and MathML alone", () => {
+    const css = `.a::after { content: "<" }`
+
+    expect(styleTextsOf(`<style>${css}</style><p>Text</p>`)).toEqual([[css]])
   })
 })

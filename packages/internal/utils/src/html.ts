@@ -120,6 +120,30 @@ export const applySpotlightToHast = (tree: Root, rules: SpotlightRule[]) => {
   })
 }
 
+const foreignContentTagNames = new Set(["svg", "math"])
+
+/**
+ * Remove the <style> elements inside <svg> or <math> that hold anything but CSS text. There the
+ * HTML parser reads style text as markup, and serializers such as renderToString write it
+ * unescaped, so a "<" in it becomes an element when the output is parsed again. Run it after
+ * sanitizing, which unwraps elements such as <foreignObject> and moves their children up.
+ */
+function rehypeRemoveForeignContentStyleMarkup() {
+  const isCssText = (element: Element) =>
+    element.children.every((child) => child.type === "text" && !child.value.includes("<"))
+
+  function remove(tree: Parent, inForeignContent: boolean): void {
+    tree.children = tree.children.filter((child) => {
+      if (child.type !== "element") return true
+      if (inForeignContent && child.tagName === "style" && !isCssText(child)) return false
+
+      remove(child, inForeignContent || foreignContentTagNames.has(child.tagName))
+      return true
+    })
+  }
+  return (tree: Root) => remove(tree, false)
+}
+
 /**
  * Remove the last <br> element in the tree
  */
@@ -244,6 +268,7 @@ export const parseHtml = (content: string, options?: ParseHtmlOptions) => {
   const pipeline = unified()
     .use(rehypeParse, { fragment: true })
     .use(rehypeSanitize, rehypeSchema)
+    .use(rehypeRemoveForeignContentStyleMarkup)
     .use(rehypeTrimEndBrElement)
     .use(rehypeInferDescriptionMeta)
     .use(rehypeStringify)
