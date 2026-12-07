@@ -53,6 +53,64 @@ export const getImageProxyUrl = ({
   return `${IMAGE_PROXY_URL}?url=${encodeURIComponent(url)}&width=${width ? Math.round(width) : ""}&height=${height ? Math.round(height) : ""}`
 }
 
+/**
+ * The URLs to load an image from, best first. With the image proxy, the resized copy comes first
+ * and the original is the fallback. Without it, the original comes first and the fallback is the
+ * proxy without a size: that passes the original through untransformed, for hosts the client
+ * cannot reach or that refuse its requests.
+ */
+export const getImageLoadUrls = ({
+  url,
+  width,
+  height,
+  canUseProxy,
+}: {
+  url: string
+  width?: number
+  height?: number
+  canUseProxy: boolean
+}): [primary: string, fallback: string] => {
+  if (canUseProxy) {
+    return [getImageProxyUrl({ url, width, height, canUseProxy }), url]
+  }
+  return [url, getImageProxyUrl({ url, canUseProxy: true })]
+}
+
+type ImageProxyPlan = {
+  role: string
+  limit: { SECURE_IMAGE_PROXY?: boolean }
+}
+
+/** The image proxy access last seen for an account, kept across launches. */
+export type ImageProxyAccess = {
+  userId: string
+  canUseProxy: boolean
+}
+
+/**
+ * Whether the image proxy resizes images for the signed-in user: only a plan with
+ * `SECURE_IMAGE_PROXY` gets it, and signed-out users load the originals. The role and the plans
+ * load after launch. Until both are known, the access last seen for the same account stands in,
+ * so a paying user does not load the originals first and swap them for the resized copies.
+ */
+export const resolveImageProxyAccess = ({
+  userId,
+  role,
+  plans,
+  lastAccess,
+}: {
+  userId?: string | null
+  role?: string | null
+  plans?: readonly ImageProxyPlan[] | null
+  lastAccess?: ImageProxyAccess | null
+}): boolean => {
+  if (!userId) return false
+  if (role && plans) {
+    return plans.some((plan) => plan.role === role && plan.limit.SECURE_IMAGE_PROXY === true)
+  }
+  return lastAccess?.userId === userId && lastAccess.canUseProxy
+}
+
 export const replaceImgUrlIfNeed = ({
   url,
   inBrowser,

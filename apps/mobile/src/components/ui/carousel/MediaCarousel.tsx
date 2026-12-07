@@ -12,6 +12,7 @@ import Animated, {
   withSpring,
 } from "react-native-reanimated"
 
+import { useCanUseImageProxy } from "@/src/lib/image-proxy-access"
 import { EntryGridFooter } from "@/src/modules/entry-content/EntryGridFooter"
 
 import { Image } from "../image/Image"
@@ -44,6 +45,7 @@ export const MediaCarousel = ({
   aspectRatio: number
   view: FeedViewType
 }) => {
+  const canUseProxy = useCanUseImageProxy()
   const [containerWidth, setContainerWidth] = useState(0)
   const containerHeight = Math.floor(containerWidth / aspectRatio)
   const hasMany = media.length > 1
@@ -103,9 +105,9 @@ export const MediaCarousel = ({
             const ImageItem = (
               <NativePressable
                 onPress={() => {
-                  // The proxied thumbnail is what this card shows, so the lightbox can show it from
-                  // the cache while the original loads
-                  const [, thumbnail] = getAllSources({ uri: imageUrl }, proxy)
+                  // The image this card shows is in the cache, so the lightbox can show it while the
+                  // original loads
+                  const [, thumbnail] = getAllSources({ uri: imageUrl }, proxy, canUseProxy)
                   onPreview?.(index, thumbnail)
                 }}
               >
