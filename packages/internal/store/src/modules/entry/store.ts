@@ -554,7 +554,7 @@ class EntrySyncServices {
             : undefined,
         )
 
-    // Mark feed unread dirty, so re-fetch the unread data when view feed unread entires in the next time
+    // Mark feed unread dirty, so re-fetch the unread data when view feed unread entries in the next time
     if (read === false) {
       if (typeof params.view === "number" && !params.feedId) {
         clearAllFeedUnreadDirty()

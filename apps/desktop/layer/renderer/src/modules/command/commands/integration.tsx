@@ -647,7 +647,7 @@ const useRegisterZoteroCommands = () => {
 
   // GET https://api.zotero.org/items/new?itemType=webpage
   const buildZoteroWebpageRequestBody = (entry: EntryModel) => {
-    // Zotero API only support ISO 8601 format and without millsecond
+    // Zotero API only support ISO 8601 format and without millisecond
     const accessDate = `${entry.insertedAt.toISOString().slice(0, 19)}Z`
     // should return an array, because this API endpoint also support multi-item upload
     return [
