@@ -33,11 +33,6 @@ const devPrint = (): PluginOption => ({
       console.info(
         `  ${green("➜")}  ${dim("Production debug")}: ${cyan("https://app.folo.is/__debug_proxy.html")}`,
       )
-      console.info(
-        `  ${green("➜")}  ${dim("Development debug")}: ${cyan(
-          "https://dev.folo.is/__debug_proxy.html",
-        )}`,
-      )
     }
   },
 })

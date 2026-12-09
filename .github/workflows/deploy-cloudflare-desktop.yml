@@ -2,7 +2,7 @@ name: "\u2601\ufe0f Deploy Desktop to Cloudflare"
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -47,24 +47,15 @@ jobs:
       - name: Build desktop web (SPA)
         working-directory: apps/desktop
         env:
-          VITE_WEB_URL: ${{ github.ref == 'refs/heads/dev' && 'https://dev.folo.is' || 'https://app.folo.is' }}
-          VITE_API_URL: ${{ github.ref == 'refs/heads/dev' && 'https://api.dev.folo.is' || 'https://api.folo.is' }}
+          VITE_WEB_URL: https://app.folo.is
+          VITE_API_URL: https://api.folo.is
         run: pnpm run build:web
 
       - name: Build desktop web Worker
         working-directory: apps/desktop
-        run: pnpm exec cf build ${{ github.ref == 'refs/heads/dev' && '--mode dev' || '' }}
+        run: pnpm exec cf build
 
-      - name: Deploy desktop web to Cloudflare (dev)
-        if: github.ref == 'refs/heads/dev'
-        working-directory: apps/desktop
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: pnpm exec cf deploy --prebuilt --mode dev
-
-      - name: Deploy desktop web to Cloudflare (prod)
-        if: github.ref == 'refs/heads/main'
+      - name: Deploy desktop web to Cloudflare
         working-directory: apps/desktop
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
