@@ -19,4 +19,13 @@ describe("PostHogAdapter", () => {
 
     expect(beforeSend(event)).toBe(event)
   })
+
+  it("keeps payment funnel events from every session", () => {
+    const beforeSend = createPostHogBeforeSend(0.05, () => 0.5)
+    const event = { event: "purchase_success" }
+
+    expect(beforeSend(event)).toBe(event)
+    expect(beforeSend({ event: "limit_hit" })).not.toBeNull()
+    expect(beforeSend({ event: "navigate_entry" })).toBeNull()
+  })
 })
