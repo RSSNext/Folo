@@ -333,7 +333,7 @@
   "feed_form.followed": "🎉 Followed.",
   "feed_form.free_plan_refresh": "About every {{hours}} hours on the free plan",
   "feed_form.free_plan_refresh_cta": "Get faster updates",
-  "feed_form.free_plan_refresh_reason": "No paid account follows this feed, so on the free plan it updates at most every {{hours}} hours. On paid plans every feed updates every few hours.",
+  "feed_form.free_plan_refresh_reason": "No paid account follows this feed, so on the free plan it updates at most every {{hours}} hours. On Plus it updates every {{min}}–{{max}} hours.",
   "feed_form.hide_from_timeline": "Hide from Timeline",
   "feed_form.hide_from_timeline_description": "Whether this subscription's entries are visible on your main view timeline.",
   "feed_form.private_follow": "Private Follow",

@@ -768,16 +768,24 @@ const usePolicyRows = (plans: PaymentPlan[]) => {
   if (!policy) return { rows: [], footnote: null }
 
   const isFree = (plan: PaymentPlan) => !plan.planID
+  const refreshHours = plans.map((plan) =>
+    isFree(plan) ? undefined : policy.paidFeedRefreshHours[plan.role],
+  )
+  // The plans that refresh soonest stand out, as the best value of the limits above does
+  const fastest = Math.min(...refreshHours.map((hours) => hours?.max ?? Infinity))
   return {
     rows: [
       {
         key: "refresh",
         label: t("plan.policy.refresh"),
-        values: plans.map((plan) =>
-          isFree(plan)
-            ? t("plan.policy.refresh_free", { hours: policy.freeOnlyFeedRefreshIntervalHours })
-            : t("plan.policy.refresh_paid"),
-        ),
+        values: plans.map((plan, index) => {
+          if (isFree(plan)) {
+            return t("plan.policy.refresh_free", { hours: policy.freeOnlyFeedRefreshIntervalHours })
+          }
+          const hours = refreshHours[index]
+          return hours ? t("plan.policy.refresh_range", { min: hours.min, max: hours.max }) : "—"
+        }),
+        highlights: refreshHours.map((hours) => hours?.max === fastest),
       },
       {
         key: "timeline",
@@ -906,6 +914,7 @@ const PlanComparisonTable = ({ plans }: { plans: PaymentPlan[] }) => {
                         "font-medium",
                         value === "—" && "text-text-tertiary",
                         value === "✓" && "text-green",
+                        "highlights" in row && row.highlights?.[index] && "text-accent",
                       )}
                     >
                       {value}

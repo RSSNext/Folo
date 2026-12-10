@@ -126,6 +126,12 @@ export interface BillingStatus {
   freeTranslationAllowance?: number | null
 }
 
+/** How often a plan's feeds refresh, in hours */
+export interface FeedRefreshHours {
+  min: number
+  max: number
+}
+
 /** What the free plan gives up besides the plan limits (FREE_TIER_POLICY in the server configs) */
 export interface FreeTierPolicy {
   graceDays: number
@@ -133,6 +139,8 @@ export interface FreeTierPolicy {
   freeTimelineRetentionDays: number
   paidTimelineRetentionDays: number
   paidRSSHubNamespaces: string[]
+  /** How often each paid plan's feeds refresh, by role: Plus and Pro boost what they follow */
+  paidFeedRefreshHours: Partial<Record<string, FeedRefreshHours>>
 }
 
 /** The AI chat refusal, which names no limit */

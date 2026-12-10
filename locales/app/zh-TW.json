@@ -326,7 +326,7 @@
   "feed_form.followed": "🎉 跟隨成功。",
   "feed_form.free_plan_refresh": "免費方案約每 {{hours}} 小時更新一次",
   "feed_form.free_plan_refresh_cta": "更快更新",
-  "feed_form.free_plan_refresh_reason": "沒有付費用戶跟隨這個 RSS 摘要，所以免費方案下最多每 {{hours}} 小時更新一次。付費方案下所有 RSS 摘要通常幾小時更新一次。",
+  "feed_form.free_plan_refresh_reason": "沒有付費用戶跟隨這個 RSS 摘要，所以免費方案下最多每 {{hours}} 小時更新一次。Plus 下每 {{min}}–{{max}} 小時更新一次。",
   "feed_form.hide_from_timeline": "從時間軸隱藏",
   "feed_form.hide_from_timeline_description": "開啟後，此訂閱將不再顯示在主時間軸中",
   "feed_form.private_follow": "私人跟隨",

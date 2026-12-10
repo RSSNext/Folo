@@ -7,19 +7,20 @@ import {
 import { UserRole } from "@follow/constants"
 import { useUserRole } from "@follow/store/user/hooks"
 import { tracker } from "@follow/tracker"
+import type { FreeTierPolicy } from "@follow/utils/upgrade"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect } from "react"
 import { useTranslation } from "react-i18next"
 
-import { useIsInMASReview, useIsPaymentEnabled } from "~/atoms/server-configs"
+import { useIsInMASReview, useIsPaymentEnabled, useServerConfigs } from "~/atoms/server-configs"
 import { followClient } from "~/lib/api-client"
 
 import { openPlanPage } from "./plan-selection"
 
 /**
  * An item of a feed's info row saying the free plan updates the feed only every few hours, as no
- * paid account follows it, which otherwise reads as a dead feed. Links to the plans, which update
- * it sooner.
+ * paid account follows it, which otherwise reads as a dead feed. Links to Plus, which updates it
+ * every hour or two.
  */
 export const FreePlanRefreshNote = ({ feedId }: { feedId: string }) => {
   const { t } = useTranslation()
@@ -27,6 +28,8 @@ export const FreePlanRefreshNote = ({ feedId }: { feedId: string }) => {
   const isPaymentEnabled = useIsPaymentEnabled()
   const isInMASReview = useIsInMASReview()
   const isFree = role === UserRole.Free || role === UserRole.Trial
+  const plusRefreshHours = (useServerConfigs() as { FREE_TIER_POLICY?: FreeTierPolicy } | null)
+    ?.FREE_TIER_POLICY?.paidFeedRefreshHours[UserRole.Plus] ?? { min: 1, max: 2 }
 
   const { data: hours } = useQuery({
     queryKey: ["billing", "feedRefresh", feedId],
@@ -58,7 +61,7 @@ export const FreePlanRefreshNote = ({ feedId }: { feedId: string }) => {
         </TooltipTrigger>
         <TooltipPortal>
           <TooltipContent className="max-w-72">
-            {t("feed_form.free_plan_refresh_reason", { hours })}
+            {t("feed_form.free_plan_refresh_reason", { hours, ...plusRefreshHours })}
           </TooltipContent>
         </TooltipPortal>
       </Tooltip>

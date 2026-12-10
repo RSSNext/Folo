@@ -2,7 +2,12 @@ import { UserRole, UserRoleName } from "@follow/constants"
 import { useRoleEndAt, useUserRole, useWhoami } from "@follow/store/user/hooks"
 import { tracker } from "@follow/tracker"
 import { cn } from "@follow/utils"
-import type { BillingStatus, FreeTierPolicy, PlanSelection } from "@follow/utils/upgrade"
+import type {
+  BillingStatus,
+  FeedRefreshHours,
+  FreeTierPolicy,
+  PlanSelection,
+} from "@follow/utils/upgrade"
 import type { StatusConfigs } from "@follow-app/client-sdk"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import dayjs from "dayjs"
@@ -793,6 +798,7 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
               <PlanCard
                 key={plan.planID ?? plan.name}
                 plan={plan}
+                refreshHours={policy?.paidFeedRefreshHours[plan.role]}
                 billingPeriod={billingPeriod}
                 actionType={actionType}
                 isCurrentPlan={isCurrentPlan}
@@ -1021,6 +1027,7 @@ const BillingToggle = ({
 
 const PlanCard = ({
   plan,
+  refreshHours,
   billingPeriod,
   actionType,
   isCurrentPlan,
@@ -1035,6 +1042,8 @@ const PlanCard = ({
   isPicked,
 }: {
   plan: PaymentPlan
+  /** How often the plan's feeds refresh, which its limits leave out */
+  refreshHours?: FeedRefreshHours
   billingPeriod: BillingPeriod
   actionType: PlanActionType
   isCurrentPlan: boolean
@@ -1188,6 +1197,17 @@ const PlanCard = ({
       </View>
 
       <View className="mt-4 gap-2">
+        {refreshHours ? (
+          <View className="flex-row items-center gap-3">
+            <View className="rounded-full bg-green/15 p-1">
+              <CheckLineIcon width={14} height={14} color="rgb(40, 205, 65)" />
+            </View>
+            <Text className="flex-1 text-sm text-label">{t("plan.policy.refresh")}</Text>
+            <Text className="text-sm font-medium text-secondary-label">
+              {t("plan.policy.refresh_range", { min: refreshHours.min, max: refreshHours.max })}
+            </Text>
+          </View>
+        ) : null}
         {features.map(([featureKey, value]) => {
           const formattedValue = formatFeatureValue(featureKey, value, t)
           const showValue = !(typeof value === "boolean" && value)

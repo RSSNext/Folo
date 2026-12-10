@@ -331,7 +331,7 @@
   "feed_form.followed": "🎉 フォローしました。",
   "feed_form.free_plan_refresh": "無料プランでは約 {{hours}} 時間ごとに更新",
   "feed_form.free_plan_refresh_cta": "もっと早く更新する",
-  "feed_form.free_plan_refresh_reason": "このフィードをフォローしている有料アカウントがないため、無料プランでは最大 {{hours}} 時間ごとの更新になります。有料プランではすべてのフィードが数時間ごとに更新されます。",
+  "feed_form.free_plan_refresh_reason": "このフィードをフォローしている有料アカウントがないため、無料プランでは最大 {{hours}} 時間ごとの更新になります。Plus なら {{min}}〜{{max}} 時間ごとに更新されます。",
   "feed_form.hide_from_timeline": "タイムラインから非表示",
   "feed_form.hide_from_timeline_description": "このサブスクリプションのエントリーがメインビューのタイムラインに表示されるかどうか。",
   "feed_form.private_follow": "プライベートフォロー",

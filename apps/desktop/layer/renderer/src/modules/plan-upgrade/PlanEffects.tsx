@@ -49,8 +49,13 @@ const PurchaseSuccessContent = ({ plan, dismiss }: { plan: PaymentPlan; dismiss:
         `${t(`plan.features.${key}` as "plan.features.MAX_SUBSCRIPTIONS")}: ${format(limit[key])}`,
     )
   if (policy) {
+    const refreshHours = policy.paidFeedRefreshHours[plan.role]
     items.unshift(
-      `${t("plan.policy.refresh")}: ${t("plan.policy.refresh_paid")}`,
+      ...(refreshHours
+        ? [
+            `${t("plan.policy.refresh")}: ${t("plan.policy.refresh_range", { min: refreshHours.min, max: refreshHours.max })}`,
+          ]
+        : []),
       `${t("plan.policy.timeline")}: ${t("plan.policy.days", { days: policy.paidTimelineRetentionDays })}`,
     )
   }

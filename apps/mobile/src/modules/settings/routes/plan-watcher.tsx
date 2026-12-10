@@ -1,4 +1,4 @@
-import { isFreeRole } from "@follow/constants"
+import { isFreeRole, UserRole } from "@follow/constants"
 import {
   setFreeTranslationAllowance,
   setTranslationRefusalHandler,
@@ -133,8 +133,13 @@ const describeUnlocked = (plan: PaymentPlan) => {
         `${t(`settings:plan.features.${key}` as "settings:plan.features.MAX_SUBSCRIPTIONS")}: ${format(limit[key])}`,
     )
   if (policy) {
+    const refreshHours = policy.paidFeedRefreshHours[plan.role]
     lines.unshift(
-      `${t("settings:plan.policy.refresh")}: ${t("settings:plan.policy.refresh_paid")}`,
+      ...(refreshHours
+        ? [
+            `${t("settings:plan.policy.refresh")}: ${t("settings:plan.policy.refresh_range", { min: refreshHours.min, max: refreshHours.max })}`,
+          ]
+        : []),
       `${t("settings:plan.policy.timeline")}: ${t("settings:plan.policy.days", { days: policy.paidTimelineRetentionDays })}`,
     )
   }
@@ -256,6 +261,7 @@ export const usePlanWatcher = () => {
           message: t("settings:plan.notice.grace_ended.message", {
             hours: policy?.freeOnlyFeedRefreshIntervalHours ?? 12,
             days: policy?.freeTimelineRetentionDays ?? 7,
+            ...(policy?.paidFeedRefreshHours[UserRole.Plus] ?? { min: 1, max: 2 }),
           }),
           source: "grace_ended",
           planId: "plus",
