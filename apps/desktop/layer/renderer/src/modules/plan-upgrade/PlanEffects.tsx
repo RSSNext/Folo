@@ -1,13 +1,14 @@
 import { Button } from "@follow/components/ui/button/index.js"
+import { isFreeRole } from "@follow/constants"
 import {
   setFreeTranslationAllowance,
   setTranslationRefusalHandler,
 } from "@follow/store/translation/store"
-import { useUserRole, useWhoami } from "@follow/store/user/hooks"
+import { useHasFreeTranslationTrial, useUserRole, useWhoami } from "@follow/store/user/hooks"
 import { tracker } from "@follow/tracker"
 import type { FreeTierPolicy } from "@follow/utils/upgrade"
 import { useQueryClient } from "@tanstack/react-query"
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
@@ -16,6 +17,7 @@ import { getServerConfigs, useIsPaymentEnabled } from "~/atoms/server-configs"
 import { billingStatusQueryKey, useBillingStatus } from "~/queries/billing"
 
 import { presentUpgradeRequired } from "./present-upgrade"
+import { carryOverTranslationTrial } from "./translation-trial"
 
 const UNLIMITED = Number.MAX_SAFE_INTEGER
 const lastRoleKey = (userId: string) => `folo:last-plan-role:${userId}`
@@ -89,6 +91,26 @@ export const PlanEffects = () => {
   useEffect(() => {
     setFreeTranslationAllowance(billingStatus?.freeTranslationAllowance)
   }, [billingStatus?.freeTranslationAllowance])
+
+  // A plan bought while the app runs keeps the translations the free plan's trial made. Not one
+  // seen at launch: a setting changed before the account's settings sync could hide another
+  // device's newer ones, as the settings tab syncs as a whole.
+  const hasFreeTranslationTrial = useHasFreeTranslationTrial()
+  const wasInTranslationTrialRef = useRef(false)
+  useEffect(() => {
+    if (!role) {
+      wasInTranslationTrialRef.current = false
+      return
+    }
+    if (hasFreeTranslationTrial) {
+      wasInTranslationTrialRef.current = true
+      return
+    }
+    if (wasInTranslationTrialRef.current && !isFreeRole(role)) {
+      wasInTranslationTrialRef.current = false
+      carryOverTranslationTrial()
+    }
+  }, [hasFreeTranslationTrial, role, userId])
 
   useEffect(() => {
     // A translation the plan refused, such as once the day's quota is used up, would otherwise

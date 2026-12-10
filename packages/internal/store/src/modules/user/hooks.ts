@@ -1,3 +1,4 @@
+import { isFreeRole } from "@follow/constants"
 import { tracker } from "@follow/tracker"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect } from "react"
@@ -70,6 +71,15 @@ export const useUserRole = () => {
 /** Articles a day the server's translation experiment lets this free account translate */
 export const useFreeTranslationAllowance = () =>
   useUserStore((state) => state.freeTranslationAllowance ?? 0)
+
+/**
+ * The account translates on the free plan's trial: a free role the server's experiment gives
+ * articles to. A plan that just went up may keep the old allowance until it reloads.
+ */
+export const useHasFreeTranslationTrial = () =>
+  useUserStore(
+    (state) => !!state.role && isFreeRole(state.role) && (state.freeTranslationAllowance ?? 0) > 0,
+  )
 
 const roleEndAtSelector = (state: UserStore) => state.roleEndAt
 export const useRoleEndAt = () => {

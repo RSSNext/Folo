@@ -1,10 +1,6 @@
 import { UserRole } from "@follow/constants"
 import { useRefValue } from "@follow/hooks"
-import {
-  getSettingPaidLevel,
-  isFreeTranslationTrialSetting,
-  SettingPaidLevels,
-} from "@follow/shared/settings/constants"
+import { getSettingPaidLevel, SettingPaidLevels } from "@follow/shared/settings/constants"
 import { useUserStore } from "@follow/store/user/store"
 import { EventBus } from "@follow/utils/event-bus"
 import { createAtomHooks } from "@follow/utils/jotai"
@@ -46,7 +42,7 @@ export const createSettingAtom = <T extends object>(
 
   const noopAtom = jotaiAtom(null)
 
-  const canUpdatePaidSetting = (requiredLevel: SettingPaidLevels | undefined, key: string) => {
+  const canUpdatePaidSetting = (requiredLevel?: SettingPaidLevels) => {
     if (requiredLevel === undefined) return true
     if (
       requiredLevel === SettingPaidLevels.Free ||
@@ -54,18 +50,14 @@ export const createSettingAtom = <T extends object>(
     ) {
       return true
     }
-    const { role, whoami, freeTranslationAllowance = 0 } = useUserStore.getState()
+    const { role, whoami } = useUserStore.getState()
     // The role isn't stored, so it is unknown until the session loads, or all along offline.
     // A signed-in user keeps their saved values meanwhile instead of falling back to defaults.
     if (!role) return !!whoami
-    if (role !== UserRole.Free && role !== UserRole.Trial) return true
-    return freeTranslationAllowance > 0 && isFreeTranslationTrialSetting(settingKey, key)
+    return role !== UserRole.Free && role !== UserRole.Trial
   }
   // Re-renders the setting hooks when the paid access may have changed
-  const usePaidAccessKey = () =>
-    useUserStore(
-      (state) => `${state.role}:${!!state.whoami}:${(state.freeTranslationAllowance ?? 0) > 0}`,
-    )
+  const usePaidAccessKey = () => useUserStore((state) => `${state.role}:${!!state.whoami}`)
 
   const resolveAccessibleValue = (
     key: string,
@@ -73,7 +65,7 @@ export const createSettingAtom = <T extends object>(
     defaults: Record<string, unknown>,
   ) => {
     const requiredLevel = getSettingPaidLevel(settingKey, key)
-    if (requiredLevel === undefined || canUpdatePaidSetting(requiredLevel, key)) {
+    if (requiredLevel === undefined || canUpdatePaidSetting(requiredLevel)) {
       return value
     }
     if (Object.prototype.hasOwnProperty.call(defaults, key)) {
@@ -194,7 +186,7 @@ export const createSettingAtom = <T extends object>(
     value: ReturnType<typeof getSettingsRaw>[K],
   ) => {
     const requiredLevel = getSettingPaidLevel(settingKey, String(key))
-    if (!canUpdatePaidSetting(requiredLevel, String(key))) {
+    if (!canUpdatePaidSetting(requiredLevel)) {
       return
     }
     const updated = Date.now()

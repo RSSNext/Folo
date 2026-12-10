@@ -1,3 +1,4 @@
+import { useHasFreeTranslationTrial } from "@follow/store/user/hooks"
 import { atom } from "jotai"
 
 import { createAtomHooks } from "~/lib/jotai"
@@ -21,7 +22,12 @@ export const enableShowAITranslationOnce = () => setShowAITranslationOnce(true)
 export const disableShowAITranslationOnce = () => setShowAITranslationOnce(false)
 
 export const useShowAITranslationAuto = (settings?: boolean | null) => {
-  return useGeneralSettingKey("translation") || !!settings
+  const translation = useGeneralSettingKey("translation")
+  // The free plan's translation trial translates the articles the account opens, unless it was
+  // turned off. Timelines read only the general setting, so their titles stay untranslated.
+  const freeTranslationTrial = useGeneralSettingKey("freeTranslationTrial")
+  const hasFreeTranslationTrial = useHasFreeTranslationTrial()
+  return translation || (hasFreeTranslationTrial && freeTranslationTrial) || !!settings
 }
 
 export const useShowAITranslation = (settings?: boolean | null) => {

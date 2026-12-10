@@ -8,6 +8,7 @@ export const defaultGeneralSettings: GeneralSettings = {
   appLaunchOnStartup: false,
   language: "en",
   translation: false,
+  freeTranslationTrial: true,
   translationMode: "bilingual",
   summary: true,
   actionLanguage: "default",

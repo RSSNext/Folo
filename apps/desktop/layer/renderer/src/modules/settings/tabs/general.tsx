@@ -4,7 +4,11 @@ import { useTypeScriptHappyCallback } from "@follow/hooks"
 import { ACTION_LANGUAGE_MAP } from "@follow/shared"
 import { IN_ELECTRON } from "@follow/shared/constants"
 import { START_IN_TRAY_ARGS } from "@follow/shared/desktop-launch"
-import { useFreeTranslationAllowance, useUserRole } from "@follow/store/user/hooks"
+import {
+  useFreeTranslationAllowance,
+  useHasFreeTranslationTrial,
+  useUserRole,
+} from "@follow/store/user/hooks"
 import { cn } from "@follow/utils/utils"
 import { useQuery } from "@tanstack/react-query"
 import dayjs from "dayjs"
@@ -80,17 +84,21 @@ export const SettingGeneral = () => {
     WrapEnhancedSettingTab.General,
   )
 
-  // The server's translation experiment lets some free accounts translate the articles they open
+  // The server's translation experiment lets some free accounts translate the articles they open:
+  // their own switch, on unless turned off, stands for the paid plans' one
   const freeTranslationAllowance = useFreeTranslationAllowance()
-  const role = useUserRole()
-  const isFreeTranslationTrial =
-    (role === UserRole.Free || role === UserRole.Trial) && freeTranslationAllowance > 0
-  const translationSetting = defineSettingItem("translation", {
-    label: t("general.action.translation.label"),
-    description: isFreeTranslationTrial
-      ? t("general.action.translation.free_trial", { articles: freeTranslationAllowance })
-      : t("general.action.translation.description"),
-  })
+  const hasFreeTranslationTrial = useHasFreeTranslationTrial()
+  const translationSetting = hasFreeTranslationTrial
+    ? defineSettingItem("freeTranslationTrial", {
+        label: t("general.action.translation.label"),
+        description: t("general.action.translation.free_trial", {
+          articles: freeTranslationAllowance,
+        }),
+      })
+    : defineSettingItem("translation", {
+        label: t("general.action.translation.label"),
+        description: t("general.action.translation.description"),
+      })
 
   const { ask } = useDialog()
   const reRenderKey = useGeneralSettingKey("enhancedSettings")
@@ -123,7 +131,7 @@ export const SettingGeneral = () => {
             label: t("general.action.summary.label"),
             description: t("general.action.summary.description"),
           }),
-          isFreeTranslationTrial && translationSetting
+          hasFreeTranslationTrial && translationSetting
             ? { ...translationSetting, paidLevel: SettingPaidLevels.FreeLimited }
             : translationSetting,
           TranslationModeSelector,
@@ -328,21 +336,14 @@ const TranslationModeSelector = () => {
   const translationMode = useGeneralSettingKey("translationMode")
   const role = useUserRole()
   const isPaymentEnabled = useIsPaymentEnabled()
-  const freeTranslationAllowance = useFreeTranslationAllowance()
-  const isFreeTranslationTrial =
-    (role === UserRole.Free || role === UserRole.Trial) && freeTranslationAllowance > 0
-  const disabledForRole = role === UserRole.Free && isPaymentEnabled && !isFreeTranslationTrial
+  const disabledForRole = role === UserRole.Free && isPaymentEnabled
 
   return (
     <>
       <div className="mt-4 flex items-center justify-between">
         <span className="flex shrink-0 items-center gap-1 text-sm font-medium">
           <span>{t("general.translation_mode.label")}</span>
-          <PaidBadge
-            paidLevel={
-              isFreeTranslationTrial ? SettingPaidLevels.FreeLimited : SettingPaidLevels.Basic
-            }
-          />
+          <PaidBadge paidLevel={SettingPaidLevels.Basic} />
         </span>
         <ResponsiveSelect
           size="sm"
