@@ -35,7 +35,7 @@
   "feed.unfollow.confirm_title": "Unfollow?",
   "feed.unfollow.success": "Feed unfollowed.",
   "feed_refresh.free_plan": "No paid account follows this feed, so on the free plan it updates about every {{hours}} hours.",
-  "feed_refresh.free_plan_cta": "Get real-time updates",
+  "feed_refresh.free_plan_cta": "Get faster updates",
   "image.close": "Close image",
   "image.close_hint": "Closes the image viewer",
   "image.permission_denied": "Permission to access your photo library was denied. Please enable it in your system settings.",

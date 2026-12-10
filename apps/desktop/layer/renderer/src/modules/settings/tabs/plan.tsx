@@ -776,7 +776,7 @@ const usePolicyRows = (plans: PaymentPlan[]) => {
         values: plans.map((plan) =>
           isFree(plan)
             ? t("plan.policy.refresh_free", { hours: policy.freeOnlyFeedRefreshIntervalHours })
-            : t("plan.policy.realtime"),
+            : t("plan.policy.refresh_paid"),
         ),
       },
       {

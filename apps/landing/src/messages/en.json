@@ -179,6 +179,6 @@
       "AI_CREDIT": "AI credits",
       "MAX_AI_TASKS": "AI tasks"
     },
-    "freeTierNote": "On the free plan, feeds that only free accounts follow update every 12 hours and the timeline keeps 7 days; X (Twitter) feeds need a paid plan. Paid plans update every feed in real time and keep 28 days. New accounts get the paid experience for their first 7 days."
+    "freeTierNote": "On the free plan, feeds that only free accounts follow update every 12 hours and the timeline keeps 7 days; X (Twitter) feeds need a paid plan. On paid plans every feed updates every few hours and the timeline keeps 28 days. New accounts get the paid experience for their first 7 days."
   }
 }

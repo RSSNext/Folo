@@ -134,7 +134,7 @@ const describeUnlocked = (plan: PaymentPlan) => {
     )
   if (policy) {
     lines.unshift(
-      `${t("settings:plan.policy.refresh")}: ${t("settings:plan.policy.realtime")}`,
+      `${t("settings:plan.policy.refresh")}: ${t("settings:plan.policy.refresh_paid")}`,
       `${t("settings:plan.policy.timeline")}: ${t("settings:plan.policy.days", { days: policy.paidTimelineRetentionDays })}`,
     )
   }

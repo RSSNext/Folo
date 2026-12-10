@@ -50,7 +50,7 @@ const PurchaseSuccessContent = ({ plan, dismiss }: { plan: PaymentPlan; dismiss:
     )
   if (policy) {
     items.unshift(
-      `${t("plan.policy.refresh")}: ${t("plan.policy.realtime")}`,
+      `${t("plan.policy.refresh")}: ${t("plan.policy.refresh_paid")}`,
       `${t("plan.policy.timeline")}: ${t("plan.policy.days", { days: policy.paidTimelineRetentionDays })}`,
     )
   }

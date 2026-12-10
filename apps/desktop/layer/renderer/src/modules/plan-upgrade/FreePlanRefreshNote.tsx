@@ -1,3 +1,9 @@
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipPortal,
+  TooltipTrigger,
+} from "@follow/components/ui/tooltip/index.jsx"
 import { UserRole } from "@follow/constants"
 import { useUserRole } from "@follow/store/user/hooks"
 import { tracker } from "@follow/tracker"
@@ -11,9 +17,9 @@ import { followClient } from "~/lib/api-client"
 import { openPlanPage } from "./plan-selection"
 
 /**
- * Says why a feed a free account reads updates slowly: no paid account follows it, so the free
- * plan refreshes it only every few hours, which otherwise reads as a dead feed. Offers the plans,
- * which refresh every feed in real time.
+ * An item of a feed's info row saying the free plan updates the feed only every few hours, as no
+ * paid account follows it, which otherwise reads as a dead feed. Links to the plans, which update
+ * it sooner.
  */
 export const FreePlanRefreshNote = ({ feedId }: { feedId: string }) => {
   const { t } = useTranslation()
@@ -44,18 +50,26 @@ export const FreePlanRefreshNote = ({ feedId }: { feedId: string }) => {
   if (!visible) return null
 
   return (
-    <div className="mt-2 flex items-start gap-1.5 pl-10 text-callout text-text-secondary">
-      <i className="i-mgc-time-cute-re mt-0.5 shrink-0" />
-      <span>
-        {t("feed_form.free_plan_refresh", { hours })}{" "}
-        <button
-          type="button"
-          className="font-medium text-accent hover:underline"
-          onClick={() => openPlanPage({ plan: "plus", source: "feed_refresh" })}
-        >
-          {t("feed_form.free_plan_refresh_cta")}
-        </button>
-      </span>
+    <div className="flex items-center gap-1.5">
+      <i className="i-mgc-time-cute-re" />
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger asChild>
+          <span className="cursor-default">{t("feed_form.free_plan_refresh", { hours })}</span>
+        </TooltipTrigger>
+        <TooltipPortal>
+          <TooltipContent className="max-w-72">
+            {t("feed_form.free_plan_refresh_reason", { hours })}
+          </TooltipContent>
+        </TooltipPortal>
+      </Tooltip>
+      <span className="text-text-quaternary">·</span>
+      <button
+        type="button"
+        className="font-medium text-accent hover:underline"
+        onClick={() => openPlanPage({ plan: "plus", source: "feed_refresh" })}
+      >
+        {t("feed_form.free_plan_refresh_cta")}
+      </button>
     </div>
   )
 }

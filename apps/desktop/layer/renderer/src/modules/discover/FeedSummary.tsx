@@ -40,11 +40,11 @@ export const FeedSummary: FC<FeedSummaryProps> = ({
     <div>
       <FollowSummary feed={feed} />
 
-      <div className="mt-2 flex h-6 justify-between gap-4 pl-10 text-callout">
+      <div className="mt-2 flex min-h-6 justify-between gap-4 pl-10 text-callout">
         {showSkeleton ? (
           <Skeleton className="mt-1 h-5 w-40" />
         ) : (
-          <div className="flex items-center gap-3 text-text-secondary">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-text-secondary">
             {!!analytics?.subscriptionCount && (
               <div className="flex items-center gap-1.5">
                 <i className="i-mgc-user-3-cute-re" />
@@ -79,10 +79,10 @@ export const FeedSummary: FC<FeedSummaryProps> = ({
                 <RelativeTime date={feed.updatedAt} displayAbsoluteTimeAfterDay={Infinity} />
               </div>
             ) : null}
+            {feed.type === "feed" && feed.id ? <FreePlanRefreshNote feedId={feed.id} /> : null}
           </div>
         )}
       </div>
-      {feed.type === "feed" && feed.id ? <FreePlanRefreshNote feedId={feed.id} /> : null}
     </div>
   )
 }
