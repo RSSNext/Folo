@@ -47,20 +47,19 @@ export const useSyncImageProxyAccess = () => {
   }, [userId, role, plans])
 }
 
-export const useReplaceImgUrlIfNeed = () => {
-  const canUseProxy = useCanUseImageProxy()
-
-  return useCallback(
-    (url?: string) => {
-      return replaceImgUrlIfNeedUtils({
+// Hosts that refuse the web app's own requests (by referer) load through the proxy on every plan:
+// it passes them through without a size, untransformed, which the plan's resizing doesn't cover.
+// Without it, the free plan's web app could never show them.
+export const useReplaceImgUrlIfNeed = () =>
+  useCallback(
+    (url?: string) =>
+      replaceImgUrlIfNeedUtils({
         url,
         inBrowser: WEB_BUILD,
-        canUseProxy,
-      })
-    },
-    [canUseProxy],
+        canUseProxy: true,
+      }),
+    [],
   )
-}
 
 export const useGetImageProxyUrl = () => {
   const canUseProxy = useCanUseImageProxy()

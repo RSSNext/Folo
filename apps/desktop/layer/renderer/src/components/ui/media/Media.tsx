@@ -1,4 +1,5 @@
 import { nextFrame } from "@follow/utils/dom"
+import { getImageSources } from "@follow/utils/img-proxy"
 import { cn } from "@follow/utils/utils"
 import { useForceUpdate } from "motion/react"
 import type { FC, ImgHTMLAttributes, VideoHTMLAttributes } from "react"
@@ -9,7 +10,7 @@ import { Trans, useTranslation } from "react-i18next"
 import { useEventCallback } from "usehooks-ts"
 
 import { useGeneralSettingKey } from "~/atoms/settings/general"
-import { useGetImageProxyUrl } from "~/lib/img-proxy"
+import { useCanUseImageProxy, useGetImageProxyUrl } from "~/lib/img-proxy"
 import { saveImageDimensionsToDb } from "~/store/image/db"
 
 import { ErrorBoundary } from "../../common/ErrorBoundary"
@@ -80,6 +81,7 @@ const MediaImpl: FC<MediaProps> = ({
     ...rest
   } = props
   const getImageProxyUrl = useGetImageProxyUrl()
+  const canUseProxy = useCanUseImageProxy()
 
   const ctxMediaInfo = use(MediaInfoRecordContext)
   const ctxHeight = ctxMediaInfo[src!]?.height
@@ -88,43 +90,20 @@ const MediaImpl: FC<MediaProps> = ({
   const finalHeight = height || ctxHeight
   const finalWidth = width || ctxWidth
 
-  // Define the list of available image sources, sorted by priority
+  // The image sources to try, best first. A plan without the proxy's resizing falls back on the
+  // proxy passing the original through, for hosts the app cannot reach or that refuse it.
   const imageSources = useMemo(() => {
     if (!src) return []
 
-    const sources: Array<{ url: string; type: "proxy" | "origin" }> = []
-
-    // Determine priority based on preferences
-    if (proxy && !preferOrigin) {
-      // Use proxy first
-      sources.push(
-        {
-          url: getImageProxyUrl({
-            url: src,
-            width: proxy.width || 0,
-            height: proxy.height || 0,
-          }),
-          type: "proxy",
-        },
-        { url: src, type: "origin" },
-      )
-    } else {
-      // Use original URL first
-      sources.push({ url: src, type: "origin" })
-      if (proxy) {
-        sources.push({
-          url: getImageProxyUrl({
-            url: src,
-            width: proxy.width || 0,
-            height: proxy.height || 0,
-          }),
-          type: "proxy",
-        })
-      }
-    }
-
-    return sources
-  }, [src, proxy, preferOrigin, getImageProxyUrl])
+    return getImageSources({
+      url: src,
+      width: proxy?.width || 0,
+      height: proxy?.height || 0,
+      canUseProxy,
+      useProxy: !!proxy,
+      preferOrigin,
+    })
+  }, [src, proxy, preferOrigin, canUseProxy])
 
   const [currentSourceIndex, setCurrentSourceIndex] = useState(0)
   const [isError, setIsError] = useState(false)

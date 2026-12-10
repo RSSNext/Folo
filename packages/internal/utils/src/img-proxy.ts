@@ -76,6 +76,44 @@ export const getImageLoadUrls = ({
   return [url, getImageProxyUrl({ url, canUseProxy: true })]
 }
 
+export type ImageSource = { url: string; type: "proxy" | "origin" }
+
+/**
+ * The sources the desktop and web media component tries, best first. A caller that wants no proxy
+ * gets the original alone. With the image proxy, the resized copy and the original come in the
+ * order the caller prefers. Without it, as getImageLoadUrls does on mobile, the original comes
+ * first and the proxy without a size, which passes it through untransformed, is the fallback.
+ */
+export const getImageSources = ({
+  url,
+  width,
+  height,
+  canUseProxy,
+  useProxy,
+  preferOrigin,
+}: {
+  url: string
+  width?: number
+  height?: number
+  canUseProxy: boolean
+  /** Whether the caller wants the proxy at all */
+  useProxy: boolean
+  preferOrigin?: boolean
+}): ImageSource[] => {
+  const origin: ImageSource = { url, type: "origin" }
+  if (!useProxy) return [origin]
+  if (!canUseProxy) {
+    const [, passThrough] = getImageLoadUrls({ url, canUseProxy })
+    return [origin, { url: passThrough, type: "proxy" }]
+  }
+
+  const resized: ImageSource = {
+    url: getImageProxyUrl({ url, width, height, canUseProxy }),
+    type: "proxy",
+  }
+  return preferOrigin ? [origin, resized] : [resized, origin]
+}
+
 type ImageProxyPlan = {
   role: string
   limit: { SECURE_IMAGE_PROXY?: boolean }
