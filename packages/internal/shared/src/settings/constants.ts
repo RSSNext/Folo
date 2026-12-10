@@ -53,6 +53,13 @@ export const getSettingPaidLevel = (namespace: string, key: string) => {
   return group[key as keyof typeof group]
 }
 
+/**
+ * The paid settings a free account may use while the server's translation experiment gives it
+ * articles to translate each day (freeTranslationAllowance in /billing/status)
+ */
+export const isFreeTranslationTrialSetting = (namespace: string, key: string) =>
+  namespace === "general" && (key === "translation" || key === "translationMode")
+
 const ACCENT_COLOR_MAP = {
   orange: {
     light: "#FF6B35",

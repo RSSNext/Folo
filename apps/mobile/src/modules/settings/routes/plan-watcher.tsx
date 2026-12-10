@@ -1,4 +1,7 @@
-import { setFreeTranslationAllowance } from "@follow/store/translation/store"
+import {
+  setFreeTranslationAllowance,
+  setTranslationRefusalHandler,
+} from "@follow/store/translation/store"
 import { useUserRole, useWhoami } from "@follow/store/user/hooks"
 import { tracker } from "@follow/tracker"
 import type { FreeTierPolicy } from "@follow/utils/upgrade"
@@ -7,13 +10,19 @@ import { t } from "i18next"
 import { useEffect } from "react"
 import { View } from "react-native"
 
-import { getServerConfigs, useIsPaymentEnabled } from "@/src/atoms/server-configs"
+import {
+  getIsPaymentEnabled,
+  getServerConfigs,
+  useIsPaymentEnabled,
+} from "@/src/atoms/server-configs"
 import { Text } from "@/src/components/ui/typography/Text"
 import type { DialogComponent } from "@/src/lib/dialog"
 import { Dialog } from "@/src/lib/dialog"
 import { kv } from "@/src/lib/kv"
 import { getMobileBillingProvider } from "@/src/lib/payment"
 import { queryClient } from "@/src/lib/query-client"
+import { toast } from "@/src/lib/toast"
+import { showUpgradeRequiredDialog } from "@/src/modules/dialogs/UpgradeRequiredDialog"
 
 import { billingStatusQueryKey, useBillingStatus } from "./billing-status"
 import { navigateToPlanScreen } from "./navigateToPlanScreen"
@@ -144,6 +153,19 @@ export const usePlanWatcher = () => {
   useEffect(() => {
     setFreeTranslationAllowance(status?.freeTranslationAllowance)
   }, [status?.freeTranslationAllowance])
+
+  useEffect(() => {
+    // A translation the plan refused, such as once the day's quota is used up, would otherwise
+    // just never come
+    setTranslationRefusalHandler((requirement) => {
+      if (getIsPaymentEnabled()) {
+        showUpgradeRequiredDialog({ requirement, source: "translation_limit" })
+      } else {
+        toast.info(t("settings:upgrade.title.MAX_AI_ENTRY_TRANSLATION_PER_DAY"))
+      }
+    })
+    return () => setTranslationRefusalHandler(null)
+  }, [])
 
   useEffect(() => {
     if (!userId || !role || !isPaymentEnabled) return

@@ -4,6 +4,8 @@ import { TranslationService } from "@follow/database/services/translation"
 import type { SupportedActionLanguage } from "@follow/shared"
 import { toApiSupportedActionLanguage } from "@follow/shared"
 import { checkLanguage } from "@follow/utils/language"
+import type { UpgradeRequirement } from "@follow/utils/upgrade"
+import { getUpgradeRequirement } from "@follow/utils/upgrade"
 import { create, indexedResolver, windowScheduler } from "@yornaath/batshit"
 
 import { api } from "../../context"
@@ -15,12 +17,32 @@ import { useUserStore } from "../user/store"
 import type { EntryTranslation, TranslationFieldArray, TranslationMode } from "./types"
 import { translationFields } from "./types"
 
-// Daily AI translation units the server gives a free account, as /billing/status reports them
-let freeTranslationAllowance = 0
-
-/** The apps pass on the free account's translation allowance once they know it */
+/** The apps pass on the free account's translation allowance once /billing/status reports it */
 export const setFreeTranslationAllowance = (allowance: number | null | undefined) => {
-  freeTranslationAllowance = allowance ?? 0
+  useUserStore.setState({ freeTranslationAllowance: allowance ?? 0 })
+}
+
+type TranslationRefusalHandler = (requirement: UpgradeRequirement) => void
+let translationRefusalHandler: TranslationRefusalHandler | null = null
+let lastTranslationRefusalDay: string | null = null
+
+/**
+ * The apps explain a translation the plan refused, such as one the day's quota has no room left
+ * for, which would otherwise just never come. Called once a day at most: once the quota is used
+ * up, every entry after is refused too.
+ */
+export const setTranslationRefusalHandler = (handler: TranslationRefusalHandler | null) => {
+  translationRefusalHandler = handler
+}
+
+const reportTranslationRefusal = (error: Record<string, unknown>) => {
+  const requirement = getUpgradeRequirement({ status: 402, data: error })
+  if (!requirement) return
+
+  const today = new Date().toISOString().slice(0, 10)
+  if (lastTranslationRefusalDay === today) return
+  lastTranslationRefusalDay = today
+  translationRefusalHandler?.(requirement)
 }
 
 type TranslationModel = Omit<TranslationSchema, "createdAt">
@@ -188,10 +210,17 @@ class TranslationSyncService {
 
           await readNdjsonStream<{
             id: string
-            data: Partial<Record<keyof TranslationModel, string>>
+            data?: Partial<Record<keyof TranslationModel, string>>
+            // An entry the plan refused, with what a refused request's body carries
+            error?: Record<string, unknown>
           }>(response, async (json) => {
             const key = group.keyById[json.id]
             if (!key) return
+
+            if (json.error) {
+              reportTranslationRefusal(json.error)
+              return
+            }
 
             if (this.currentMode && this.currentMode !== group.mode) return
 
@@ -238,10 +267,11 @@ class TranslationSyncService {
     target: "content" | "readabilityContent"
     mode?: TranslationMode
   }) {
-    const userRole = useUserStore.getState().role
+    const { role: userRole, freeTranslationAllowance = 0 } = useUserStore.getState()
 
-    // The free plan translates only with the allowance of the server's experiment
-    if (userRole === UserRole.Free && freeTranslationAllowance <= 0) return null
+    // The free plan translates only with the allowance of the server's experiment, and only the
+    // article being read: the titles of a timeline would use up its articles before one is opened
+    if (userRole === UserRole.Free && (freeTranslationAllowance <= 0 || !withContent)) return null
     const translationMode = mode ?? "bilingual"
     await this.ensureMode(translationMode)
 

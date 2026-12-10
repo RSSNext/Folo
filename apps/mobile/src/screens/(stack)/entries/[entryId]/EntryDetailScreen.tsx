@@ -5,7 +5,7 @@ import { entrySyncServices } from "@follow/store/entry/store"
 import { useFeedById } from "@follow/store/feed/hooks"
 import { usePrefetchEntryTranslation } from "@follow/store/translation/hooks"
 import { useAutoMarkAsRead } from "@follow/store/unread/hooks"
-import { useIsLoggedIn, useUserRole } from "@follow/store/user/hooks"
+import { useFreeTranslationAllowance, useIsLoggedIn, useUserRole } from "@follow/store/user/hooks"
 import { PortalProvider } from "@gorhom/portal"
 import { useQuery } from "@tanstack/react-query"
 import * as WebBrowser from "expo-web-browser"
@@ -260,10 +260,14 @@ const EntryContentWebViewWithContext = ({ entryId }: { entryId: string }) => {
   const showTranslationOnce = useAtomValue(showAITranslationAtom)
   const actionLanguage = useActionLanguage()
   const userRole = useUserRole()
+  // The server's translation experiment lets some free accounts translate the articles they read
+  const hasFreeTranslation = useFreeTranslationAllowance() > 0
   const showTranslation = translationSetting || showTranslationOnce
   const translationPrefetchEnabled =
     showTranslation &&
-    (userRole == null || (userRole !== UserRole.Free && userRole !== UserRole.Trial))
+    (userRole == null ||
+      (userRole !== UserRole.Free && userRole !== UserRole.Trial) ||
+      hasFreeTranslation)
   const entry = useEntry(entryId, (state) => ({
     content: state.content,
     readabilityContent: state.readabilityContent,

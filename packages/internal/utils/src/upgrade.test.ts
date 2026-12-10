@@ -182,6 +182,27 @@ describe("describeUpgrade", () => {
     expect(description).toBe('upgrade.description.limit {"plan":"Basic","limit":"30","next":"200"}')
   })
 
+  it("words the free plan's translation articles apart from the plans' translations", () => {
+    const { title, description } = describeUpgrade(
+      { feature: "MAX_AI_ENTRY_TRANSLATION_PER_DAY", limitValue: 2, role: "free" },
+      plan("Basic", { MAX_AI_ENTRY_TRANSLATION_PER_DAY: 300 }),
+      t,
+    )
+
+    expect(title).toBe('upgrade.title.MAX_AI_ENTRY_TRANSLATION_PER_DAY {"limit":"2"}')
+    expect(description).toBe(
+      'upgrade.description.translation_trial {"articles":"2","plan":"Basic"}',
+    )
+
+    expect(
+      describeUpgrade(
+        { feature: "MAX_AI_ENTRY_TRANSLATION_PER_DAY", limitValue: 300, role: "basic" },
+        plan("Plus", { MAX_AI_ENTRY_TRANSLATION_PER_DAY: Number.MAX_SAFE_INTEGER }),
+        t,
+      ).description,
+    ).toBe('upgrade.description.daily_unlimited {"plan":"Plus"}')
+  })
+
   it("says a daily allowance is unlimited on the next plan", () => {
     const { description } = describeUpgrade(
       { feature: "MAX_AI_ENTRY_SUMMARY_PER_DAY", limitValue: 30 },

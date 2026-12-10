@@ -122,7 +122,7 @@ export interface BillingStatus {
   freeTierGraceEndsAt: string | null
   /** A running monthly Stripe plan, which can switch to yearly */
   yearlySwitch: { plan: string; periodEnd: string | null } | null
-  /** Daily AI translation units of a free account, which the server's experiment may give */
+  /** Articles a day a free account may translate, which the server's experiment may give */
   freeTranslationAllowance?: number | null
 }
 
@@ -246,6 +246,19 @@ export const describeUpgrade = (
   })()
 
   const description = (() => {
+    // The free plan's translation experiment counts articles, and the plans count translations,
+    // so their numbers don't compare
+    if (
+      feature === "MAX_AI_ENTRY_TRANSLATION_PER_DAY" &&
+      typeof limit === "number" &&
+      limit > 0 &&
+      (requirement?.role === "free" || requirement?.role === "trial")
+    ) {
+      return t("upgrade.description.translation_trial", {
+        articles: formatLimit(limit),
+        plan: planName,
+      })
+    }
     if (feature === "PAID_RSSHUB_ROUTE")
       return t("upgrade.description.paid_route", { plan: planName })
     if (feature === "AI_CHAT" || feature === "MAX_AI_TASKS") {

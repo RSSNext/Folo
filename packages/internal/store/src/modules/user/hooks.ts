@@ -67,6 +67,10 @@ export const useUserRole = () => {
   return useUserStore(roleSelector)
 }
 
+/** Articles a day the server's translation experiment lets this free account translate */
+export const useFreeTranslationAllowance = () =>
+  useUserStore((state) => state.freeTranslationAllowance ?? 0)
+
 const roleEndAtSelector = (state: UserStore) => state.roleEndAt
 export const useRoleEndAt = () => {
   return useUserStore(roleEndAtSelector)
