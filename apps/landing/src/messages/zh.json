@@ -170,7 +170,6 @@
       "MAX_AI_TEXT_TO_SPEECH_PER_DAY": "语音朗读 / 天",
       "AI_MODEL_SELECTION": "AI 模型选择",
       "AI_BRING_YOUR_OWN_KEY": "自带 API Key",
-      "BOOSTS": "加速次数",
       "PRIORITY_SUPPORT": "优先支持",
       "PRIVATE_SUBSCRIPTION": "私密订阅",
       "MAX_RSSHUB_SUBSCRIPTIONS": "RSSHub 订阅数",

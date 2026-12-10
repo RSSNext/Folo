@@ -18,7 +18,6 @@ export type PricingPlanLimit = {
   INTEGRATION_SUPPORTED: boolean
   SECURE_IMAGE_PROXY: boolean
   PRIORITY_SUPPORT: boolean | string[]
-  BOOSTS: string
 }
 
 export type PricingPlan = {
@@ -68,7 +67,6 @@ const PRICING_FALLBACK: PricingPlan[] = [
       INTEGRATION_SUPPORTED: false,
       SECURE_IMAGE_PROXY: false,
       PRIORITY_SUPPORT: false,
-      BOOSTS: '0',
     },
   },
   {
@@ -96,7 +94,6 @@ const PRICING_FALLBACK: PricingPlan[] = [
       INTEGRATION_SUPPORTED: true,
       SECURE_IMAGE_PROXY: true,
       PRIORITY_SUPPORT: ['Email'],
-      BOOSTS: '0',
     },
   },
   {
@@ -125,7 +122,6 @@ const PRICING_FALLBACK: PricingPlan[] = [
       INTEGRATION_SUPPORTED: true,
       SECURE_IMAGE_PROXY: true,
       PRIORITY_SUPPORT: ['Email', 'Discord'],
-      BOOSTS: '×10',
     },
   },
   {
@@ -153,7 +149,6 @@ const PRICING_FALLBACK: PricingPlan[] = [
       INTEGRATION_SUPPORTED: true,
       SECURE_IMAGE_PROXY: true,
       PRIORITY_SUPPORT: ['Email', 'Discord'],
-      BOOSTS: '×100',
     },
   },
 ]
@@ -168,7 +163,6 @@ export const FEATURE_ORDER: Array<keyof PricingPlanLimit> = [
   'MAX_AI_TEXT_TO_SPEECH_PER_DAY',
   'AI_MODEL_SELECTION',
   'AI_BRING_YOUR_OWN_KEY',
-  'BOOSTS',
   'PRIORITY_SUPPORT',
   'PRIVATE_SUBSCRIPTION',
   'MAX_RSSHUB_SUBSCRIPTIONS',

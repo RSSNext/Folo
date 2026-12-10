@@ -819,10 +819,11 @@ const PlanComparisonTable = ({ plans }: { plans: PaymentPlan[] }) => {
   const freeTranslationArticles = useFreeTranslationAllowance()
   const hasFreeTranslationTrial = useHasFreeTranslationTrial()
 
-  // Get all unique feature keys
+  // Get all unique feature keys. Older servers still send boost points, which read as a 10× or
+  // 100× speed-up; the refresh row shows what they do.
   const allFeatureKeys = Array.from(
     new Set(plans.flatMap((plan) => Object.keys(plan.limit))),
-  ) as (keyof PaymentFeature)[]
+  ).filter((key) => key !== "BOOSTS") as (keyof PaymentFeature)[]
 
   // Filter out features that are all false/0/null
   const visibleFeatureKeys = allFeatureKeys.filter((key) =>
@@ -885,7 +886,6 @@ const PlanComparisonTable = ({ plans }: { plans: PaymentPlan[] }) => {
                           formattedValue === "—" && "text-text-tertiary",
                           formattedValue === "✓" && "text-green",
                           (value === Number.MAX_SAFE_INTEGER ||
-                            formattedValue.startsWith("×") ||
                             (featureKey === "AI_MODEL_SELECTION" &&
                               value === "high_performance")) &&
                             "text-accent",

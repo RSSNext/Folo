@@ -76,7 +76,6 @@ const PLAN_FEATURE_ORDER: Array<keyof PaymentFeature> = [
   "MAX_AI_TEXT_TO_SPEECH_PER_DAY",
   "AI_MODEL_SELECTION",
   "AI_BRING_YOUR_OWN_KEY",
-  "BOOSTS",
   "PRIORITY_SUPPORT",
   "PRIVATE_SUBSCRIPTION",
   "MAX_RSSHUB_SUBSCRIPTIONS",
@@ -1130,7 +1129,11 @@ const PlanCard = ({
   const planDescription = t(`plan.descriptions.${plan.role}` as const, { defaultValue: "" })
 
   const features = useMemo(() => {
-    const fallbackFeatureOrder = Object.keys(plan.limit || {}) as Array<keyof PaymentFeature>
+    // Older servers still send boost points, which read as a 10× or 100× speed-up; the refresh
+    // line shows what they do
+    const fallbackFeatureOrder = Object.keys(plan.limit || {}).filter(
+      (featureKey) => featureKey !== "BOOSTS",
+    ) as Array<keyof PaymentFeature>
     const orderedFeatureKeys = [
       ...PLAN_FEATURE_ORDER,
       ...fallbackFeatureOrder.filter((featureKey) => !PLAN_FEATURE_ORDER.includes(featureKey)),
