@@ -4,6 +4,7 @@ import * as WebBrowser from "expo-web-browser"
 
 import { getGeneralSettings } from "@/src/atoms/settings/general"
 
+import { openPlanLinkInApp } from "../plan-link"
 import { isWebUrl } from "../web-url"
 
 interface NativeModule {
@@ -25,6 +26,7 @@ const openWithSystem = (url: string) => {
 }
 
 export const openLink = (url: string, onDismiss?: () => void) => {
+  if (openPlanLinkInApp(url)) return
   const { openLinksInExternalApp } = getGeneralSettings()
   // The in-app browser ends the app on any other link than http(s)
   if (openLinksInExternalApp || !isWebUrl(url)) {
