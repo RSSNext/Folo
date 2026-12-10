@@ -671,6 +671,7 @@
   "plan.features.PRIVATE_SUBSCRIPTION": "私有訂閱",
   "plan.features.SECURE_IMAGE_PROXY": "安全圖片代理",
   "plan.features_heading": "功能",
+  "plan.free_translation_trial": "{{articles}} 篇",
   "plan.in_trial": "試用中",
   "plan.manage_subscription": "管理訂閱",
   "plan.manage_subscription_hint_apple": "管理：Apple 帳號 > 訂閱",

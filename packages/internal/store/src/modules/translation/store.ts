@@ -33,6 +33,8 @@ let lastTranslationRefusalDay: string | null = null
  */
 export const setTranslationRefusalHandler = (handler: TranslationRefusalHandler | null) => {
   translationRefusalHandler = handler
+  // The apps set it for each account, which may not have been told yet
+  lastTranslationRefusalDay = null
 }
 
 const reportTranslationRefusal = (error: Record<string, unknown>) => {

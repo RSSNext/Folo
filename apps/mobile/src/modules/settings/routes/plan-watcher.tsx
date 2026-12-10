@@ -180,6 +180,13 @@ export const usePlanWatcher = () => {
     // A translation the plan refused, such as once the day's quota is used up, would otherwise
     // just never come
     setTranslationRefusalHandler((requirement) => {
+      // Once a day for each account, across launches too: opening the app reopens an article
+      if (userId) {
+        const key = `plan:translation-limit-notice:${userId}`
+        const today = new Date().toISOString().slice(0, 10)
+        if (readKV(key) === today) return
+        writeKV(key, today)
+      }
       if (getIsPaymentEnabled()) {
         showUpgradeRequiredDialog({ requirement, source: "translation_limit" })
       } else {
@@ -187,7 +194,7 @@ export const usePlanWatcher = () => {
       }
     })
     return () => setTranslationRefusalHandler(null)
-  }, [])
+  }, [userId])
 
   useEffect(() => {
     if (!userId || !role || !isPaymentEnabled) return

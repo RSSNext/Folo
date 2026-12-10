@@ -3,7 +3,12 @@ import { SegmentGroup, SegmentItem } from "@follow/components/ui/segment/index.j
 import { UserRole } from "@follow/constants"
 import { DEEPLINK_SCHEME, IN_ELECTRON } from "@follow/shared"
 import { env } from "@follow/shared/env.desktop"
-import { useUserRole, useWhoami } from "@follow/store/user/hooks"
+import {
+  useFreeTranslationAllowance,
+  useHasFreeTranslationTrial,
+  useUserRole,
+  useWhoami,
+} from "@follow/store/user/hooks"
 import { tracker } from "@follow/tracker"
 import type { BillingStatus, FreeTierPolicy, PlanSelection } from "@follow/utils/upgrade"
 import { cn } from "@follow/utils/utils"
@@ -802,6 +807,9 @@ const usePolicyRows = (plans: PaymentPlan[]) => {
 const PlanComparisonTable = ({ plans }: { plans: PaymentPlan[] }) => {
   const { t } = useTranslation("settings")
   const policyRows = usePolicyRows(plans)
+  // The server's translation experiment gives this free account articles the plan list doesn't show
+  const freeTranslationArticles = useFreeTranslationAllowance()
+  const hasFreeTranslationTrial = useHasFreeTranslationTrial()
 
   // Get all unique feature keys
   const allFeatureKeys = Array.from(
@@ -851,7 +859,12 @@ const PlanComparisonTable = ({ plans }: { plans: PaymentPlan[] }) => {
                 </td>
                 {plans.map((plan) => {
                   const value = plan.limit[featureKey as keyof typeof plan.limit]
-                  const formattedValue = formatFeatureValue(featureKey, value, t)
+                  const formattedValue =
+                    hasFreeTranslationTrial &&
+                    featureKey === "MAX_AI_ENTRY_TRANSLATION_PER_DAY" &&
+                    plan.role === UserRole.Free
+                      ? t("plan.free_translation_trial", { articles: freeTranslationArticles })
+                      : formatFeatureValue(featureKey, value, t)
 
                   return (
                     <td

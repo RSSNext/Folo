@@ -711,6 +711,7 @@
   "plan.features.PRIVATE_SUBSCRIPTION": "プライベートサブスクリプション",
   "plan.features.SECURE_IMAGE_PROXY": "セキュア画像プロキシ",
   "plan.features_heading": "機能",
+  "plan.free_translation_trial": "{{articles}} 件",
   "plan.in_trial": "トライアル中",
   "plan.manage_subscription": "サブスクリプションを管理",
   "plan.manage_subscription_hint_apple": "管理：Apple Account > サブスクリプション",

@@ -711,6 +711,7 @@
   "plan.features.PRIVATE_SUBSCRIPTION": "Private Subscriptions",
   "plan.features.SECURE_IMAGE_PROXY": "Secure Image Proxy",
   "plan.features_heading": "Features",
+  "plan.free_translation_trial": "{{articles}} articles",
   "plan.in_trial": "In Trial",
   "plan.manage_subscription": "Manage Subscription",
   "plan.manage_subscription_hint_apple": "Manage: Apple Account > Subscriptions",

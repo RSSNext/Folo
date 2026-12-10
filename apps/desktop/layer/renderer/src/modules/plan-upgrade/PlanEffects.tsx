@@ -21,6 +21,7 @@ import { carryOverTranslationTrial } from "./translation-trial"
 
 const UNLIMITED = Number.MAX_SAFE_INTEGER
 const lastRoleKey = (userId: string) => `folo:last-plan-role:${userId}`
+const translationLimitNoticeKey = (userId: string) => `folo:translation-limit-notice:${userId}`
 
 const tierOf = (role: string | null | undefined) =>
   getServerConfigs()?.PAYMENT_PLAN_LIST.find((plan) => plan.role === role)?.tier ?? 0
@@ -116,12 +117,22 @@ export const PlanEffects = () => {
     // A translation the plan refused, such as once the day's quota is used up, would otherwise
     // just never come
     setTranslationRefusalHandler((requirement) => {
+      // Once a day for each account, across reloads too: a page load opens an article on its own
+      if (userId) {
+        const today = new Date().toISOString().slice(0, 10)
+        try {
+          if (localStorage.getItem(translationLimitNoticeKey(userId)) === today) return
+          localStorage.setItem(translationLimitNoticeKey(userId), today)
+        } catch {
+          // Without storage it shows once a session
+        }
+      }
       if (!presentUpgradeRequired(requirement, { source: "translation_limit" })) {
         toast.info(t("upgrade.title.MAX_AI_ENTRY_TRANSLATION_PER_DAY"))
       }
     })
     return () => setTranslationRefusalHandler(null)
-  }, [t])
+  }, [t, userId])
 
   useEffect(() => {
     if (!userId || !role || !isPaymentEnabled) return
