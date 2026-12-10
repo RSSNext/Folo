@@ -140,6 +140,10 @@ export const PricingPlans: Component<{ plans: PricingPlan[] }> = ({
         ))}
       </div>
 
+      <p className="mx-auto mt-6 max-w-4xl text-center text-sm leading-relaxed text-text-tertiary">
+        {pricingT('freeTierNote')}
+      </p>
+
       <div className="mx-auto mt-12 max-w-6xl overflow-hidden rounded-[28px] border border-border/70 bg-background/90">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[920px] border-collapse">
@@ -213,6 +217,23 @@ const BillingTab = ({
   </button>
 )
 
+/**
+ * The app's plan page with this plan and interval picked, so the choice made here survives the
+ * sign-up; the free plan just opens the app.
+ */
+const getPlanPageHref = (
+  plan: { name: string; priceInDollars: number },
+  billingPeriod: BillingPeriod,
+) => {
+  if (!plan.priceInDollars) return 'https://app.folo.is'
+  const params = new URLSearchParams({
+    plan: plan.name.toLowerCase(),
+    interval: billingPeriod === 'yearly' ? 'year' : 'month',
+    source: 'landing_pricing',
+  })
+  return `https://app.folo.is/settings/plan?${params.toString()}`
+}
+
 const PlanCard = ({
   billingPeriod,
   plan,
@@ -283,7 +304,7 @@ const PlanCard = ({
 
       <div className="mt-8">
         <Link
-          href="https://app.folo.is"
+          href={getPlanPageHref(plan, billingPeriod)}
           target="_blank"
           rel="noreferrer noopener"
         >
