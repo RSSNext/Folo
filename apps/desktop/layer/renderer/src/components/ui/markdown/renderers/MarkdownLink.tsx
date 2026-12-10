@@ -12,6 +12,7 @@ import { env } from "@follow/shared/env.desktop"
 import { feedSyncServices } from "@follow/store/feed/store"
 import { cn, parseSafeUrl, stopPropagation } from "@follow/utils"
 import { springScrollToElement } from "@follow/utils/scroller"
+import { parsePlanLink } from "@follow/utils/upgrade"
 import type { MouseEvent } from "react"
 import { use, useCallback } from "react"
 import { useTranslation } from "react-i18next"
@@ -19,6 +20,7 @@ import { toast } from "sonner"
 
 import { navigateEntry } from "~/hooks/biz/useNavigateEntry"
 import { ClipboardError, copyToClipboard } from "~/lib/clipboard"
+import { openPlanPage } from "~/modules/plan-upgrade/plan-selection"
 
 import { MarkdownRenderActionContext, MarkdownRenderContainerRefContext } from "../context"
 import { findFragmentTarget, isFragmentLink } from "./fragment-target"
@@ -68,6 +70,14 @@ export const MarkdownLink: Component<
         return
       }
 
+      // The plan page, as the onboarding entries link to it, opens in the app
+      const planSelection = populatedFullHref ? parsePlanLink(populatedFullHref) : null
+      if (planSelection) {
+        event.preventDefault()
+        openPlanPage({ ...planSelection, source: planSelection.source ?? "content_link" })
+        return
+      }
+
       if (!shareFeedInfo) {
         return
       }
@@ -80,7 +90,7 @@ export const MarkdownLink: Component<
         view,
       })
     },
-    [fragmentHref, renderContainer, scroller, shareFeedInfo],
+    [fragmentHref, populatedFullHref, renderContainer, scroller, shareFeedInfo],
   )
 
   const parseTimeStamp = isAudio(populatedFullHref)

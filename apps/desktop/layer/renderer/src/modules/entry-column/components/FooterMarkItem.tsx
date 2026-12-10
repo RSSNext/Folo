@@ -1,6 +1,7 @@
 import { FeedViewType, getView } from "@follow/constants"
 
 import { readableContentMaxWidthClassName } from "~/constants/ui"
+import { TimelineRetentionNote } from "~/modules/plan-upgrade/TimelineRetentionNote"
 
 import { FlatMarkAllReadButton } from "./mark-all-button"
 
@@ -17,12 +18,20 @@ export const FooterMarkItem = ({
       }
     : undefined
 
-  if (view === FeedViewType.SocialMedia) {
-    return <SocialMediaFooterMarkItem filter={filter} />
-  } else if (getView(view)?.gridMode || view === FeedViewType.All) {
-    return <GridFooterMarkItem filter={filter} />
-  }
-  return <CommonFooterMarkItem filter={filter} />
+  const footer =
+    view === FeedViewType.SocialMedia ? (
+      <SocialMediaFooterMarkItem filter={filter} />
+    ) : getView(view)?.gridMode || view === FeedViewType.All ? (
+      <GridFooterMarkItem filter={filter} />
+    ) : (
+      <CommonFooterMarkItem filter={filter} />
+    )
+  return (
+    <>
+      {footer}
+      <TimelineRetentionNote />
+    </>
+  )
 }
 
 interface FooterMarkItemProps {

@@ -14,9 +14,11 @@ import { useCallback, useMemo, useState } from "react"
 import { Trans, useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
+import { useIsPaymentEnabled } from "~/atoms/server-configs"
 import { useCurrentModal } from "~/components/ui/modal/stacked/hooks"
 import { followClient } from "~/lib/api-client"
 import { toastFetchError } from "~/lib/error-parser"
+import { openPlanPage } from "~/modules/plan-upgrade/plan-selection"
 
 import type { OpmlImportResult } from "./opml-import"
 import { addFollowedToImportResult, splitFollowedOpmlItems } from "./opml-import"
@@ -138,6 +140,7 @@ export const OpmlSelectionModal = ({
 
   const selectedCount = selectedItems.size
   const isQuotaExceeded = selectedCount > parsedData.remaining
+  const isPaymentEnabled = useIsPaymentEnabled()
   const quotaWarningThreshold = Math.max(1, Math.floor(parsedData.remaining * 0.8)) // 80% of quota
 
   const toggleItem = useCallback((index: string) => {
@@ -360,6 +363,17 @@ export const OpmlSelectionModal = ({
         <Button variant="outline" onClick={dismiss} disabled={importMutation.isPending}>
           {t("words.cancel", { ns: "common" })}
         </Button>
+        {isQuotaExceeded && isPaymentEnabled && (
+          <Button
+            variant="outline"
+            onClick={() => {
+              dismiss()
+              openPlanPage({ source: "opml_import" })
+            }}
+          >
+            {t("upgrade.cta.more_room", { ns: "settings" })}
+          </Button>
+        )}
         <Button
           onClick={handleImport}
           disabled={selectedItems.size === 0 || isQuotaExceeded || importMutation.isPending}

@@ -23,6 +23,7 @@ import { DebugRegistry } from "~/modules/debug/registry"
 import { EntriesProvider } from "~/modules/entry-column/context/EntriesContext"
 import { SearchCmdK } from "~/modules/panel/cmdk"
 import { CmdNTrigger } from "~/modules/panel/cmdn"
+import { PlanEffects } from "~/modules/plan-upgrade/PlanEffects"
 import { AppNotificationContainer } from "~/modules/upgrade/lazy/index"
 
 import { SubscriptionColumnContainer } from "./subscription-column/SubscriptionColumn"
@@ -210,6 +211,7 @@ export function MainDestopLayout() {
 
       <SearchCmdK />
       <CmdNTrigger />
+      {user && <PlanEffects />}
     </RootContainer>
   )
 }

@@ -15,6 +15,14 @@ import { useUserStore } from "../user/store"
 import type { EntryTranslation, TranslationFieldArray, TranslationMode } from "./types"
 import { translationFields } from "./types"
 
+// Daily AI translation units the server gives a free account, as /billing/status reports them
+let freeTranslationAllowance = 0
+
+/** The apps pass on the free account's translation allowance once they know it */
+export const setFreeTranslationAllowance = (allowance: number | null | undefined) => {
+  freeTranslationAllowance = allowance ?? 0
+}
+
 type TranslationModel = Omit<TranslationSchema, "createdAt">
 type TranslationBatchRequest = Parameters<ReturnType<typeof api>["ai"]["translationBatch"]>[0]
 
@@ -232,7 +240,8 @@ class TranslationSyncService {
   }) {
     const userRole = useUserStore.getState().role
 
-    if (userRole === UserRole.Free) return null
+    // The free plan translates only with the allowance of the server's experiment
+    if (userRole === UserRole.Free && freeTranslationAllowance <= 0) return null
     const translationMode = mode ?? "bilingual"
     await this.ensureMode(translationMode)
 

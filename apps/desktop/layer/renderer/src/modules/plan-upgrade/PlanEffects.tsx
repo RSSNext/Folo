@@ -1,0 +1,110 @@
+import { Button } from "@follow/components/ui/button/index.js"
+import { setFreeTranslationAllowance } from "@follow/store/translation/store"
+import { useUserRole, useWhoami } from "@follow/store/user/hooks"
+import { tracker } from "@follow/tracker"
+import type { FreeTierPolicy } from "@follow/utils/upgrade"
+import { useQueryClient } from "@tanstack/react-query"
+import { useEffect } from "react"
+import { useTranslation } from "react-i18next"
+
+import type { PaymentPlan } from "~/atoms/server-configs"
+import { getServerConfigs, useIsPaymentEnabled } from "~/atoms/server-configs"
+import { billingStatusQueryKey, useBillingStatus } from "~/queries/billing"
+
+const UNLIMITED = Number.MAX_SAFE_INTEGER
+const lastRoleKey = (userId: string) => `folo:last-plan-role:${userId}`
+
+const tierOf = (role: string | null | undefined) =>
+  getServerConfigs()?.PAYMENT_PLAN_LIST.find((plan) => plan.role === role)?.tier ?? 0
+
+const PurchaseSuccessContent = ({ plan, dismiss }: { plan: PaymentPlan; dismiss: () => void }) => {
+  const { t } = useTranslation("settings")
+  const policy = (getServerConfigs() as { FREE_TIER_POLICY?: FreeTierPolicy } | null)
+    ?.FREE_TIER_POLICY
+  const limit = plan.limit as Record<string, unknown>
+  const format = (value: unknown) =>
+    typeof value === "number"
+      ? value >= UNLIMITED
+        ? t("rsshub.table.unlimited")
+        : new Intl.NumberFormat().format(value)
+      : ""
+  const items = [
+    "MAX_SUBSCRIPTIONS",
+    "MAX_RSSHUB_SUBSCRIPTIONS",
+    "MAX_AI_ENTRY_SUMMARY_PER_DAY",
+    "MAX_AI_ENTRY_TRANSLATION_PER_DAY",
+  ]
+    .filter((key) => typeof limit[key] === "number" && (limit[key] as number) > 0)
+    .map(
+      (key) =>
+        `${t(`plan.features.${key}` as "plan.features.MAX_SUBSCRIPTIONS")}: ${format(limit[key])}`,
+    )
+  if (policy) {
+    items.unshift(
+      `${t("plan.policy.refresh")}: ${t("plan.policy.realtime")}`,
+      `${t("plan.policy.timeline")}: ${t("plan.policy.days", { days: policy.paidTimelineRetentionDays })}`,
+    )
+  }
+
+  return (
+    <div className="flex w-[400px] max-w-full flex-col gap-4 p-1">
+      <div className="space-y-2">
+        <h2 className="flex items-center gap-2 text-base font-semibold text-text">
+          <i className="i-mgc-celebrate-cute-re text-accent" />
+          {t("plan.success.title", { plan: plan.name })}
+        </h2>
+        <p className="text-sm text-text-secondary">{t("plan.success.unlocked")}</p>
+        <ul className="list-inside list-disc space-y-1 text-sm text-text-secondary">
+          {items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      </div>
+      <div className="flex justify-end">
+        <Button onClick={dismiss}>{t("plan.success.cta")}</Button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A plan that went up, however it was bought (Stripe's checkout, a store, another device), gets a
+ * welcome listing what it unlocked, wherever the user is when the app notices.
+ */
+export const PlanEffects = () => {
+  const userId = useWhoami()?.id
+  const role = useUserRole()
+  const isPaymentEnabled = useIsPaymentEnabled()
+  const queryClient = useQueryClient()
+  const { data: billingStatus } = useBillingStatus()
+
+  useEffect(() => {
+    setFreeTranslationAllowance(billingStatus?.freeTranslationAllowance)
+  }, [billingStatus?.freeTranslationAllowance])
+
+  useEffect(() => {
+    if (!userId || !role || !isPaymentEnabled) return
+
+    let previous: string | null = null
+    try {
+      previous = localStorage.getItem(lastRoleKey(userId))
+      localStorage.setItem(lastRoleKey(userId), role)
+    } catch {
+      return
+    }
+    // The first sight of an account only records its plan
+    if (!previous || previous === role || tierOf(role) <= tierOf(previous)) return
+
+    const plan = getServerConfigs()?.PAYMENT_PLAN_LIST.find((item) => item.role === role)
+    if (!plan) return
+    tracker.purchaseSuccess({ plan: plan.planID ?? role, previousRole: previous })
+    void queryClient.invalidateQueries({ queryKey: billingStatusQueryKey })
+    window.presentModal({
+      title: "",
+      content: ({ dismiss }) => <PurchaseSuccessContent plan={plan} dismiss={dismiss} />,
+      clickOutsideToDismiss: true,
+    })
+  }, [isPaymentEnabled, queryClient, role, userId])
+
+  return null
+}

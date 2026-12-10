@@ -5,6 +5,8 @@ import { createRoot } from "react-dom/client"
 import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest"
 
+import { takePendingPlanSelection } from "~/modules/plan-upgrade/plan-selection"
+
 import { Component as SettingsLayout } from "./layout"
 
 const { showSettingsMock } = vi.hoisted(() => ({ showSettingsMock: vi.fn() }))
@@ -50,6 +52,19 @@ describe("settings route", () => {
     })
     return router
   }
+
+  test("keeps the plan and interval a plan link picks for the plan page", async () => {
+    await renderAt("/settings/plan?plan=plus&interval=month")
+
+    expect(showSettingsMock).toHaveBeenCalledWith("plan")
+    expect(takePendingPlanSelection()).toEqual({
+      plan: "plus",
+      interval: "month",
+      source: "plan_link",
+    })
+    // Read once
+    expect(takePendingPlanSelection()).toBeNull()
+  })
 
   test("opens the settings tab from the URL over the main view", async () => {
     const router = await renderAt("/settings/plan")

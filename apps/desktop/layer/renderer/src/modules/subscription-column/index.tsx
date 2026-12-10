@@ -28,7 +28,8 @@ import { useBackHome } from "~/hooks/biz/useNavigateEntry"
 import { useReduceMotion } from "~/hooks/biz/useReduceMotion"
 import { parseView, useRouteParamsSelector } from "~/hooks/biz/useRouteParams"
 import { useTimelineList } from "~/hooks/biz/useTimelineList"
-import { useSettingModal } from "~/modules/settings/modal/useSettingModal"
+import { openPlanPage } from "~/modules/plan-upgrade/plan-selection"
+import { PlanNotice } from "~/modules/plan-upgrade/PlanNotice"
 
 import { WindowUnderBlur } from "../../components/ui/background"
 import { COMMAND_ID } from "../command/commands/id"
@@ -167,6 +168,7 @@ export function SubscriptionColumn({
       <div className="relative mb-2 mt-3">
         <TabsRow />
       </div>
+      <PlanNotice />
       <SubscriptionLimitNotice />
       <div
         className={cn("relative mt-1 flex size-full", !shouldFreeUpSpace && "overflow-hidden")}
@@ -268,15 +270,18 @@ const TabsRow: FC = () => {
   )
 }
 
+// Sign-up's starter subscriptions, which the server leaves out of the RSSHub limit
+const STARTER_SUBSCRIPTION_CATEGORY = "Recommended"
+
 const SubscriptionLimitNotice: FC = () => {
   const feedSubscriptions = useAllFeedSubscription()
   const { feedLimit, rsshubLimit } = useUserSubscriptionLimit()
-  const openSettings = useSettingModal()
   const isInMASReview = useIsInMASReview()
 
   const feedIds = useMemo(
     () =>
       feedSubscriptions
+        .filter((subscription) => subscription?.category !== STARTER_SUBSCRIPTION_CATEGORY)
         .map((subscription) => subscription?.feedId)
         .filter((feedId): feedId is string => typeof feedId === "string" && feedId.length > 0),
     [feedSubscriptions],
@@ -293,8 +298,9 @@ const SubscriptionLimitNotice: FC = () => {
     }, 0)
   }, [feeds])
 
-  const exceededFeed = typeof feedLimit === "number" && feedCount > feedLimit
-  const exceededRSSHub = typeof rsshubLimit === "number" && rsshubCount > rsshubLimit
+  // At the limit already blocks the next follow, so the notice shows from there
+  const exceededFeed = typeof feedLimit === "number" && feedCount >= feedLimit
+  const exceededRSSHub = typeof rsshubLimit === "number" && rsshubCount >= rsshubLimit
   if (!exceededFeed && !exceededRSSHub) {
     return null
   }
@@ -305,7 +311,9 @@ const SubscriptionLimitNotice: FC = () => {
   return (
     <button
       type="button"
-      onClick={() => openSettings("plan")}
+      onClick={() =>
+        openPlanPage({ source: exceededRSSHub ? "MAX_RSSHUB_SUBSCRIPTIONS" : "MAX_SUBSCRIPTIONS" })
+      }
       className="my-1 flex items-start gap-2 border-red/30 bg-red/10 px-1.5 py-2 text-left text-xs leading-snug text-red transition-colors hover:border-red hover:bg-red/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-red/40"
     >
       <span className="ml-1 text-lg">😢</span>
