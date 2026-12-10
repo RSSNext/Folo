@@ -329,6 +329,8 @@
   "feed_form.fill_default": "入力する",
   "feed_form.follow": "フォロー",
   "feed_form.followed": "🎉 フォローしました。",
+  "feed_form.free_plan_refresh": "このフィードをフォローしている有料アカウントがないため、無料プランでは約 {{hours}} 時間ごとに更新されます。",
+  "feed_form.free_plan_refresh_cta": "リアルタイムで更新する",
   "feed_form.hide_from_timeline": "タイムラインから非表示",
   "feed_form.hide_from_timeline_description": "このサブスクリプションのエントリーがメインビューのタイムラインに表示されるかどうか。",
   "feed_form.private_follow": "プライベートフォロー",

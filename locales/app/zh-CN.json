@@ -329,6 +329,8 @@
   "feed_form.fill_default": "填充",
   "feed_form.follow": "订阅",
   "feed_form.followed": "🎉 订阅成功",
+  "feed_form.free_plan_refresh": "这个订阅源没有付费用户订阅，免费版约每 {{hours}} 小时更新一次。",
+  "feed_form.free_plan_refresh_cta": "获取实时更新",
   "feed_form.hide_from_timeline": "在时间线上隐藏",
   "feed_form.hide_from_timeline_description": "开启后，此订阅将不再显示在主时间线中",
   "feed_form.private_follow": "私密订阅",

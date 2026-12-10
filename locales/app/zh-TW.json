@@ -324,6 +324,8 @@
   "feed_form.fill_default": "填充",
   "feed_form.follow": "跟隨",
   "feed_form.followed": "🎉 跟隨成功。",
+  "feed_form.free_plan_refresh": "這個 RSS 摘要沒有付費用戶跟隨，免費方案約每 {{hours}} 小時更新一次。",
+  "feed_form.free_plan_refresh_cta": "取得即時更新",
   "feed_form.hide_from_timeline": "從時間軸隱藏",
   "feed_form.hide_from_timeline_description": "開啟後，此訂閱將不再顯示在主時間軸中",
   "feed_form.private_follow": "私人跟隨",

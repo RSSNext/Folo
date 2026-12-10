@@ -49,6 +49,7 @@ import { useSetModalScreenOptions } from "@/src/lib/navigation/ScreenOptionsCont
 import { toast } from "@/src/lib/toast"
 import { FeedSummary } from "@/src/modules/discover/FeedSummary"
 import { FollowStateView } from "@/src/modules/feed/FollowStateView"
+import { FreePlanRefreshNote } from "@/src/modules/feed/FreePlanRefreshNote"
 import { FeedViewSelector } from "@/src/modules/feed/view-selector"
 import { navigateToPlanScreen } from "@/src/modules/settings/routes/navigateToPlanScreen"
 import { accentColor, useColor } from "@/src/theme/colors"
@@ -342,6 +343,7 @@ function FollowImpl(props: { feedId: string; defaultView?: FeedViewType }) {
               </View>
             ) : null}
           </View>
+          {feed.id ? <FreePlanRefreshNote feedId={feed.id} /> : null}
         </FeedSummary>
       </GroupedInsetListCard>
       {isSubscribed && (

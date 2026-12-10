@@ -34,6 +34,8 @@
   "feed.unfollow.confirm_description": "このフィードは購読一覧から削除されます。",
   "feed.unfollow.confirm_title": "フォローを解除しますか？",
   "feed.unfollow.success": "フィードのフォローを解除しました。",
+  "feed_refresh.free_plan": "このフィードをフォローしている有料アカウントがないため、無料プランでは約 {{hours}} 時間ごとに更新されます。",
+  "feed_refresh.free_plan_cta": "リアルタイムで更新する",
   "image.close": "画像を閉じる",
   "image.close_hint": "画像ビューアを閉じます",
   "image.permission_denied": "写真ライブラリへのアクセスが拒否されました。システム設定で許可してください。",

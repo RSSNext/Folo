@@ -34,6 +34,8 @@
   "feed.unfollow.confirm_description": "此操作会将该订阅源从你的订阅列表中移除。",
   "feed.unfollow.confirm_title": "取消订阅？",
   "feed.unfollow.success": "已取消订阅该订阅源。",
+  "feed_refresh.free_plan": "这个订阅源没有付费用户订阅，免费版约每 {{hours}} 小时更新一次。",
+  "feed_refresh.free_plan_cta": "获取实时更新",
   "image.close": "关闭图片",
   "image.close_hint": "关闭图片查看器",
   "image.permission_denied": "相册访问权限已被拒绝，请在系统设置中开启。",

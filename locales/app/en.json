@@ -331,6 +331,8 @@
   "feed_form.fill_default": "Fill",
   "feed_form.follow": "Follow",
   "feed_form.followed": "🎉 Followed.",
+  "feed_form.free_plan_refresh": "No paid account follows this feed, so on the free plan it updates about every {{hours}} hours.",
+  "feed_form.free_plan_refresh_cta": "Get real-time updates",
   "feed_form.hide_from_timeline": "Hide from Timeline",
   "feed_form.hide_from_timeline_description": "Whether this subscription's entries are visible on your main view timeline.",
   "feed_form.private_follow": "Private Follow",

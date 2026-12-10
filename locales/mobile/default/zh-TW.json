@@ -34,6 +34,8 @@
   "feed.unfollow.confirm_description": "此操作會將這個 RSS 摘要從你的訂閱中移除。",
   "feed.unfollow.confirm_title": "取消跟隨？",
   "feed.unfollow.success": "已取消跟隨此 RSS 摘要。",
+  "feed_refresh.free_plan": "這個 RSS 摘要沒有付費用戶跟隨，免費方案約每 {{hours}} 小時更新一次。",
+  "feed_refresh.free_plan_cta": "取得即時更新",
   "image.close": "關閉圖片",
   "image.close_hint": "關閉圖片檢視器",
   "image.permission_denied": "相簿存取權限已被拒絕，請在系統設定中開啟。",

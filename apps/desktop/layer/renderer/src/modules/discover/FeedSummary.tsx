@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next"
 import { RelativeTime } from "~/components/ui/datetime"
 
 import { FollowSummary } from "../feed/feed-summary"
+import { FreePlanRefreshNote } from "../plan-upgrade/FreePlanRefreshNote"
 
 export interface FeedSummaryProps {
   feed: FeedModel | ListModel
@@ -81,6 +82,7 @@ export const FeedSummary: FC<FeedSummaryProps> = ({
           </div>
         )}
       </div>
+      {feed.type === "feed" && feed.id ? <FreePlanRefreshNote feedId={feed.id} /> : null}
     </div>
   )
 }
