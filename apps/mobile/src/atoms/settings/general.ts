@@ -2,6 +2,7 @@ import { defaultGeneralSettings } from "@follow/shared/settings/defaults"
 import type { GeneralSettings } from "@follow/shared/settings/interface"
 import type { FetchEntriesPropsSettings } from "@follow/store/entry/types"
 import { getEffectiveEntrySortOrder } from "@follow/store/entry/utils"
+import { useHasFreeTranslationTrial } from "@follow/store/user/hooks"
 import type { SupportedLanguages } from "@follow-app/client-sdk"
 import { useMemo } from "react"
 
@@ -30,6 +31,16 @@ export const {
 
   settingAtom: __generalSettingAtom,
 } = createSettingAtom("general", createDefaultGeneralSettings)
+
+/**
+ * Whether the reader translates the articles the account opens on the free plan's translation
+ * trial: on unless turned off. Timelines read only the paid plans' setting.
+ */
+export const useFreeTranslationTrialOn = () => {
+  const hasFreeTranslationTrial = useHasFreeTranslationTrial()
+  const freeTranslationTrial = useGeneralSettingKey("freeTranslationTrial")
+  return hasFreeTranslationTrial && freeTranslationTrial
+}
 
 /** Device-local general settings: every other general setting syncs to the account. */
 export const generalLocalOnlyKeys: (keyof GeneralSettings)[] = [

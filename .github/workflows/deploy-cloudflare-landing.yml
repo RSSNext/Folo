@@ -2,7 +2,7 @@ name: "\u2601\ufe0f Deploy Landing to Cloudflare"
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   workflow_dispatch:
     inputs:
       confirm_production_deploy:
@@ -49,40 +49,19 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --child-concurrency=1
 
-      - name: Resolve deployment target
-        id: target
+      - name: Check manual production deploy confirmation
+        if: github.event_name == 'workflow_dispatch'
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            if [[ "${{ inputs.confirm_production_deploy }}" != "true" ]]; then
-              echo "Manual production deploy was not confirmed." >&2
-              exit 1
-            fi
-
-            echo "environment=prod" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [[ "${{ inputs.confirm_production_deploy }}" != "true" ]]; then
+            echo "Manual production deploy was not confirmed." >&2
+            exit 1
           fi
 
-          if [[ "${{ github.ref }}" == "refs/heads/dev" ]]; then
-            echo "environment=dev" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          echo "environment=prod" >> "$GITHUB_OUTPUT"
-
-      # vinext build runs the Vite build that writes cf Build Output. A dev build records the dev mode.
+      # vinext build runs the Vite build that writes cf Build Output.
       - name: Build Landing Worker
-        run: pnpm exec turbo run @follow/landing#cf:build ${{ steps.target.outputs.environment == 'dev' && '-- --mode dev' || '' }}
+        run: pnpm exec turbo run @follow/landing#cf:build
 
-      - name: Deploy Landing to Cloudflare (dev)
-        if: steps.target.outputs.environment == 'dev'
-        working-directory: apps/landing
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: pnpm exec cf deploy --prebuilt --mode dev
-
-      - name: Deploy Landing to Cloudflare (prod)
-        if: steps.target.outputs.environment == 'prod'
+      - name: Deploy Landing to Cloudflare
         working-directory: apps/landing
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

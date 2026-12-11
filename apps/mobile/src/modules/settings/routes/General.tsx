@@ -1,4 +1,5 @@
 import { ACTION_LANGUAGE_KEYS } from "@follow/shared"
+import { useFreeTranslationAllowance, useHasFreeTranslationTrial } from "@follow/store/user/hooks"
 import { useQuery } from "@tanstack/react-query"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
@@ -173,6 +174,11 @@ export const GeneralScreen: NavigationControllerView = () => {
 
   const translation = useGeneralSettingKey("translation")
   const isTranslationLocked = useGeneralPaidSettingLocked("translation")
+  // The server's translation experiment lets some free accounts translate the articles they open:
+  // their own switch, on unless turned off, stands for the paid plans' one
+  const hasFreeTranslationTrial = useHasFreeTranslationTrial()
+  const freeTranslationAllowance = useFreeTranslationAllowance()
+  const freeTranslationTrial = useGeneralSettingKey("freeTranslationTrial")
   const summary = useGeneralSettingKey("summary")
   const autoGroup = useGeneralSettingKey("autoGroup")
   const hideAllReadSubscriptions = useGeneralSettingKey("hideAllReadSubscriptions")
@@ -218,20 +224,37 @@ export const GeneralScreen: NavigationControllerView = () => {
             }}
           />
         </GroupedInsetListCell>
-        <PaidSettingCell
-          label={t("general.action.translation.label")}
-          description={t("general.action.translation.description")}
-          locked={isTranslationLocked}
-        >
-          <Switch
-            size="sm"
-            value={translation}
-            disabled={isTranslationLocked}
-            onValueChange={(value) => {
-              setGeneralSetting("translation", value)
-            }}
-          />
-        </PaidSettingCell>
+        {hasFreeTranslationTrial ? (
+          <GroupedInsetListCell
+            label={t("general.action.translation.label")}
+            description={t("general.action.translation.free_trial", {
+              articles: freeTranslationAllowance,
+            })}
+          >
+            <Switch
+              size="sm"
+              value={freeTranslationTrial}
+              onValueChange={(value) => {
+                setGeneralSetting("freeTranslationTrial", value)
+              }}
+            />
+          </GroupedInsetListCell>
+        ) : (
+          <PaidSettingCell
+            label={t("general.action.translation.label")}
+            description={t("general.action.translation.description")}
+            locked={isTranslationLocked}
+          >
+            <Switch
+              size="sm"
+              value={translation}
+              disabled={isTranslationLocked}
+              onValueChange={(value) => {
+                setGeneralSetting("translation", value)
+              }}
+            />
+          </PaidSettingCell>
+        )}
         <TranslationModeSetting />
         <LanguageSetting settingKey="actionLanguage" />
       </GroupedInsetListCard>

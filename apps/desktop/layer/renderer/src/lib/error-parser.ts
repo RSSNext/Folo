@@ -1,5 +1,6 @@
 import type { AuthClientError } from "@follow/utils/auth-error"
 import { describeAuthError } from "@follow/utils/auth-error"
+import { getUpgradeRequirement } from "@follow/utils/upgrade"
 import { cn } from "@follow/utils/utils"
 import { ExceptionCodeMap, FollowAPIError } from "@follow-app/client-sdk"
 import { t } from "i18next"
@@ -9,10 +10,10 @@ import type { ExternalToast } from "sonner"
 import { toast } from "sonner"
 
 import { getApiUnreachable } from "~/atoms/api-connection"
-import { getIsPaymentEnabled } from "~/atoms/server-configs"
 import { CopyButton } from "~/components/ui/button/CopyButton"
 import { Markdown } from "~/components/ui/markdown/Markdown"
 import { DebugRegistry } from "~/modules/debug/registry"
+import { presentUpgradeRequired } from "~/modules/plan-upgrade/present-upgrade"
 
 // How fetch fails when no answer came back, offline or with the API down: each browser words it
 // its own way, and a request the main process made for the window comes back as "fetch failed"
@@ -194,25 +195,15 @@ export const toastFetchError = (
   const detail =
     code === ExceptionCodeMap.UnprocessableContent && serverMessage !== message ? serverMessage : ""
 
+  // The plan refused the request: say which limit and offer the plan that lifts it
+  if (status === 402 && presentUpgradeRequired(getUpgradeRequirement(error))) {
+    return
+  }
+
   if (!_reason) {
     const title = _title || message || t("common:error_screen.unknown")
     toastOptions.description = _title ? detail || message : detail
-    const isPaymentEnabled = getIsPaymentEnabled()
-    const needUpgradeError = status && isPaymentEnabled ? status === 402 : false
-    if (needUpgradeError) {
-      toastOptions.description = t("request_error.upgrade_required")
-    }
-    return toast.error(title, {
-      ...toastOptions,
-      action: needUpgradeError
-        ? {
-            label: t("settings:subscription.actions.upgrade"),
-            onClick: () => {
-              window.router.showSettings({ tab: "plan" })
-            },
-          }
-        : undefined,
-    })
+    return toast.error(title, toastOptions)
   } else {
     return toast.error(message || _title, {
       duration: 5000,

@@ -113,7 +113,7 @@ export const SettingAbout = () => {
     window.open(`https://folo.is/${path}`, "_blank")
   }
 
-  const handleOpenAiOnboarding = () => {
+  const handleOpenAppTip = () => {
     present({
       title: t("about.appTip"),
       content: () => <AppTipModalContent />,
@@ -245,7 +245,7 @@ export const SettingAbout = () => {
         </button>
         <button
           type="button"
-          onClick={handleOpenAiOnboarding}
+          onClick={handleOpenAppTip}
           className="group flex w-full items-center justify-between rounded-lg p-3 text-left transition-all hover:bg-fill-secondary hover:shadow-sm"
         >
           <div>

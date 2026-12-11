@@ -2,6 +2,12 @@ export interface GeneralSettings {
   appLaunchOnStartup: boolean
   language: string
   translation: boolean
+  /**
+   * Whether the free plan's translation trial translates the articles the account opens, while
+   * the server gives it articles to translate each day (freeTranslationAllowance in
+   * /billing/status). On unless turned off; paid plans use `translation`.
+   */
+  freeTranslationTrial: boolean
   translationMode: "bilingual" | "translation-only"
   summary: boolean
   actionLanguage: string

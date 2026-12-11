@@ -37,6 +37,7 @@ import { getNewIssueUrl } from "~/lib/issues"
 import { UrlBuilder } from "~/lib/url-builder"
 import { FeedIcon } from "~/modules/feed/feed-icon"
 import { FeedTitle } from "~/modules/feed/feed-title"
+import { PaidRouteMarker } from "~/modules/plan-upgrade/PaidRouteMarker"
 import { getPreferredTitle } from "~/store/feed/hooks"
 
 import { setSelectedFeedIds, useSelectedFeedIdsSelector } from "./atom"
@@ -266,6 +267,7 @@ const FeedItemImpl = ({ view, feedId, className, isPreview }: FeedItemProps) => 
             <i className="i-mingcute-close-circle-fill ml-1 shrink-0 text-base" />
           </ErrorTooltip>
         )}
+        {isFeed && <PaidRouteMarker url={feed.url} />}
         {subscription?.isPrivate && !isOnboardingFeed && (
           <Tooltip delayDuration={300}>
             <TooltipTrigger aria-label={t("feed_item.not_publicly_visible")}>

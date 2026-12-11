@@ -1,6 +1,6 @@
 import crypto from "node:crypto"
 import fs, { readdirSync } from "node:fs"
-import { cp, readdir } from "node:fs/promises"
+import { cp, readdir, rm } from "node:fs/promises"
 
 import { FuseV1Options, FuseVersion } from "@electron/fuses"
 import { MakerDeb } from "@electron-forge/maker-deb"
@@ -15,6 +15,8 @@ import setLanguages from "electron-packager-languages"
 import yaml from "js-yaml"
 import path, { resolve } from "pathe"
 import { rimraf, rimrafSync } from "rimraf"
+
+import { checkPackagedApp, getPackagedAppPath } from "./scripts/check-package.impl"
 
 const ResolvedMakerAppImage: typeof MakerAppImage = (MakerAppImage as any).default || MakerAppImage
 const platform = process.argv.find((arg) => arg.startsWith("--platform"))?.split("=")[1]
@@ -123,7 +125,22 @@ async function cleanSources(buildPath, _electronVersion, platform, _arch, callba
     }),
   )
 
+  // Source maps are not used at runtime, so production builds leave them out of the app, also
+  // the ones that come with the copied node_modules
+  if (!isStaging) {
+    await removeSourceMaps(buildPath)
+  }
+
   callback()
+}
+
+async function removeSourceMaps(dir: string) {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true })
+  await Promise.all(
+    entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".map"))
+      .map((entry) => rm(path.join(entry.parentPath, entry.name))),
+  )
 }
 
 const noopAfterCopy = (_buildPath, _electronVersion, _platform, _arch, callback) => callback()
@@ -295,6 +312,11 @@ const config: ForgeConfig = {
     new FusesPlugin({
       version: FuseVersion.V1,
       [FuseV1Options.RunAsNode]: false,
+      // Encrypts the cookie store, which holds the session token, with a key kept by the OS
+      // (Keychain on macOS, DPAPI on Windows, the secret service on Linux). Cookies written before
+      // stay readable and are encrypted when next written. Never turn this off again: a build
+      // without it can't read the encrypted cookies, which signs every user out.
+      [FuseV1Options.EnableCookieEncryption]: true,
       [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
       [FuseV1Options.EnableNodeCliInspectArguments]: false,
       [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
@@ -314,6 +336,18 @@ const config: ForgeConfig = {
     },
   ],
   hooks: {
+    // Fails the build if a package has cookie encryption off, or ships source maps in production
+    postPackage: async (config, { platform, outputPaths }) => {
+      for (const outputPath of outputPaths) {
+        const problems = await checkPackagedApp({
+          appPath: getPackagedAppPath({ outputPath, platform, name: config.packagerConfig.name! }),
+          allowSourceMaps: isStaging,
+        })
+        if (problems.length > 0) {
+          throw new Error(`The package in ${outputPath} failed its checks:\n${problems.join("\n")}`)
+        }
+      }
+    },
     postMake: async (_config, makeResults) => {
       const yml: {
         version?: string

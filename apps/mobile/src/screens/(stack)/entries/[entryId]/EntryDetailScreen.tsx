@@ -5,7 +5,7 @@ import { entrySyncServices } from "@follow/store/entry/store"
 import { useFeedById } from "@follow/store/feed/hooks"
 import { usePrefetchEntryTranslation } from "@follow/store/translation/hooks"
 import { useAutoMarkAsRead } from "@follow/store/unread/hooks"
-import { useIsLoggedIn, useUserRole } from "@follow/store/user/hooks"
+import { useHasFreeTranslationTrial, useIsLoggedIn, useUserRole } from "@follow/store/user/hooks"
 import { PortalProvider } from "@gorhom/portal"
 import { useQuery } from "@tanstack/react-query"
 import * as WebBrowser from "expo-web-browser"
@@ -17,7 +17,11 @@ import Animated, { FadeInDown, FadeInUp, useSharedValue, withTiming } from "reac
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useColor } from "react-native-uikit-colors"
 
-import { useActionLanguage, useGeneralSettingKey } from "@/src/atoms/settings/general"
+import {
+  useActionLanguage,
+  useFreeTranslationTrialOn,
+  useGeneralSettingKey,
+} from "@/src/atoms/settings/general"
 import { useUISettingKey } from "@/src/atoms/settings/ui"
 import { BottomTabBarHeightContext } from "@/src/components/layouts/tabbar/contexts/BottomTabBarHeightContext"
 import { SafeNavigationScrollView } from "@/src/components/layouts/views/SafeNavigationScrollView"
@@ -260,10 +264,16 @@ const EntryContentWebViewWithContext = ({ entryId }: { entryId: string }) => {
   const showTranslationOnce = useAtomValue(showAITranslationAtom)
   const actionLanguage = useActionLanguage()
   const userRole = useUserRole()
-  const showTranslation = translationSetting || showTranslationOnce
+  // The server's translation experiment lets some free accounts translate the articles they read,
+  // on its own unless turned off
+  const hasFreeTranslationTrial = useHasFreeTranslationTrial()
+  const freeTranslationTrialOn = useFreeTranslationTrialOn()
+  const showTranslation = translationSetting || showTranslationOnce || freeTranslationTrialOn
   const translationPrefetchEnabled =
     showTranslation &&
-    (userRole == null || (userRole !== UserRole.Free && userRole !== UserRole.Trial))
+    (userRole == null ||
+      (userRole !== UserRole.Free && userRole !== UserRole.Trial) ||
+      hasFreeTranslationTrial)
   const entry = useEntry(entryId, (state) => ({
     content: state.content,
     readabilityContent: state.readabilityContent,

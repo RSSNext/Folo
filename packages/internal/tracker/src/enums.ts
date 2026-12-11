@@ -33,4 +33,14 @@ export enum TrackerMapper {
 
   // AI
   AIChatMessageSent = 4000,
+
+  // Payment funnel. Every session sends these, whatever the PostHog sample: there are too few
+  // of them to sample (see POSTHOG_UNSAMPLED_EVENTS).
+  PaywallView = 5000,
+  UpgradeClick = 5001,
+  CheckoutStart = 5002,
+  PurchaseSuccess = 5003,
+  PurchaseFail = 5004,
+  PurchaseCancel = 5005,
+  LimitHit = 5006,
 }

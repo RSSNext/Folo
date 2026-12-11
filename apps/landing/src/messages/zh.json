@@ -170,7 +170,6 @@
       "MAX_AI_TEXT_TO_SPEECH_PER_DAY": "语音朗读 / 天",
       "AI_MODEL_SELECTION": "AI 模型选择",
       "AI_BRING_YOUR_OWN_KEY": "自带 API Key",
-      "BOOSTS": "加速次数",
       "PRIORITY_SUPPORT": "优先支持",
       "PRIVATE_SUBSCRIPTION": "私密订阅",
       "MAX_RSSHUB_SUBSCRIPTIONS": "RSSHub 订阅数",
@@ -178,6 +177,7 @@
       "INTEGRATION_SUPPORTED": "集成能力",
       "AI_CREDIT": "AI Credits",
       "MAX_AI_TASKS": "AI 任务"
-    }
+    },
+    "freeTierNote": "免费方案下，只有免费账号订阅的源每 12 小时更新一次，时间线保留 7 天；订阅 X（Twitter）需要付费方案。Basic 下所有源每 2–6 小时更新一次，Plus 和 Pro 下每 1–2 小时，付费方案的时间线保留 28 天。新账号注册后的前 7 天，更新频率和时间线都和 Basic 一样。"
   }
 }

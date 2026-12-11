@@ -1,13 +1,18 @@
+import { UserRole } from "@follow/constants"
 import { unreadSyncService } from "@follow/store/unread/store"
+import { useUserRole } from "@follow/store/user/hooks"
+import type { FreeTierPolicy } from "@follow/utils/upgrade"
 import { useTranslation } from "react-i18next"
 import { Pressable, View } from "react-native"
 
+import { useIsPaymentEnabled, useServerConfigs } from "@/src/atoms/server-configs"
 import { getHidePrivateSubscriptionsInTimeline } from "@/src/atoms/settings/general"
 import { Text } from "@/src/components/ui/typography/Text"
 import { CheckCircleCuteReIcon } from "@/src/icons/check_circle_cute_re"
 import { useColor } from "@/src/theme/colors"
 
 import { getFetchEntryPayload, useSelectedFeed, useSelectedView } from "../screen/atoms"
+import { navigateToPlanScreen } from "../settings/routes/navigateToPlanScreen"
 import { ItemSeparator } from "./ItemSeparator"
 
 export const EntryListFooter = ({ fetchedTime }: { fetchedTime?: number }) => {
@@ -84,5 +89,34 @@ export const GridEntryListFooter = ({ fetchedTime }: { fetchedTime?: number }) =
 }
 
 const FooterEndIndicator = () => (
-  <View className="h-px w-full bg-opaque-separator/70" collapsable={false} />
+  <>
+    <View className="h-px w-full bg-opaque-separator/70" collapsable={false} />
+    <TimelineRetentionNote />
+  </>
 )
+
+/** At the end of a free account's timeline: how much history the free plan keeps */
+const TimelineRetentionNote = () => {
+  const { t } = useTranslation()
+  const role = useUserRole()
+  const isPaymentEnabled = useIsPaymentEnabled()
+  const policy = (useServerConfigs() as { FREE_TIER_POLICY?: FreeTierPolicy } | null)
+    ?.FREE_TIER_POLICY
+  if (!policy || !isPaymentEnabled) return null
+  if (role !== UserRole.Free && role !== UserRole.Trial) return null
+
+  return (
+    <Pressable
+      className="px-6 py-4"
+      onPress={() => void navigateToPlanScreen({ source: "timeline_end" })}
+    >
+      <Text className="text-center text-xs leading-5 text-secondary-label">
+        {t("entry_list.free_retention_note", {
+          freeDays: policy.freeTimelineRetentionDays,
+          paidDays: policy.paidTimelineRetentionDays,
+        })}{" "}
+        <Text className="text-xs text-accent">{t("entry_list.free_retention_cta")}</Text>
+      </Text>
+    </Pressable>
+  )
+}

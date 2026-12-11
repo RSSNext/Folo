@@ -17,7 +17,11 @@ import Animated, { interpolate, useAnimatedStyle } from "react-native-reanimated
 import { useColor } from "react-native-uikit-colors"
 import type { MenuItemIconProps } from "zeego/lib/typescript/menu"
 
-import { getActionLanguage, useGeneralSettingKey } from "@/src/atoms/settings/general"
+import {
+  getActionLanguage,
+  useFreeTranslationTrialOn,
+  useGeneralSettingKey,
+} from "@/src/atoms/settings/general"
 import { ActionBarItem } from "@/src/components/ui/action-bar/ActionBarItem"
 import { DropdownMenu } from "@/src/components/ui/context-menu"
 import { DocmentCuteReIcon } from "@/src/icons/docment_cute_re"
@@ -34,6 +38,7 @@ import { toast } from "@/src/lib/toast"
 import { showUpgradeRequiredDialog } from "@/src/modules/dialogs/UpgradeRequiredDialog"
 import { playEntryTts } from "@/src/modules/player/entry-tts"
 import { getSelectedView } from "@/src/modules/screen/atoms"
+import { useBillingStatus } from "@/src/modules/settings/routes/billing-status"
 import { ReadingScreen } from "@/src/modules/settings/routes/Reading"
 
 import { useEntryContentContext } from "./ctx"
@@ -91,10 +96,17 @@ const HeaderRightActionsImpl = ({
   const [showReadability, setShowReadability] = useAtom(showReadabilityAtom)
   const translationSetting = useGeneralSettingKey("translation")
   const userRole = useUserRole()
-  // Free plans don't include AI translation, so neither the setting nor an action translates
-  const isTranslationLocked = userRole === UserRole.Free || userRole === UserRole.Trial
+  const { data: billingStatus } = useBillingStatus()
+  // Free plans don't include AI translation, so neither the setting nor an action translates,
+  // except with the allowance of the server's experiment
+  const isTranslationLocked =
+    (userRole === UserRole.Free || userRole === UserRole.Trial) &&
+    !((billingStatus?.freeTranslationAllowance ?? 0) > 0)
+  // The free plan's translation trial translates the article on its own unless turned off
+  const freeTranslationTrialOn = useFreeTranslationTrialOn()
   const showAITranslationSetting =
-    !isTranslationLocked && (translationSetting || !!entry?.settings?.translation)
+    !isTranslationLocked &&
+    (translationSetting || freeTranslationTrialOn || !!entry?.settings?.translation)
   const translationMode = useGeneralSettingKey("translationMode")
   const showReadabilitySetting = !!entry?.settings?.readability
 
@@ -129,6 +141,8 @@ const HeaderRightActionsImpl = ({
   const toggleAITranslation = () => {
     if (isTranslationLocked) {
       showUpgradeRequiredDialog({
+        requirement: { feature: "MAX_AI_ENTRY_TRANSLATION_PER_DAY", limitValue: 0 },
+        source: "translate_menu",
         title: tSettings("general.action.translation.label"),
         message: tSettings("control.paid_badge.basic_or_higher"),
       })

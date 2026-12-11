@@ -56,10 +56,6 @@ function NormalListItemImpl({
       {entry.entry.media?.[0] && (
         <div className="relative size-24 shrink-0 overflow-hidden rounded">
           <LazyImage
-            proxy={{
-              width: 160,
-              height: 160,
-            }}
             className="overflow-hidden rounded-lg"
             src={entry.entry.media[0].url}
             height={entry.entry.media[0].height}

@@ -1,5 +1,7 @@
 import { invalidateUserSession } from "@follow/store/user/hooks"
 import { jotaiStore } from "@follow/utils"
+import type { PlanSelection } from "@follow/utils/upgrade"
+import { parsePlanLink } from "@follow/utils/upgrade"
 import * as Linking from "expo-linking"
 import { useEffect } from "react"
 
@@ -18,6 +20,7 @@ let initialUrlChecked = false
 
 type DeepLinkParams =
   | { id: string | null; type: "url" | "feed" | "list"; url?: string | null; view?: string | null }
+  | { type: "plan"; selection: PlanSelection }
   | "refresh"
   | null
 
@@ -90,6 +93,17 @@ export const handleIncomingUrl = (incomingUrl: string | null, navigation: Naviga
     return
   }
 
+  if (searchParams.type === "plan") {
+    const selection = {
+      ...searchParams.selection,
+      source: searchParams.selection.source ?? "plan_link",
+    }
+    void import("../modules/settings/routes/navigateToPlanScreen").then(
+      ({ navigateToPlanScreen }) => navigateToPlanScreen(selection),
+    )
+    return
+  }
+
   void presentFollowScreen(navigation, {
     id: searchParams.id ?? undefined,
     type: searchParams.type,
@@ -155,6 +169,11 @@ const extractParamsFromDeepLink = (incomingUrl: string | null): DeepLinkParams =
       }
       case "refresh": {
         return "refresh"
+      }
+      case "settings": {
+        // folo://settings/plan?plan=plus&interval=year
+        const selection = parsePlanLink(incomingUrl)
+        return selection ? { type: "plan", selection } : null
       }
       default: {
         return null

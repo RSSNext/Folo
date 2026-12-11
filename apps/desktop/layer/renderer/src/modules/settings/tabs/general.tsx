@@ -4,7 +4,11 @@ import { useTypeScriptHappyCallback } from "@follow/hooks"
 import { ACTION_LANGUAGE_MAP } from "@follow/shared"
 import { IN_ELECTRON } from "@follow/shared/constants"
 import { START_IN_TRAY_ARGS } from "@follow/shared/desktop-launch"
-import { useUserRole } from "@follow/store/user/hooks"
+import {
+  useFreeTranslationAllowance,
+  useHasFreeTranslationTrial,
+  useUserRole,
+} from "@follow/store/user/hooks"
 import { cn } from "@follow/utils/utils"
 import { useQuery } from "@tanstack/react-query"
 import dayjs from "dayjs"
@@ -80,6 +84,22 @@ export const SettingGeneral = () => {
     WrapEnhancedSettingTab.General,
   )
 
+  // The server's translation experiment lets some free accounts translate the articles they open:
+  // their own switch, on unless turned off, stands for the paid plans' one
+  const freeTranslationAllowance = useFreeTranslationAllowance()
+  const hasFreeTranslationTrial = useHasFreeTranslationTrial()
+  const translationSetting = hasFreeTranslationTrial
+    ? defineSettingItem("freeTranslationTrial", {
+        label: t("general.action.translation.label"),
+        description: t("general.action.translation.free_trial", {
+          articles: freeTranslationAllowance,
+        }),
+      })
+    : defineSettingItem("translation", {
+        label: t("general.action.translation.label"),
+        description: t("general.action.translation.description"),
+      })
+
   const { ask } = useDialog()
   const reRenderKey = useGeneralSettingKey("enhancedSettings")
 
@@ -111,10 +131,9 @@ export const SettingGeneral = () => {
             label: t("general.action.summary.label"),
             description: t("general.action.summary.description"),
           }),
-          defineSettingItem("translation", {
-            label: t("general.action.translation.label"),
-            description: t("general.action.translation.description"),
-          }),
+          hasFreeTranslationTrial && translationSetting
+            ? { ...translationSetting, paidLevel: SettingPaidLevels.FreeLimited }
+            : translationSetting,
           TranslationModeSelector,
           ActionLanguageSelector,
 

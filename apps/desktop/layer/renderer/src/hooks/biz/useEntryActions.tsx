@@ -20,6 +20,7 @@ import {
   setReadabilityStatus,
   useEntryIsInReadability,
 } from "~/atoms/readability"
+import { useIsPaymentEnabled } from "~/atoms/server-configs"
 import { useIntegrationSettingValue } from "~/atoms/settings/integration"
 import { useShowSourceContent } from "~/atoms/source-content"
 import { ipcServices } from "~/lib/client"
@@ -29,6 +30,8 @@ import { useCommandShortcuts } from "~/modules/command/hooks/use-command-binding
 import { isMutationCommandId } from "~/modules/command/mutation-command-ids"
 import type { FollowCommandId, UnknownCommand } from "~/modules/command/types"
 import { useToolbarOrderMap } from "~/modules/customize-toolbar/hooks"
+import { presentUpgradeRequired } from "~/modules/plan-upgrade/present-upgrade"
+import { useBillingStatus } from "~/queries/billing"
 
 import { useRouteParams } from "./useRouteParams"
 
@@ -261,6 +264,12 @@ export const useEntryActions = ({ entryId, view }: { entryId: string; view: Feed
   const hasEntry = !!entry
 
   const userRole = useUserRole()
+  const isPaymentEnabled = useIsPaymentEnabled()
+  const { data: billingStatus } = useBillingStatus()
+  // A free account translates only with the allowance of the server's experiment
+  const isFreeRole =
+    (userRole === UserRole.Free || userRole === UserRole.Trial) &&
+    !((billingStatus?.freeTranslationAllowance ?? 0) > 0)
   const integrationSettings = useIntegrationSettingValue()
 
   const shortcuts = useCommandShortcuts()
@@ -380,14 +389,22 @@ export const useEntryActions = ({ entryId, view }: { entryId: string; view: Feed
       }),
       new EntryActionMenuItem({
         id: COMMAND_ID.entry.toggleAITranslation,
-        onClick: runCmdFn(COMMAND_ID.entry.toggleAITranslation, []),
+        // The free plan has no AI translation: the item explains the plans that do instead
+        onClick: isFreeRole
+          ? () => {
+              presentUpgradeRequired(
+                { feature: "MAX_AI_ENTRY_TRANSLATION_PER_DAY", limitValue: 0 },
+                { source: "translate_menu" },
+              )
+            }
+          : runCmdFn(COMMAND_ID.entry.toggleAITranslation, []),
         hide:
           isShowAITranslationAuto ||
           ([FeedViewType.SocialMedia, FeedViewType.Videos] as (number | undefined)[]).includes(
             view,
           ),
         active: isShowAITranslationOnce,
-        disabled: userRole === UserRole.Free || userRole === UserRole.Trial,
+        disabled: isFreeRole && !isPaymentEnabled,
         entryId,
       }),
       new EntryActionMenuItem({
@@ -498,6 +515,8 @@ export const useEntryActions = ({ entryId, view }: { entryId: string; view: Feed
     isCurrentVisitEntry,
     isShowSourceContent,
     userRole,
+    isFreeRole,
+    isPaymentEnabled,
     isShowAITranslationAuto,
     isShowAITranslationOnce,
     isCollection,

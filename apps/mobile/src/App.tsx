@@ -18,6 +18,7 @@ import { destination } from "./lib/navigation/biz/Destination"
 import { DebugButton, EnvProfileIndicator } from "./modules/debug"
 import { rememberSignedIn } from "./modules/login/returning-user"
 import { ReviewPromptProvider } from "./modules/review-prompt/provider"
+import { usePlanWatcher } from "./modules/settings/routes/plan-watcher"
 
 export function App({ children }: { children: React.ReactNode }) {
   return (
@@ -79,6 +80,7 @@ const SideEffect = () => {
   useBackHandler()
   useIntentHandler()
   useOnboarding()
+  usePlanWatcher()
 
   // prefetch actions to detect if the user has any actions contains notifications
   usePrefetchActions()

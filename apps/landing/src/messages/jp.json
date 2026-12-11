@@ -170,7 +170,6 @@
       "MAX_AI_TEXT_TO_SPEECH_PER_DAY": "text-to-speech / day",
       "AI_MODEL_SELECTION": "AI model selection",
       "AI_BRING_YOUR_OWN_KEY": "bring your own key",
-      "BOOSTS": "boosts",
       "PRIORITY_SUPPORT": "priority support",
       "PRIVATE_SUBSCRIPTION": "private subscriptions",
       "MAX_RSSHUB_SUBSCRIPTIONS": "RSSHub subscriptions",
@@ -178,6 +177,7 @@
       "INTEGRATION_SUPPORTED": "integrations",
       "AI_CREDIT": "AI credits",
       "MAX_AI_TASKS": "AI tasks"
-    }
+    },
+    "freeTierNote": "無料プランでは、無料アカウントだけがフォローしているフィードは 12 時間ごとに更新され、タイムラインは 7 日分保存されます。X（Twitter）のフィードには有料プランが必要です。Basic ではすべてのフィードが 2〜6 時間ごと、Plus と Pro では 1〜2 時間ごとに更新され、有料プランのタイムラインは 28 日分保存されます。新しいアカウントは登録から 7 日間、更新頻度とタイムラインが Basic と同じになります。"
   }
 }

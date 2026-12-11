@@ -45,7 +45,9 @@ export default {
   root: VITE_ROOT,
   build: {
     outDir: resolve(root, "dist/renderer"),
-    sourcemap: isStaging || !!process.env.CI,
+    // Production builds ship no source maps, neither in app.asar nor in the renderer update
+    // bundle. Builds made with --mode=staging keep them for debugging.
+    sourcemap: isStaging,
     target: "esnext",
     rollupOptions: {
       input: {

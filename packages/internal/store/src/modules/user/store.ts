@@ -27,6 +27,11 @@ export type UserStore = {
   roleEndAt: Date | null
   rsshubSubscriptionLimit?: number | null
   feedSubscriptionLimit?: number | null
+  /**
+   * Articles a day the server's translation experiment lets a free account translate, as
+   * /billing/status reports them; 0 without it
+   */
+  freeTranslationAllowance?: number
 }
 
 const defaultState: UserStore = {
@@ -159,6 +164,7 @@ class UserSyncService {
         state.roleEndAt = null
         state.rsshubSubscriptionLimit = null
         state.feedSubscriptionLimit = null
+        state.freeTranslationAllowance = 0
       })
       return null
     }

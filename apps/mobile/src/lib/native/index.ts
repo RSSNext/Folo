@@ -3,6 +3,7 @@ import * as WebBrowser from "expo-web-browser"
 
 import { getGeneralSettings } from "@/src/atoms/settings/general"
 
+import { openPlanLinkInApp } from "../plan-link"
 import { isWebUrl } from "../web-url"
 
 const openWithSystem = (url: string) => {
@@ -18,6 +19,7 @@ export const openLink = (
    */
   _onDismiss?: () => void,
 ) => {
+  if (openPlanLinkInApp(url)) return
   const { openLinksInExternalApp } = getGeneralSettings()
   // A custom tab shows http(s) pages only; mailto: and other links go to their apps
   if (openLinksInExternalApp || !isWebUrl(url)) {

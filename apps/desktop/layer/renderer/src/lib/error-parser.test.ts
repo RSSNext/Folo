@@ -29,6 +29,10 @@ vi.mock("~/atoms/server-configs", () => ({
   getIsPaymentEnabled: () => payment.enabled,
 }))
 
+const presentUpgradeRequired = vi.hoisted(() => vi.fn())
+
+vi.mock("~/modules/plan-upgrade/present-upgrade", () => ({ presentUpgradeRequired }))
+
 describe("toastFetchError", () => {
   beforeEach(() => {
     vi.mocked(toast.error).mockClear()
@@ -191,22 +195,14 @@ describe("an error the SDK names its own way", () => {
 })
 
 describe("a route that needs a paid plan", () => {
-  const upgrade = "Please upgrade your plan."
-
   beforeAll(async () => {
     if (!i18next.isInitialized) await i18next.init({ lng: "en", resources: {} })
     i18next.addResourceBundle("en", "errors", { 2013: enErrors["2013"] }, true, true)
-    i18next.addResourceBundle(
-      "en",
-      i18next.options.defaultNS as string,
-      { "request_error.upgrade_required": upgrade },
-      true,
-      true,
-    )
   })
 
   beforeEach(() => {
     vi.mocked(toast.error).mockClear()
+    presentUpgradeRequired.mockReset()
     payment.enabled = true
   })
 
@@ -216,16 +212,29 @@ describe("a route that needs a paid plan", () => {
     expect(isPaidRSSHubRouteError(new Error("2013"))).toBe(false)
   })
 
-  test("says the route is for paid plans and offers an upgrade", () => {
-    toastFetchError(new FollowAPIError("This RSSHub route requires a paid plan", 402, "2013"))
-
-    expect(toast.error).toHaveBeenCalledWith(
-      enErrors["2013"],
-      expect.objectContaining({
-        description: upgrade,
-        action: expect.objectContaining({ onClick: expect.any(Function) }),
+  test("opens the upgrade dialog with what the server refused, instead of a toast", () => {
+    presentUpgradeRequired.mockReturnValue(true)
+    toastFetchError(
+      new FollowAPIError("This RSSHub route requires a paid plan", 402, "2013", {
+        code: 2013,
+        action: "upgrade",
+        feature: "PAID_RSSHUB_ROUTE",
+        attemptedValue: 1,
       }),
     )
+
+    expect(presentUpgradeRequired).toHaveBeenCalledWith(
+      expect.objectContaining({ feature: "PAID_RSSHUB_ROUTE", code: 2013, attemptedValue: 1 }),
+    )
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  test("falls back to the error toast when payment is off", () => {
+    presentUpgradeRequired.mockReturnValue(false)
+    toastFetchError(new FollowAPIError("This RSSHub route requires a paid plan", 402, "2013"))
+
+    expect(toast.error).toHaveBeenCalledWith(enErrors["2013"], expect.anything())
+    expect(vi.mocked(toast.error).mock.calls[0]![1]).not.toHaveProperty("action")
   })
 })
 

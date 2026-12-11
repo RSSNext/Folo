@@ -25,6 +25,7 @@ import { ItemPressable } from "@/src/components/ui/pressable/ItemPressable"
 import { NativePressable } from "@/src/components/ui/pressable/NativePressable"
 import { Text } from "@/src/components/ui/typography/Text"
 import { VideoPlayer } from "@/src/components/ui/video/VideoPlayer"
+import { useCanUseImageProxy } from "@/src/lib/image-proxy-access"
 import { useNavigation } from "@/src/lib/navigation/hooks"
 import { EntryListSourceContext } from "@/src/modules/entry-content/entry-navigation/entry-list-source"
 import { useIsReadingEntry } from "@/src/modules/entry-split/context"
@@ -209,6 +210,7 @@ interface EntryMediaItemProps {
 const EntryMediaItem = memo(
   ({ mediaItem, index, fullWidth, entryId, onPreviewImage }: EntryMediaItemProps) => {
     const aviRef = useAnimatedRef<View>()
+    const canUseProxy = useCanUseImageProxy()
     const imageUrl =
       mediaItem.type === "video"
         ? mediaItem.preview_image_url
@@ -223,13 +225,14 @@ const EntryMediaItem = memo(
       <Animated.View ref={aviRef} collapsable={false}>
         <NativePressable
           onPress={() => {
-            // The proxied thumbnail is what this tile shows, so the lightbox can show it from the
-            // cache while the original loads
+            // The image this tile shows is in the cache, so the lightbox can show it while the
+            // original loads
             const [, thumbnail] = getAllSources(
               {
                 uri: imageUrl,
               },
               proxy,
+              canUseProxy,
             )
             runOnUI(() => {
               "worklet"

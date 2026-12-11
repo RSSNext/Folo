@@ -1,10 +1,18 @@
 import { UserRole, UserRoleName } from "@follow/constants"
 import { useRoleEndAt, useUserRole, useWhoami } from "@follow/store/user/hooks"
+import { tracker } from "@follow/tracker"
 import { cn } from "@follow/utils"
+import type {
+  BillingStatus,
+  FeedRefreshHours,
+  FreeTierPolicy,
+  PlanSelection,
+} from "@follow/utils/upgrade"
 import type { StatusConfigs } from "@follow-app/client-sdk"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import dayjs from "dayjs"
 import type { ProductSubscription } from "expo-iap"
+import { isEligibleForIntroOfferIOS } from "expo-iap"
 import { openURL } from "expo-linking"
 import type { TFunction } from "i18next"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -35,6 +43,7 @@ import {
 import { useGooglePlayBilling } from "@/src/providers/GooglePlayBillingProvider"
 import { useColor } from "@/src/theme/colors"
 
+import { useBillingStatus } from "./billing-status"
 import type { SubscriptionManagement, SubscriptionSource } from "./plan-billing"
 import { canChangeSubscriptionHere, getSubscriptionManagement } from "./plan-billing"
 
@@ -67,7 +76,6 @@ const PLAN_FEATURE_ORDER: Array<keyof PaymentFeature> = [
   "MAX_AI_TEXT_TO_SPEECH_PER_DAY",
   "AI_MODEL_SELECTION",
   "AI_BRING_YOUR_OWN_KEY",
-  "BOOSTS",
   "PRIORITY_SUPPORT",
   "PRIVATE_SUBSCRIPTION",
   "MAX_RSSHUB_SUBSCRIPTIONS",
@@ -107,6 +115,10 @@ const styles = StyleSheet.create({
 type UpgradeVariables = {
   planId: string
   annual: boolean
+  /** The plan starts with a free trial, for the analytics */
+  trial?: boolean
+  /** What led to the checkout, when not the plan page's own */
+  source?: string
 }
 
 type ActiveSubscription = {
@@ -329,7 +341,32 @@ const getPlanActionType = ({
   return targetTier > currentTier ? "upgrade" : null
 }
 
-export const PlanScreen: NavigationControllerView = () => {
+/** The free trial of an App Store product, in the shape the plan card shows Google Play's */
+const getAppleFreeTrial = (
+  product: ProductSubscription | undefined,
+): GooglePlayFreeTrial | null => {
+  if (!product || product.platform !== "ios") return null
+  if (product.introductoryPricePaymentModeIOS !== "free-trial") return null
+  const count = Number.parseInt(product.introductoryPriceNumberOfPeriodsIOS ?? "", 10) || 1
+  switch (product.introductoryPriceSubscriptionPeriodIOS) {
+    case "day": {
+      return { unit: "day", count }
+    }
+    case "week": {
+      return { unit: "day", count: count * 7 }
+    }
+    case "month": {
+      return { unit: "month", count }
+    }
+    default: {
+      return null
+    }
+  }
+}
+
+export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }> = ({
+  selection,
+}) => {
   const { t } = useTranslation("settings")
   const serverConfigs = useServerConfigs()
   const isPaymentEnabled = useIsPaymentEnabled()
@@ -366,8 +403,33 @@ export const PlanScreen: NavigationControllerView = () => {
   )
   const googlePlayProductIds = useMemo(() => getGooglePlayProductIds(plans), [plans])
 
-  const defaultBillingPeriod: BillingPeriod = "yearly"
-  const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>(defaultBillingPeriod)
+  // A paywall, a plan link or a notification may have picked a plan and an interval
+  const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>(
+    selection?.interval === "month" ? "monthly" : "yearly",
+  )
+  const source = selection?.source ?? "plan_page"
+  const { data: billingStatus } = useBillingStatus()
+  const policy = (serverConfigs as { FREE_TIER_POLICY?: FreeTierPolicy } | null)?.FREE_TIER_POLICY
+
+  useEffect(() => {
+    if (isPaymentEnabled) tracker.paywallView({ source, role: role ?? undefined })
+  }, [isPaymentEnabled, role, source])
+
+  // The App Store offers its free trial once per subscription group
+  const appleGroupId = useMemo(() => {
+    for (const product of appleSubscriptions ?? []) {
+      if (product.platform === "ios" && product.subscriptionGroupIdIOS) {
+        return product.subscriptionGroupIdIOS
+      }
+    }
+    return null
+  }, [appleSubscriptions])
+  const appleTrialEligibility = useQuery({
+    queryKey: ["appleIntroOfferEligibility", appleGroupId],
+    queryFn: () => isEligibleForIntroOfferIOS(appleGroupId!),
+    enabled: !!appleIAP && !!appleGroupId,
+    staleTime: 10 * 60 * 1000,
+  })
 
   const loadAppleSubscriptions = appleIAP?.loadSubscriptions
   useEffect(() => {
@@ -492,8 +554,17 @@ export const PlanScreen: NavigationControllerView = () => {
   })
 
   const upgradeMutation = useMutation<void, Error, UpgradeVariables>({
-    mutationFn: async ({ planId, annual }) => {
+    mutationFn: async ({ planId, annual, trial, source: checkoutSource = source }) => {
       const selectedPlan = plans.find((plan: PaymentPlan) => plan.planID === planId)
+      const interval = annual ? "year" : "month"
+      const store =
+        billingProvider === "google-play"
+          ? "google"
+          : appleIAP && activeSubscription?.source !== "stripe"
+            ? "apple"
+            : "stripe"
+      tracker.upgradeClick({ source: checkoutSource, plan: planId, interval, trial })
+      tracker.checkoutStart({ source: checkoutSource, plan: planId, interval, store })
 
       // Google Play installs must never reach Stripe
       if (billingProvider === "google-play") {
@@ -534,6 +605,7 @@ export const PlanScreen: NavigationControllerView = () => {
         successUrl: "folo://refresh",
         cancelUrl: proxyEnv.WEB_URL,
         disableRedirect: true,
+        metadata: { source: checkoutSource },
       })
       if (response.error?.code === ACTIVE_STRIPE_SUBSCRIPTION_EXISTS_ERROR_CODE) {
         await openStripeBillingPortal()
@@ -552,7 +624,17 @@ export const PlanScreen: NavigationControllerView = () => {
         await openURL(redirectUrl)
       }
     },
-    onError: (error) => {
+    onError: (error, variables) => {
+      tracker.purchaseFail({
+        plan: variables.planId,
+        store:
+          billingProvider === "google-play"
+            ? "google"
+            : appleIAP && activeSubscription?.source !== "stripe"
+              ? "apple"
+              : "stripe",
+        reason: error.message,
+      })
       const message = error.message?.trim() || t("subscription.actions.upgrade_error")
       toast.error(message)
     },
@@ -638,11 +720,41 @@ export const PlanScreen: NavigationControllerView = () => {
           </Text>
         </View>
 
+        {/* Paying a Stripe invoice is for installs that sell through Stripe */}
+        {billingStatus?.unpaidRenewal && billingProvider === "stripe" ? (
+          <UnpaidRenewalCard renewal={billingStatus.unpaidRenewal} />
+        ) : null}
+        {billingStatus?.yearlySwitch &&
+        activeSubscription?.source === "stripe" &&
+        canChangeSubscription ? (
+          <YearlySwitchCard
+            plan={sortedPlans.find((plan) => plan.planID === billingStatus.yearlySwitch?.plan)}
+            isProcessing={upgradeMutation.isPending}
+            onSwitch={() =>
+              upgradeMutation.mutate({
+                planId: billingStatus.yearlySwitch!.plan,
+                annual: true,
+                source: "yearly_switch",
+              })
+            }
+          />
+        ) : null}
+
         <BillingToggle
           value={billingPeriod}
           onChange={setBillingPeriod}
           averageSavings={averageSavings}
         />
+
+        {policy ? (
+          <Text className="px-2 text-xs leading-5 text-secondary-label">
+            {t("plan.policy.summary", {
+              hours: policy.freeOnlyFeedRefreshIntervalHours,
+              freeDays: policy.freeTimelineRetentionDays,
+              paidDays: policy.paidTimelineRetentionDays,
+            })}
+          </Text>
+        ) : null}
 
         <View className="gap-4">
           {sortedPlans.map((plan) => {
@@ -664,18 +776,37 @@ export const PlanScreen: NavigationControllerView = () => {
             const canPurchase =
               canChangeSubscription && (billingProvider !== "google-play" || !!googlePlayProduct)
 
+            const appleProduct = appleIAP
+              ? appleProductsById.get(getAppleProductIdForBillingPeriod(plan, billingPeriod) ?? "")
+              : undefined
+            const appleFreeTrial = appleTrialEligibility.data
+              ? getAppleFreeTrial(appleProduct)
+              : null
+            const sellsThroughApple = !!appleIAP && activeSubscription?.source !== "stripe"
+            // Each store says whether the account can still start a free trial
+            const offersTrial =
+              billingProvider === "google-play"
+                ? !!googlePlayProduct?.freeTrial
+                : sellsThroughApple
+                  ? !!appleFreeTrial
+                  : billingStatus
+                    ? billingStatus.trialEligible
+                    : true
+
             return (
               <PlanCard
                 key={plan.planID ?? plan.name}
                 plan={plan}
+                refreshHours={policy?.paidFeedRefreshHours[plan.role]}
                 billingPeriod={billingPeriod}
                 actionType={actionType}
                 isCurrentPlan={isCurrentPlan}
+                isPicked={!!selection?.plan && selection.plan === plan.planID}
                 storeProduct={
                   appleIAP
-                    ? appleProductsById.get(
-                        getAppleProductIdForBillingPeriod(plan, billingPeriod) ?? "",
-                      )
+                    ? appleProduct
+                      ? { displayPrice: appleProduct.displayPrice, freeTrial: appleFreeTrial }
+                      : undefined
                     : googlePlayProduct
                 }
                 onUpgrade={
@@ -689,6 +820,7 @@ export const PlanScreen: NavigationControllerView = () => {
                         upgradeMutation.mutate({
                           planId: plan.planID as string,
                           annual: billingPeriod === "yearly",
+                          trial: offersTrial,
                         })
                     : undefined
                 }
@@ -697,12 +829,8 @@ export const PlanScreen: NavigationControllerView = () => {
                 isProcessing={isProcessing || isPurchasing || isProcessingPurchase}
                 isManaging={billingPortalMutation.isPending}
                 activeSubscription={billingSubscriptionQuery.data}
-                // Google Play shows the free trial only to users who can still start one
-                upgradeButtonText={
-                  billingProvider === "google-play" && !googlePlayProduct?.freeTrial
-                    ? undefined
-                    : plan.upgradeButtonText
-                }
+                // The free trial only for accounts that can still start one
+                upgradeButtonText={offersTrial ? plan.upgradeButtonText : undefined}
               />
             )
           })}
@@ -898,6 +1026,7 @@ const BillingToggle = ({
 
 const PlanCard = ({
   plan,
+  refreshHours,
   billingPeriod,
   actionType,
   isCurrentPlan,
@@ -909,11 +1038,16 @@ const PlanCard = ({
   isManaging,
   activeSubscription,
   upgradeButtonText,
+  isPicked,
 }: {
   plan: PaymentPlan
+  /** How often the plan's feeds refresh, which its limits leave out */
+  refreshHours?: FeedRefreshHours
   billingPeriod: BillingPeriod
   actionType: PlanActionType
   isCurrentPlan: boolean
+  /** The plan a paywall or a plan link picked */
+  isPicked?: boolean
   storeProduct?: { displayPrice?: string; freeTrial?: GooglePlayFreeTrial | null } | null
   onUpgrade?: () => void
   onManageSubscription?: () => void
@@ -995,7 +1129,11 @@ const PlanCard = ({
   const planDescription = t(`plan.descriptions.${plan.role}` as const, { defaultValue: "" })
 
   const features = useMemo(() => {
-    const fallbackFeatureOrder = Object.keys(plan.limit || {}) as Array<keyof PaymentFeature>
+    // Older servers still send boost points, which read as a 10× or 100× speed-up; the refresh
+    // line shows what they do
+    const fallbackFeatureOrder = Object.keys(plan.limit || {}).filter(
+      (featureKey) => featureKey !== "BOOSTS",
+    ) as Array<keyof PaymentFeature>
     const orderedFeatureKeys = [
       ...PLAN_FEATURE_ORDER,
       ...fallbackFeatureOrder.filter((featureKey) => !PLAN_FEATURE_ORDER.includes(featureKey)),
@@ -1014,6 +1152,7 @@ const PlanCard = ({
       className={cn(
         "rounded-3xl bg-secondary-system-grouped-background p-5",
         isCurrentPlan && "border border-accent/50 shadow-lg",
+        isPicked && !isCurrentPlan && "border-2 border-accent",
         plan.isComingSoon && "opacity-70",
       )}
     >
@@ -1061,6 +1200,17 @@ const PlanCard = ({
       </View>
 
       <View className="mt-4 gap-2">
+        {refreshHours ? (
+          <View className="flex-row items-center gap-3">
+            <View className="rounded-full bg-green/15 p-1">
+              <CheckLineIcon width={14} height={14} color="rgb(40, 205, 65)" />
+            </View>
+            <Text className="flex-1 text-sm text-label">{t("plan.policy.refresh")}</Text>
+            <Text className="text-sm font-medium text-secondary-label">
+              {t("plan.policy.refresh_range", { min: refreshHours.min, max: refreshHours.max })}
+            </Text>
+          </View>
+        ) : null}
         {features.map(([featureKey, value]) => {
           const formattedValue = formatFeatureValue(featureKey, value, t)
           const showValue = !(typeof value === "boolean" && value)
@@ -1234,4 +1384,98 @@ const PlanAction = ({
   }
 
   return null
+}
+
+const formatMoney = (amount: number, currency: string) => {
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency: currency.toUpperCase(),
+    }).format(amount)
+  } catch {
+    return `${amount} ${currency.toUpperCase()}`
+  }
+}
+
+/** A plan Stripe ended over an unpaid renewal (often an Alipay trial), with its invoice to pay */
+const UnpaidRenewalCard = ({
+  renewal,
+}: {
+  renewal: NonNullable<BillingStatus["unpaidRenewal"]>
+}) => {
+  const { t } = useTranslation("settings")
+  const planName = renewal.plan.charAt(0).toUpperCase() + renewal.plan.slice(1)
+  const amount = formatMoney(renewal.amount, renewal.currency)
+
+  return (
+    <View className="gap-3 rounded-3xl bg-secondary-system-grouped-background p-5">
+      <Text className="text-base font-semibold text-label">
+        {t("plan.unpaid_renewal.title", { plan: planName })}
+      </Text>
+      <Text className="text-sm leading-relaxed text-secondary-label">
+        {t("plan.unpaid_renewal.description", {
+          date: dayjs(renewal.endedAt).format("MMMM D, YYYY"),
+          amount,
+        })}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => {
+          tracker.checkoutStart({
+            source: "unpaid_renewal",
+            plan: renewal.plan,
+            interval: "month",
+            store: "stripe",
+          })
+          void openURL(renewal.url)
+        }}
+        className="h-11 items-center justify-center rounded-full bg-accent"
+      >
+        <Text className="text-base font-semibold text-white">
+          {t("plan.unpaid_renewal.cta", { amount })}
+        </Text>
+      </Pressable>
+    </View>
+  )
+}
+
+/** A running monthly Stripe plan, offered the yearly price */
+const YearlySwitchCard = ({
+  plan,
+  isProcessing,
+  onSwitch,
+}: {
+  plan: PaymentPlan | undefined
+  isProcessing: boolean
+  onSwitch: () => void
+}) => {
+  const { t } = useTranslation("settings")
+  if (!plan || !plan.priceInDollars) return null
+  const savings = Math.round(
+    ((plan.priceInDollars * 12 - (plan.priceInDollarsAnnual ?? 0)) / (plan.priceInDollars * 12)) *
+      100,
+  )
+
+  return (
+    <View className="gap-3 rounded-3xl bg-secondary-system-grouped-background p-5">
+      <Text className="text-base font-semibold text-label">
+        {t("plan.yearly_switch.title", { value: savings })}
+      </Text>
+      <Text className="text-sm leading-relaxed text-secondary-label">
+        {t("plan.yearly_switch.description", { plan: plan.name })}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        disabled={isProcessing}
+        onPress={onSwitch}
+        className="h-11 items-center justify-center rounded-full border border-opaque-separator/60 disabled:opacity-60"
+      >
+        {isProcessing ? (
+          <ActivityIndicator />
+        ) : (
+          <Text className="text-base font-medium text-label">{t("plan.yearly_switch.cta")}</Text>
+        )}
+      </Pressable>
+    </View>
+  )
 }

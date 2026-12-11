@@ -1,10 +1,13 @@
 import { Spring } from "@follow/components/constants/spring.js"
 import { cn } from "@follow/utils"
+import { AI_NO_ACCESS_ERROR_CODE } from "@follow/utils/upgrade"
 import { m } from "motion/react"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 
+import { useIsInMASReview } from "~/atoms/server-configs"
 import { getErrorMessage, parseAIError } from "~/modules/ai-chat/utils/error"
+import { openPlanPage } from "~/modules/plan-upgrade/plan-selection"
 
 interface ErrorMessageProps {
   error: Error | string
@@ -18,6 +21,7 @@ interface ErrorMessageProps {
  */
 export const ErrorMessage: React.FC<ErrorMessageProps> = ({ error, className }) => {
   const { t } = useTranslation("ai")
+  const isInMASReview = useIsInMASReview()
   const parsedError = React.useMemo(() => parseAIError(error), [error])
 
   if (parsedError.isRateLimitError) {
@@ -28,6 +32,17 @@ export const ErrorMessage: React.FC<ErrorMessageProps> = ({ error, className }) 
   const { errorCode, errorData } = parsedError
 
   const getContextualInfo = () => {
+    if (errorCode === AI_NO_ACCESS_ERROR_CODE && !isInMASReview) {
+      return (
+        <button
+          type="button"
+          className="cursor-button text-left text-xs text-accent duration-200 hover:opacity-80"
+          onClick={() => openPlanPage({ plan: "plus", source: "AI_CHAT" })}
+        >
+          {t("chat.error.no_access_cta")}
+        </button>
+      )
+    }
     if (!parsedError.isBusinessError || !errorData) return null
 
     switch (errorCode) {
