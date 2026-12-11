@@ -1,7 +1,7 @@
 import { Avatar, AvatarFallback, AvatarImage } from "@follow/components/ui/avatar/index.jsx"
 import { PlatformIcon } from "@follow/components/ui/platform-icon/index.jsx"
 import { getBackgroundGradient } from "@follow/utils/color"
-import { getImageProxyUrl, replaceImgUrlIfNeed } from "@follow/utils/img-proxy"
+import { replaceImgUrlIfNeed } from "@follow/utils/img-proxy"
 import { cn, getUrlIcon } from "@follow/utils/utils"
 import type { FeedGetResponse } from "@follow-app/client-sdk"
 import { m } from "motion/react"
@@ -13,26 +13,12 @@ const getFeedIconSrc = ({
   src,
   siteUrl,
   fallback,
-  proxy,
 }: {
   src?: string
   siteUrl?: string
   fallback?: boolean
-  proxy?: { height: number; width: number }
 } = {}) => {
   if (src) {
-    if (proxy) {
-      return [
-        getImageProxyUrl({
-          url: src,
-          width: proxy.width,
-          height: proxy.height,
-          canUseProxy: true,
-        }),
-        "",
-      ]
-    }
-
     return [src, ""]
   }
   if (!siteUrl) return ["", ""]
@@ -192,11 +178,7 @@ export function FeedIcon({
       break
     }
     case !!image: {
-      finalSrc = getImageProxyUrl({
-        url: image,
-        width: size * 2,
-        height: size * 2,
-      })
+      finalSrc = image
       const isIconLoaded = isIconLoadedSet.has(finalSrc)
       isIconLoadedSet.add(finalSrc)
 
@@ -216,10 +198,6 @@ export function FeedIcon({
       const [src, fallbackSrc] = getFeedIconSrc({
         siteUrl: target?.siteUrl || fallbackUrl,
         fallback,
-        proxy: {
-          width: size * 2,
-          height: size * 2,
-        },
       })
       finalSrc = src!
 

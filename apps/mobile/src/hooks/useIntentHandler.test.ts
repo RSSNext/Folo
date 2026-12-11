@@ -11,7 +11,7 @@ import { handleIncomingUrl, watchPendingFollowScreen } from "./useIntentHandler"
 const mocks = vi.hoisted(() => {
   // Read by the shared constants at import
   vi.stubGlobal("ELECTRON", false)
-  return { dismissInAppBrowser: vi.fn(async () => {}) }
+  return { dismissInAppBrowser: vi.fn(async () => {}), navigateToPlanScreen: vi.fn(async () => {}) }
 })
 
 vi.mock("expo", () => ({
@@ -33,6 +33,9 @@ vi.mock("../lib/launch-link", () => ({ getUnhandledLaunchLink: async () => null 
 vi.mock("../lib/native", () => ({ dismissInAppBrowser: mocks.dismissInAppBrowser }))
 vi.mock("../screens/(modal)/FollowScreen", () => ({ FollowScreen: () => null }))
 vi.mock("../screens/(modal)/LoginScreen", () => ({ LoginScreen: () => null }))
+vi.mock("../modules/settings/routes/navigateToPlanScreen", () => ({
+  navigateToPlanScreen: mocks.navigateToPlanScreen,
+}))
 
 const createNavigation = () => new Navigation({ routesAtom: atom<Route[]>([]) })
 const routesOf = (navigation: Navigation) =>
@@ -52,6 +55,18 @@ describe("handleIncomingUrl", () => {
     now += 3_600_000
     vi.spyOn(Date, "now").mockImplementation(() => now)
     mocks.dismissInAppBrowser.mockClear()
+  })
+
+  it("opens the plan screen for a plan link, with the plan it picks", async () => {
+    handleIncomingUrl("folo://settings/plan?plan=plus&interval=year", navigation)
+    await settle()
+
+    expect(mocks.navigateToPlanScreen).toHaveBeenCalledWith({
+      plan: "plus",
+      interval: "year",
+      source: "plan_link",
+    })
+    expect(screensOf(navigation)).toEqual([])
   })
 
   it("opens the follow form for a link", async () => {

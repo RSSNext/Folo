@@ -182,6 +182,52 @@ export class TrackerPoints {
     this.track(TrackerMapper.AIChatMessageSent)
   }
 
+  // Payment funnel. `source` names what led there, such as a refused request's limit
+  // (MAX_RSSHUB_SUBSCRIPTIONS), a banner (grace_ended) or the plan page (plan_page).
+
+  /** A plan was pitched: the upgrade dialog of a refused request, a banner or the plan page */
+  paywallView(props: { source: string; role?: string }) {
+    this.track(TrackerMapper.PaywallView, props)
+  }
+
+  /** A plan's upgrade button was pressed */
+  upgradeClick(props: {
+    source: string
+    plan: string
+    interval: "month" | "year"
+    trial?: boolean
+  }) {
+    this.track(TrackerMapper.UpgradeClick, props)
+  }
+
+  /** A checkout opened: Stripe's page, or the App Store or Google Play purchase sheet */
+  checkoutStart(props: {
+    source: string
+    plan: string
+    interval: "month" | "year"
+    store: "stripe" | "apple" | "google"
+  }) {
+    this.track(TrackerMapper.CheckoutStart, props)
+  }
+
+  /** The account's plan went up, however it was bought */
+  purchaseSuccess(props: { plan: string; previousRole?: string; trial?: boolean }) {
+    this.track(TrackerMapper.PurchaseSuccess, props)
+  }
+
+  purchaseFail(props: { plan?: string; store: "stripe" | "apple" | "google"; reason?: string }) {
+    this.track(TrackerMapper.PurchaseFail, props)
+  }
+
+  purchaseCancel(props: { plan?: string; store: "stripe" | "apple" | "google" }) {
+    this.track(TrackerMapper.PurchaseCancel, props)
+  }
+
+  /** The server refused a request because of the plan (HTTP 402 with the upgrade action) */
+  limitHit(props: { feature: string; code?: number; limit?: number; role?: string }) {
+    this.track(TrackerMapper.LimitHit, props)
+  }
+
   private track(code: TrackerMapper, properties?: Record<string, unknown>) {
     trackManager.getTrackFn()(code, properties)
   }

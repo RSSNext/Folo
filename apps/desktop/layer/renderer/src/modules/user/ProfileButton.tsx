@@ -2,6 +2,7 @@ import { ActionButton } from "@follow/components/ui/button/index.js"
 import { RSSHubLogo } from "@follow/components/ui/platform-icon/icons.js"
 import { RootPortal } from "@follow/components/ui/portal/index.js"
 import { EllipsisHorizontalTextWithTooltip } from "@follow/components/ui/typography/EllipsisWithTooltip.js"
+import { UserRole } from "@follow/constants"
 import { useMeasure } from "@follow/hooks"
 import { useUserRole, useWhoami } from "@follow/store/user/hooks"
 import { cn } from "@follow/utils/utils"
@@ -147,7 +148,9 @@ export const ProfileButton: FC<ProfileButtonProps> = memo((props) => {
             }}
             icon={<i className="i-mgc-power-outline" />}
           >
-            {t("activation.plan.title")}
+            {role === UserRole.Free || role === UserRole.Trial || !role
+              ? t("activation.plan.title")
+              : t("activation.plan.title_paid")}
           </DropdownMenuItem>
         )}
 

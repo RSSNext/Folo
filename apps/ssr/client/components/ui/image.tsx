@@ -1,8 +1,6 @@
-import { getImageProxyUrl } from "@follow/utils/img-proxy"
 import { cn } from "@follow/utils/utils"
 import * as Avatar from "@radix-ui/react-avatar"
 import type { MouseEvent, PropsWithChildren } from "react"
-import { useMemo } from "react"
 import * as React from "react"
 import { Blurhash } from "react-blurhash"
 
@@ -16,11 +14,6 @@ type LazyImageProps = PropsWithChildren<{
 
   height?: number
   width?: number
-
-  proxy?: {
-    width: number
-    height: number
-  }
   onClick?: (e: MouseEvent) => void
 }>
 export const LazyImage = ({
@@ -30,28 +23,14 @@ export const LazyImage = ({
   className,
   height,
   width,
-  proxy,
   onClick,
   alt = "",
 }: LazyImageProps & { ref?: React.Ref<HTMLImageElement | null> }) => {
-  const nextSrc = useMemo(() => {
-    if (!src) return src
-
-    if (!proxy?.height && !proxy?.width) {
-      return src
-    }
-    return getImageProxyUrl({
-      url: src,
-      width: proxy?.width,
-      height: proxy?.height,
-      canUseProxy: true,
-    })
-  }, [src, proxy?.height, proxy?.width])
   return (
     <Avatar.Root className="relative">
       <Avatar.Image
         ref={ref}
-        src={nextSrc}
+        src={src}
         height={height}
         width={width}
         alt={alt}

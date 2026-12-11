@@ -1,12 +1,17 @@
+import { UserRole } from "@follow/constants"
 import { useFeedById, usePrefetchFeed } from "@follow/store/feed/hooks"
 import { useSubscriptionById } from "@follow/store/subscription/hooks"
 import { useUnreadById } from "@follow/store/unread/hooks"
+import { useUserRole } from "@follow/store/user/hooks"
 import { cn } from "@follow/utils"
+import type { FreeTierPolicy } from "@follow/utils/upgrade"
+import { isPaidRSSHubRoute } from "@follow/utils/upgrade"
 import { memo, use } from "react"
 import { View } from "react-native"
 import Animated, { FadeOutUp } from "react-native-reanimated"
 import { useColor } from "react-native-uikit-colors"
 
+import { useIsPaymentEnabled, useServerConfigs } from "@/src/atoms/server-configs"
 import { OouiUserAnonymous } from "@/src/components/icons/OouiUserAnonymous"
 import { GROUPED_ICON_TEXT_GAP, GROUPED_LIST_MARGIN } from "@/src/components/ui/grouped/constants"
 import { FeedIcon } from "@/src/components/ui/icon/feed-icon"
@@ -14,6 +19,7 @@ import { PlatformActivityIndicator } from "@/src/components/ui/loading/PlatformA
 import { ItemPressableStyle } from "@/src/components/ui/pressable/enum"
 import { ItemPressable } from "@/src/components/ui/pressable/ItemPressable"
 import { Text } from "@/src/components/ui/typography/Text"
+import { SafeLockFilledIcon } from "@/src/icons/safe_lock_filled"
 import { WifiOffCuteReIcon } from "@/src/icons/wifi_off_cute_re"
 import { useNavigation } from "@/src/lib/navigation/hooks"
 import { useReadableContainerStyle } from "@/src/lib/responsive"
@@ -30,6 +36,11 @@ export const SubscriptionItem = memo(
   ({ id, isFirst, isLast, className }: SubscriptionItemBaseProps) => {
     const red = useColor("red")
     const colorLabel = useColor("label")
+    const colorSecondaryLabel = useColor("secondaryLabel")
+    const role = useUserRole()
+    const isPaymentEnabled = useIsPaymentEnabled()
+    const policy = (useServerConfigs() as { FREE_TIER_POLICY?: FreeTierPolicy } | null)
+      ?.FREE_TIER_POLICY
     const subscription = useSubscriptionById(id)
     const unreadCount = useUnreadById(id)
     const feed = useFeedById(id)!
@@ -53,6 +64,10 @@ export const SubscriptionItem = memo(
       )
     }
     if (!subscription && !feed) return null
+    const showPaidRouteMarker =
+      isPaymentEnabled &&
+      (role === UserRole.Free || role === UserRole.Trial) &&
+      isPaidRSSHubRoute(feed?.url, policy?.paidRSSHubNamespaces)
     return (
       <>
         <Animated.View
@@ -103,6 +118,10 @@ export const SubscriptionItem = memo(
                 {!!feed.errorAt && <WifiOffCuteReIcon color={red} height={18} width={18} />}
                 {!!subscription?.isPrivate && (
                   <OouiUserAnonymous color={colorLabel} height={18} width={18} />
+                )}
+                {/* A free account's feed on a route only paid plans refresh, such as X */}
+                {showPaidRouteMarker && (
+                  <SafeLockFilledIcon color={colorSecondaryLabel} height={16} width={16} />
                 )}
               </View>
               <UnreadCount unread={unreadCount} className="ml-auto" />

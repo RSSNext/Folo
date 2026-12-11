@@ -19,6 +19,7 @@ import { useColorsVariants, useCurrentColorsVariants } from "react-native-uikit-
 import { ErrorBoundary } from "../components/common/ErrorBoundary"
 import { GlobalErrorScreen } from "../components/errors/GlobalErrorScreen"
 import { LightboxStateProvider } from "../components/ui/lightbox/lightboxState"
+import { ImageProxyAccessSync } from "../lib/image-proxy-access"
 import { getMobileBillingProvider } from "../lib/payment"
 import { queryClient } from "../lib/query-client"
 import { getUIKitAlphaVariables } from "../lib/uikit-colors"
@@ -69,6 +70,7 @@ export const RootProviders = ({ children }: { children: ReactNode }) => {
       <ComposeContextProvider contexts={contexts}>
         {children}
         <ServerConfigsLoader />
+        <ImageProxyAccessSync />
         <ApiConnectionNotice />
         <TtsStreamProvider />
       </ComposeContextProvider>

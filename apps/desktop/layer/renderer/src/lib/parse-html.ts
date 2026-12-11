@@ -296,7 +296,9 @@ const Img: Components["img"] = ({ node, ...props }) => {
 }
 
 export function extractCodeFromHtml(htmlString: string) {
-  const tempDiv = document.createElement("div")
+  // Parse in a document without a browsing context, where markup loads nothing and runs no
+  // event handlers
+  const tempDiv = document.implementation.createHTMLDocument("").createElement("div")
   tempDiv.innerHTML = htmlString
 
   const hasPre = tempDiv.querySelector("pre")

@@ -23,6 +23,7 @@ import { DebugRegistry } from "~/modules/debug/registry"
 import { EntriesProvider } from "~/modules/entry-column/context/EntriesContext"
 import { SearchCmdK } from "~/modules/panel/cmdk"
 import { CmdNTrigger } from "~/modules/panel/cmdn"
+import { PlanEffects } from "~/modules/plan-upgrade/PlanEffects"
 import { AppNotificationContainer } from "~/modules/upgrade/lazy/index"
 
 import { SubscriptionColumnContainer } from "./subscription-column/SubscriptionColumn"
@@ -210,6 +211,7 @@ export function MainDestopLayout() {
 
       <SearchCmdK />
       <CmdNTrigger />
+      {user && <PlanEffects />}
     </RootContainer>
   )
 }
@@ -267,32 +269,6 @@ DebugRegistry.add("App Tip Dialog", () => {
       canClose: true,
       clickOutsideToDismiss: false,
       overlay: false,
-    })
-  })
-})
-
-DebugRegistry.add("AI Onboarding", () => {
-  Promise.all([
-    import("~/modules/ai-onboarding/ai-onboarding-modal-content"),
-    import("~/modules/ai-onboarding/store"),
-  ]).then(([m, { resetAiOnboarding }]) => {
-    resetAiOnboarding()
-    window.presentModal({
-      title: getI18n().t("new_user_guide.title"),
-      content: ({ dismiss }) => (
-        <m.AiOnboardingModalContent
-          onClose={() => {
-            dismiss()
-          }}
-        />
-      ),
-
-      CustomModalComponent: PlainModal,
-      modalContainerClassName: "flex items-center justify-center",
-
-      canClose: false,
-      clickOutsideToDismiss: false,
-      overlay: true,
     })
   })
 })

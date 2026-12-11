@@ -3,12 +3,19 @@ import { SegmentGroup, SegmentItem } from "@follow/components/ui/segment/index.j
 import { UserRole } from "@follow/constants"
 import { DEEPLINK_SCHEME, IN_ELECTRON } from "@follow/shared"
 import { env } from "@follow/shared/env.desktop"
-import { useUserRole, useWhoami } from "@follow/store/user/hooks"
+import {
+  useFreeTranslationAllowance,
+  useHasFreeTranslationTrial,
+  useUserRole,
+  useWhoami,
+} from "@follow/store/user/hooks"
+import { tracker } from "@follow/tracker"
+import type { BillingStatus, FreeTierPolicy, PlanSelection } from "@follow/utils/upgrade"
 import { cn } from "@follow/utils/utils"
 import NumberFlow from "@number-flow/react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import type { TFunction } from "i18next"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
@@ -17,6 +24,8 @@ import { useIsPaymentEnabled, useServerConfigs } from "~/atoms/server-configs"
 import { getI18n } from "~/i18n"
 import { followClient } from "~/lib/api-client"
 import { subscription } from "~/lib/auth"
+import { takePendingPlanSelection } from "~/modules/plan-upgrade/plan-selection"
+import { useBillingStatus } from "~/queries/billing"
 
 const APPLE_SUBSCRIPTION_MANAGEMENT_URL = "https://apps.apple.com/account/subscriptions"
 const GOOGLE_PLAY_SUBSCRIPTION_MANAGEMENT_URL =
@@ -116,25 +125,41 @@ const openStripeBillingPortal = async () => {
   window.location.assign(data.data.url)
 }
 
-const useUpgradePlan = ({ plan, annual }: { plan: string | undefined; annual: boolean }) => {
+const useUpgradePlan = ({
+  plan,
+  annual,
+  source,
+  trial,
+}: {
+  plan: string | undefined
+  annual: boolean
+  /** What led to the plan page, kept with the checkout for attribution */
+  source: string
+  trial?: boolean
+}) => {
   return useMutation({
     mutationFn: async () => {
       if (!plan) {
         return
       }
 
+      const interval = annual ? "year" : "month"
+      tracker.upgradeClick({ source, plan, interval, trial })
+      tracker.checkoutStart({ source, plan, interval, store: "stripe" })
       const res = await subscription.upgrade({
         plan,
         annual,
         successUrl: IN_ELECTRON ? `${DEEPLINK_SCHEME}refresh` : env.VITE_WEB_URL,
         cancelUrl: env.VITE_WEB_URL,
         disableRedirect: IN_ELECTRON,
+        metadata: { source },
       })
       if (res.error?.code === ACTIVE_STRIPE_SUBSCRIPTION_EXISTS_ERROR_CODE) {
         await openStripeBillingPortal()
         return
       }
       if (res.error) {
+        tracker.purchaseFail({ plan, store: "stripe", reason: res.error.code ?? res.error.message })
         throw new Error(res.error.message)
       }
       if (IN_ELECTRON && res.data?.url) {
@@ -174,12 +199,22 @@ export function SettingPlan() {
   const { t } = useTranslation("settings")
   const isPaymentEnabled = useIsPaymentEnabled()
   const role = useUserRole()
-  const [billingPeriod, setBillingPeriod] = useState<"monthly" | "yearly">("yearly")
+  // A paywall, a plan link or the landing page may have picked a plan and an interval
+  const [selection] = useState<PlanSelection | null>(() => takePendingPlanSelection())
+  const [billingPeriod, setBillingPeriod] = useState<"monthly" | "yearly">(
+    selection?.interval === "month" ? "monthly" : "yearly",
+  )
+  const source = selection?.source ?? "plan_page"
+  const { data: billingStatus } = useBillingStatus()
 
   const serverConfig = useServerConfigs()
   const plans = serverConfig?.PAYMENT_PLAN_LIST || []
   const currentPlan = plans.find((plan) => plan.role === role)
   const currentTier = currentPlan?.tier || 0
+
+  useEffect(() => {
+    if (isPaymentEnabled) tracker.paywallView({ source, role: role ?? undefined })
+  }, [isPaymentEnabled, role, source])
 
   // Calculate average savings percentage across all paid plans
   const averageSavings = Math.round(
@@ -198,6 +233,17 @@ export function SettingPlan() {
 
   return (
     <section className="mt-4 space-y-8">
+      {billingStatus?.unpaidRenewal && (
+        <UnpaidRenewalNotice renewal={billingStatus.unpaidRenewal} />
+      )}
+      {billingStatus?.yearlySwitch && (
+        <YearlySwitchNotice
+          switchInfo={billingStatus.yearlySwitch}
+          plans={plans}
+          savings={averageSavings}
+        />
+      )}
+
       {/* Billing Period Toggle */}
       <div className="flex justify-center">
         <SegmentGroup
@@ -233,6 +279,9 @@ export function SettingPlan() {
                 billingPeriod={billingPeriod}
                 isCurrentPlan={role === plan.role}
                 currentTier={currentTier}
+                billingStatus={billingStatus}
+                isPicked={!!selection?.plan && selection.plan === plan.planID}
+                source={source}
               />
             ))}
         </div>
@@ -244,16 +293,137 @@ export function SettingPlan() {
   )
 }
 
+const formatMoney = (amount: number, currency: string) => {
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency: currency.toUpperCase(),
+    }).format(amount)
+  } catch {
+    return `${amount} ${currency.toUpperCase()}`
+  }
+}
+
+/** A plan Stripe ended over an unpaid renewal (often an Alipay trial), with its invoice to pay */
+const UnpaidRenewalNotice = ({
+  renewal,
+}: {
+  renewal: NonNullable<BillingStatus["unpaidRenewal"]>
+}) => {
+  const { t } = useTranslation("settings")
+  const planName = renewal.plan.charAt(0).toUpperCase() + renewal.plan.slice(1)
+  const amount = formatMoney(renewal.amount, renewal.currency)
+
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-orange/30 bg-orange/5 p-4 @md:flex-row @md:items-center">
+      <div className="flex-1 space-y-1">
+        <p className="text-sm font-semibold text-text">
+          {t("plan.unpaid_renewal.title", { plan: planName })}
+        </p>
+        <p className="text-xs leading-relaxed text-text-secondary">
+          {t("plan.unpaid_renewal.description", {
+            date: new Date(renewal.endedAt).toLocaleDateString(),
+            amount,
+          })}
+        </p>
+      </div>
+      <Button
+        onClick={() => {
+          tracker.checkoutStart({
+            source: "unpaid_renewal",
+            plan: renewal.plan,
+            interval: "month",
+            store: "stripe",
+          })
+          window.open(renewal.url, "_blank")
+        }}
+      >
+        {t("plan.unpaid_renewal.cta", { amount })}
+      </Button>
+    </div>
+  )
+}
+
+/** A running monthly Stripe plan, offered the yearly price */
+const YearlySwitchNotice = ({
+  switchInfo,
+  plans,
+  savings,
+}: {
+  switchInfo: NonNullable<BillingStatus["yearlySwitch"]>
+  plans: PaymentPlan[]
+  savings: number
+}) => {
+  const { t } = useTranslation("settings")
+  const plan = plans.find((item) => item.planID === switchInfo.plan)
+  const planSavings =
+    plan && plan.priceInDollars > 0
+      ? Math.round(
+          ((plan.priceInDollars * 12 - plan.priceInDollarsAnnual) / (plan.priceInDollars * 12)) *
+            100,
+        )
+      : savings
+  const switchMutation = useUpgradePlan({
+    plan: switchInfo.plan,
+    annual: true,
+    source: "yearly_switch",
+  })
+
+  if (!plan) return null
+
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-green/30 bg-green/5 p-4 @md:flex-row @md:items-center">
+      <div className="flex-1 space-y-1">
+        <p className="text-sm font-semibold text-text">
+          {t("plan.yearly_switch.title", { value: planSavings })}
+        </p>
+        <p className="text-xs leading-relaxed text-text-secondary">
+          {t("plan.yearly_switch.description", { plan: plan.name })}
+        </p>
+      </div>
+      <Button
+        variant="outline"
+        isLoading={switchMutation.isPending}
+        onClick={() => switchMutation.mutate()}
+      >
+        {t("plan.yearly_switch.cta")}
+      </Button>
+    </div>
+  )
+}
+
 // Reusable PlanCard Component
 interface PlanCardProps {
   plan: PaymentPlan
   billingPeriod: "monthly" | "yearly"
   isCurrentPlan: boolean
   currentTier: number
+  billingStatus: BillingStatus | undefined
+  /** The plan a paywall or a plan link picked */
+  isPicked: boolean
+  source: string
 }
 
-const PlanCard = ({ plan, billingPeriod, isCurrentPlan, currentTier }: PlanCardProps) => {
+const PlanCard = ({
+  plan,
+  billingPeriod,
+  isCurrentPlan,
+  currentTier,
+  billingStatus,
+  isPicked,
+  source,
+}: PlanCardProps) => {
   const { t } = useTranslation("settings")
+  const cardRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (isPicked) cardRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+  }, [isPicked])
+  // The trial's length when the account can still have one; unknown while the status loads
+  const trialDays = billingStatus
+    ? billingStatus.trialEligible
+      ? billingStatus.trialDays
+      : null
+    : undefined
   const getPlanActionType = ():
     "current" | "upgrade" | "coming-soon" | "in-trial" | "switch" | "new" | null => {
     if (plan.isComingSoon) return "coming-soon"
@@ -280,6 +450,8 @@ const PlanCard = ({ plan, billingPeriod, isCurrentPlan, currentTier }: PlanCardP
   const upgradePlanMutation = useUpgradePlan({
     plan: plan.planID,
     annual: billingPeriod === "yearly",
+    source,
+    trial: !!trialDays,
   })
 
   // Calculate price and period based on billing period
@@ -308,6 +480,7 @@ const PlanCard = ({ plan, billingPeriod, isCurrentPlan, currentTier }: PlanCardP
 
   return (
     <div
+      ref={cardRef}
       className={cn(
         "group relative flex h-full flex-col overflow-hidden rounded-xl border transition-all duration-200",
         actionType === "upgrade"
@@ -315,6 +488,7 @@ const PlanCard = ({ plan, billingPeriod, isCurrentPlan, currentTier }: PlanCardP
           : "border-fill-tertiary bg-background hover:border-fill-secondary",
         plan.isComingSoon && "opacity-75",
         isCurrentPlan && "border-blue/30",
+        isPicked && !isCurrentPlan && "border-accent ring-2 ring-accent/30",
       )}
     >
       <PlanBadges isPopular={plan.isPopular || false} />
@@ -331,7 +505,13 @@ const PlanCard = ({ plan, billingPeriod, isCurrentPlan, currentTier }: PlanCardP
 
         <PlanAction
           actionType={actionType}
-          upgradeButtonText={plan.upgradeButtonText}
+          upgradeButtonText={
+            trialDays === undefined
+              ? plan.upgradeButtonText
+              : trialDays
+                ? t("plan.trial_cta", { days: trialDays })
+                : t("subscription.actions.upgrade")
+          }
           isLoading={upgradePlanMutation.isPending}
           onSelect={
             !plan.isComingSoon && !isCurrentPlan
@@ -580,13 +760,70 @@ const PlanAction = ({
   )
 }
 
+/** Rows for what the free plan gives up besides its limits: refresh, history and X feeds */
+const usePolicyRows = (plans: PaymentPlan[]) => {
+  const { t } = useTranslation("settings")
+  const serverConfig = useServerConfigs() as { FREE_TIER_POLICY?: FreeTierPolicy } | null
+  const policy = serverConfig?.FREE_TIER_POLICY
+  if (!policy) return { rows: [], footnote: null }
+
+  const isFree = (plan: PaymentPlan) => !plan.planID
+  const refreshHours = plans.map((plan) =>
+    isFree(plan) ? undefined : policy.paidFeedRefreshHours[plan.role],
+  )
+  // The plans that refresh soonest stand out, as the best value of the limits above does
+  const fastest = Math.min(...refreshHours.map((hours) => hours?.max ?? Infinity))
+  return {
+    rows: [
+      {
+        key: "refresh",
+        label: t("plan.policy.refresh"),
+        values: plans.map((plan, index) => {
+          if (isFree(plan)) {
+            return t("plan.policy.refresh_free", { hours: policy.freeOnlyFeedRefreshIntervalHours })
+          }
+          const hours = refreshHours[index]
+          return hours ? t("plan.policy.refresh_range", { min: hours.min, max: hours.max }) : "—"
+        }),
+        highlights: refreshHours.map((hours) => hours?.max === fastest),
+      },
+      {
+        key: "timeline",
+        label: t("plan.policy.timeline"),
+        values: plans.map((plan) =>
+          t("plan.policy.days", {
+            days: isFree(plan)
+              ? policy.freeTimelineRetentionDays
+              : policy.paidTimelineRetentionDays,
+          }),
+        ),
+      },
+      ...(policy.paidRSSHubNamespaces.includes("twitter")
+        ? [
+            {
+              key: "x",
+              label: t("plan.policy.paid_routes"),
+              values: plans.map((plan) => (isFree(plan) ? "—" : "✓")),
+            },
+          ]
+        : []),
+    ],
+    footnote: t("plan.policy.footnote", { days: policy.graceDays }),
+  }
+}
+
 const PlanComparisonTable = ({ plans }: { plans: PaymentPlan[] }) => {
   const { t } = useTranslation("settings")
+  const policyRows = usePolicyRows(plans)
+  // The server's translation experiment gives this free account articles the plan list doesn't show
+  const freeTranslationArticles = useFreeTranslationAllowance()
+  const hasFreeTranslationTrial = useHasFreeTranslationTrial()
 
-  // Get all unique feature keys
+  // Get all unique feature keys. Older servers still send boost points, which read as a 10× or
+  // 100× speed-up; the refresh row shows what they do.
   const allFeatureKeys = Array.from(
     new Set(plans.flatMap((plan) => Object.keys(plan.limit))),
-  ) as (keyof PaymentFeature)[]
+  ).filter((key) => key !== "BOOSTS") as (keyof PaymentFeature)[]
 
   // Filter out features that are all false/0/null
   const visibleFeatureKeys = allFeatureKeys.filter((key) =>
@@ -631,7 +868,12 @@ const PlanComparisonTable = ({ plans }: { plans: PaymentPlan[] }) => {
                 </td>
                 {plans.map((plan) => {
                   const value = plan.limit[featureKey as keyof typeof plan.limit]
-                  const formattedValue = formatFeatureValue(featureKey, value, t)
+                  const formattedValue =
+                    hasFreeTranslationTrial &&
+                    featureKey === "MAX_AI_ENTRY_TRANSLATION_PER_DAY" &&
+                    plan.role === UserRole.Free
+                      ? t("plan.free_translation_trial", { articles: freeTranslationArticles })
+                      : formatFeatureValue(featureKey, value, t)
 
                   return (
                     <td
@@ -644,7 +886,6 @@ const PlanComparisonTable = ({ plans }: { plans: PaymentPlan[] }) => {
                           formattedValue === "—" && "text-text-tertiary",
                           formattedValue === "✓" && "text-green",
                           (value === Number.MAX_SAFE_INTEGER ||
-                            formattedValue.startsWith("×") ||
                             (featureKey === "AI_MODEL_SELECTION" &&
                               value === "high_performance")) &&
                             "text-accent",
@@ -658,9 +899,36 @@ const PlanComparisonTable = ({ plans }: { plans: PaymentPlan[] }) => {
                 })}
               </tr>
             ))}
+            {policyRows.rows.map((row) => (
+              <tr key={row.key} className="border-b border-fill-tertiary bg-background">
+                <td className="sticky left-0 z-10 bg-inherit px-4 py-3 text-sm font-medium">
+                  {row.label}
+                </td>
+                {row.values.map((value, index) => (
+                  <td
+                    key={`${plans[index]?.name}-${row.key}`}
+                    className="px-4 py-3 text-center text-sm"
+                  >
+                    <span
+                      className={cn(
+                        "font-medium",
+                        value === "—" && "text-text-tertiary",
+                        value === "✓" && "text-green",
+                        "highlights" in row && row.highlights?.[index] && "text-accent",
+                      )}
+                    >
+                      {value}
+                    </span>
+                  </td>
+                ))}
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
+      {policyRows.footnote && (
+        <p className="px-4 py-2 text-xs text-text-tertiary">{policyRows.footnote}</p>
+      )}
     </div>
   )
 }

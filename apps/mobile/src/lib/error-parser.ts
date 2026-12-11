@@ -1,5 +1,6 @@
 import type { AuthClientError } from "@follow/utils/auth-error"
 import { describeAuthError } from "@follow/utils/auth-error"
+import { getUpgradeRequirement } from "@follow/utils/upgrade"
 import { ExceptionCodeMap, FollowAPIError, FollowTimeoutError } from "@follow-app/client-sdk"
 import { t } from "i18next"
 import { FetchError } from "ofetch"
@@ -193,6 +194,7 @@ export const toastFetchError = (error: Error, { title: _title }: { title?: strin
 
   if (needUpgradeError) {
     showUpgradeRequiredDialog({
+      requirement: getUpgradeRequirement(error),
       title: message || t("settings:subscription.actions.upgrade"),
       message: t("settings:subscription.summary.free_description"),
     })

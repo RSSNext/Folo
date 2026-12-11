@@ -8,6 +8,8 @@ import { Image as ExpoImage } from "expo-image"
 import { useCallback, useMemo } from "react"
 import { useColor } from "react-native-uikit-colors"
 
+import { useCanUseImageProxy } from "@/src/lib/image-proxy-access"
+
 import { getAllSources } from "./utils"
 
 export type ImageProps = Omit<ExpoImageProps, "source"> & {
@@ -33,9 +35,10 @@ export const Image = ({
   hideOnError,
   ...rest
 }: ImageProps & { ref?: React.Ref<ExpoImage | null> }) => {
-  const [safeSource, proxiesSafeSource] = useMemo(
-    () => getAllSources(source, proxy),
-    [source, proxy],
+  const canUseProxy = useCanUseImageProxy()
+  const [fallbackSource, primarySource] = useMemo(
+    () => getAllSources(source, proxy, canUseProxy),
+    [source, proxy, canUseProxy],
   )
 
   // Lists recycle rows for other items, so the load state follows the image it belongs to
@@ -46,7 +49,7 @@ export const Image = ({
       if (
         isFallback ||
         e.error === "Downloaded image has 0 pixels" ||
-        safeSource?.uri?.endsWith(".svg")
+        source?.uri?.endsWith(".svg")
       ) {
         setIsError(true)
         rest.onError?.(e)
@@ -55,7 +58,7 @@ export const Image = ({
         setIsFallback(true, true)
       }
     },
-    [isFallback, rest, safeSource?.uri],
+    [isFallback, rest, source?.uri],
   )
 
   const [isLoading, setIsLoading] = useRecyclingState(true, [source?.uri])
@@ -81,7 +84,7 @@ export const Image = ({
     <ExpoImage
       recyclingKey={source?.uri}
       {...rest}
-      source={isFallback ? safeSource : proxiesSafeSource}
+      source={isFallback ? fallbackSource : primarySource}
       onError={onError}
       onLoad={onLoad}
       placeholder={{

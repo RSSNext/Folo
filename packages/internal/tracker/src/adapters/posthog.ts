@@ -5,6 +5,20 @@ import type { CaptureExceptionPayload, IdentifyPayload, TrackerAdapter, TrackPay
 
 export const POSTHOG_SAMPLE_RATE = 0.05
 
+/**
+ * Events every session sends, whatever the sample: the payment funnel happens a few dozen times
+ * a day, which a 5% sample would leave nothing of. Names are the tracker codes in snake case.
+ */
+export const POSTHOG_UNSAMPLED_EVENTS: ReadonlySet<string> = new Set([
+  "paywall_view",
+  "upgrade_click",
+  "checkout_start",
+  "purchase_success",
+  "purchase_fail",
+  "purchase_cancel",
+  "limit_hit",
+])
+
 const normalizeSampleRate = (sampleRate: number): number => {
   if (!Number.isFinite(sampleRate)) return 1
 
@@ -19,7 +33,11 @@ export const createPostHogBeforeSend = (
   const isSampled =
     normalizedSampleRate >= 1 || (normalizedSampleRate > 0 && sampleRandom() < normalizedSampleRate)
 
-  return <T>(event: T): T | null => (isSampled ? event : null)
+  return <T>(event: T): T | null => {
+    if (isSampled) return event
+    const name = (event as { event?: unknown } | null)?.event
+    return typeof name === "string" && POSTHOG_UNSAMPLED_EVENTS.has(name) ? event : null
+  }
 }
 
 export interface PostHogAdapterConfig {

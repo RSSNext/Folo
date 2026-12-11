@@ -58,13 +58,25 @@ describe("toastFetchError", () => {
     mocks.toastError.mockClear()
   })
 
-  it("shows a concise upgrade dialog for RSSHub subscription limits", () => {
+  it("shows the upgrade dialog with the limit the server named", () => {
     mocks.isPaymentEnabled = true
-    const error = new FollowAPIError("RSSHub feed subscription limit exceeded", 402, "2012")
+    const error = new FollowAPIError("RSSHub feed subscription limit exceeded", 402, "2012", {
+      code: 2012,
+      action: "upgrade",
+      feature: "MAX_RSSHUB_SUBSCRIPTIONS",
+      limitValue: 30,
+      attemptedValue: 31,
+    })
 
     toastFetchError(error)
 
     expect(mocks.showUpgradeRequiredDialog).toHaveBeenCalledWith({
+      requirement: expect.objectContaining({
+        feature: "MAX_RSSHUB_SUBSCRIPTIONS",
+        code: 2012,
+        limitValue: 30,
+        attemptedValue: 31,
+      }),
       title: "RSSHub feed subscription limit exceeded",
       message: "settings:subscription.summary.free_description",
     })
@@ -78,6 +90,7 @@ describe("toastFetchError", () => {
     toastFetchError(error)
 
     expect(mocks.showUpgradeRequiredDialog).toHaveBeenCalledWith({
+      requirement: expect.objectContaining({ code: 2013 }),
       title: "This RSSHub route is available on paid plans only",
       message: "settings:subscription.summary.free_description",
     })

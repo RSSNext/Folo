@@ -1,5 +1,5 @@
 import { createBuildSafeHeaders } from "@follow/utils/headers"
-import { IMAGE_PROXY_URL } from "@follow/utils/img-proxy"
+import { getImageLoadUrls, IMAGE_PROXY_URL } from "@follow/utils/img-proxy"
 import ImageEditor from "@react-native-community/image-editor"
 import * as FileSystem from "expo-file-system/legacy"
 import type { ImageProps, ImageSource } from "expo-image"
@@ -9,7 +9,6 @@ import { t } from "i18next"
 import { useCallback } from "react"
 import { Image } from "react-native"
 
-import { getImageProxyUrl } from "@/src/lib/img-proxy"
 import { isAndroid, isNative } from "@/src/lib/platform"
 import { proxyEnv } from "@/src/lib/proxy-env"
 import { toast } from "@/src/lib/toast"
@@ -32,12 +31,18 @@ function isImageSourceWithUri(
   )
 }
 
+/**
+ * The sources to load an image from, as `[fallback, primary]`. An image with a `proxy` size loads
+ * the resized copy from the image proxy when the plan allows it, and the original otherwise; see
+ * `getImageLoadUrls` for the fallback of each.
+ */
 export const getAllSources = (
   source: ImageProps["source"],
   proxy?: {
     width?: number
     height?: number
   },
+  canUseProxy = false,
 ) => {
   if (!isImageSourceWithUri(source)) {
     console.warn("Invalid image source", source)
@@ -57,24 +62,21 @@ export const getAllSources = (
     },
   }
 
-  const proxiesSafeSource = (() => {
-    if (!proxy?.height && !proxy?.width) {
-      return safeSource
-    }
+  if (!proxy?.height && !proxy?.width) {
+    return [safeSource, safeSource] as const
+  }
 
-    return {
-      width: proxy?.width,
-      height: proxy?.height,
-      ...safeSource,
-      uri: getImageProxyUrl({
-        url: source.uri,
-        width: proxy?.width ? proxy?.width * 3 : undefined,
-        height: proxy?.height ? proxy?.height * 3 : undefined,
-      }),
-    } satisfies ImageProps["source"]
-  })()
+  const [primaryUri, fallbackUri] = getImageLoadUrls({
+    url: source.uri,
+    width: proxy?.width ? proxy?.width * 3 : undefined,
+    height: proxy?.height ? proxy?.height * 3 : undefined,
+    canUseProxy,
+  })
 
-  return [safeSource, proxiesSafeSource] as const
+  return [
+    { ...safeSource, uri: fallbackUri },
+    { ...safeSource, uri: primaryUri },
+  ] as const satisfies readonly ImageProps["source"][]
 }
 
 const getImageData = async (imageUrl: string) => {
