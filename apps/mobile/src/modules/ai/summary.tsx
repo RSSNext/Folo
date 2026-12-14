@@ -1,4 +1,7 @@
+import { useUserRole } from "@follow/store/user/hooks"
+import { tracker } from "@follow/tracker"
 import { cn } from "@follow/utils"
+import { getUpgradeRequirement, PLAN_IDS, recommendPlanForUpgrade } from "@follow/utils/upgrade"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import type { FC, ReactNode } from "react"
 import * as React from "react"
@@ -16,7 +19,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useColor } from "react-native-uikit-colors"
 
-import { useIsPaymentEnabled } from "@/src/atoms/server-configs"
+import { useIsPaymentEnabled, useServerConfigs } from "@/src/atoms/server-configs"
 import { BottomModal } from "@/src/components/ui/modal/BottomModal"
 import { Text } from "@/src/components/ui/typography/Text"
 import { AiCuteReIcon } from "@/src/icons/ai_cute_re"
@@ -29,6 +32,11 @@ import * as Haptics from "@/src/lib/haptics"
 import { isAndroid, isIOS } from "@/src/lib/platform"
 import { toast } from "@/src/lib/toast"
 import { navigateToPlanScreen } from "@/src/modules/settings/routes/navigateToPlanScreen"
+
+/** The source of the plan screen and checkouts opened from a summary the plan refused */
+const SUMMARY_UPGRADE_SOURCE = "summary_limit"
+// Once the day's quota is used up every article shows the prompt, so it counts once a day
+let lastSummaryPaywallDay: string | null = null
 
 export const AISummary: FC<{
   className?: string
@@ -85,6 +93,15 @@ export const AISummary: FC<{
   const isPaymentEnabled = useIsPaymentEnabled()
   const followApiError = error instanceof FollowAPIError ? error : null
   const shouldSuggestUpgrade = Boolean(isPaymentEnabled && followApiError?.status === 402)
+  const role = useUserRole()
+  const plans = useServerConfigs()?.PAYMENT_PLAN_LIST
+  React.useEffect(() => {
+    if (!shouldSuggestUpgrade) return
+    const today = new Date().toISOString().slice(0, 10)
+    if (lastSummaryPaywallDay === today) return
+    lastSummaryPaywallDay = today
+    tracker.paywallView({ source: SUMMARY_UPGRADE_SOURCE, role: role ?? undefined })
+  }, [role, shouldSuggestUpgrade])
   const errorDetail =
     typeof error === "string"
       ? error
@@ -100,7 +117,17 @@ export const AISummary: FC<{
   const summaryTitle = t("entry_content.ai_summary")
   const handleUpgradePress = () => {
     void Haptics.selectionAsync()
-    void navigateToPlanScreen()
+    const available = plans ?? []
+    const currentTier = available.find((plan) => plan.role === role)?.tier ?? 0
+    const planId = recommendPlanForUpgrade(
+      available,
+      getUpgradeRequirement(error),
+      currentTier,
+    )?.planID
+    void navigateToPlanScreen({
+      plan: PLAN_IDS.find((id) => id === planId),
+      source: SUMMARY_UPGRADE_SOURCE,
+    })
   }
 
   // Check if summary is a React element or string

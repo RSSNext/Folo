@@ -1,16 +1,21 @@
 import { AutoResizeHeight } from "@follow/components/ui/auto-resize-height/index.js"
 import { MotionButtonBase } from "@follow/components/ui/button/index.js"
+import { useUserRole } from "@follow/store/user/hooks"
+import { tracker } from "@follow/tracker"
+import type { UpgradeRequirement } from "@follow/utils/upgrade"
+import { getUpgradeRequirement, PLAN_IDS, recommendPlanForUpgrade } from "@follow/utils/upgrade"
 import { cn } from "@follow/utils/utils"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import type { ReactNode } from "react"
+import { useEffect } from "react"
 import { useTranslation } from "react-i18next"
 
-import { useIsPaymentEnabled } from "~/atoms/server-configs"
+import { useIsPaymentEnabled, useServerConfigs } from "~/atoms/server-configs"
 import { useSpotlightSettingKey } from "~/atoms/settings/spotlight"
 import { CopyButton } from "~/components/ui/button/CopyButton"
 import { Markdown } from "~/components/ui/markdown/Markdown"
 import { useFeature } from "~/hooks/biz/useFeature"
-import { useSettingModal } from "~/modules/settings/modal/useSettingModal"
+import { openPlanPage } from "~/modules/plan-upgrade/plan-selection"
 
 interface AISummaryCardBaseProps {
   /** Summary content to display */
@@ -45,21 +50,47 @@ const DefaultLoadingState = () => (
   </div>
 )
 
+/** The source of the plan page and checkouts opened from a summary the plan refused */
+const SUMMARY_UPGRADE_SOURCE = "summary_limit"
+// Once the day's quota is used up every article shows the prompt, so it counts once a day
+let lastSummaryPaywallDay: string | null = null
+
 const DefaultEmptyState = ({
   message,
   shouldSuggestUpgrade,
+  requirement,
 }: {
   message: string
   shouldSuggestUpgrade?: boolean
+  requirement?: UpgradeRequirement | null
 }) => {
-  const settingModalPresent = useSettingModal()
   const { t } = useTranslation("app")
+  const role = useUserRole()
+  const plans = useServerConfigs()?.PAYMENT_PLAN_LIST
+
+  useEffect(() => {
+    if (!shouldSuggestUpgrade) return
+    const today = new Date().toISOString().slice(0, 10)
+    if (lastSummaryPaywallDay === today) return
+    lastSummaryPaywallDay = today
+    tracker.paywallView({ source: SUMMARY_UPGRADE_SOURCE, role: role ?? undefined })
+  }, [role, shouldSuggestUpgrade])
+
+  const openPlans = () => {
+    const available = plans ?? []
+    const currentTier = available.find((plan) => plan.role === role)?.tier ?? 0
+    const planId = recommendPlanForUpgrade(available, requirement, currentTier)?.planID
+    openPlanPage({
+      plan: PLAN_IDS.find((id) => id === planId),
+      source: SUMMARY_UPGRADE_SOURCE,
+    })
+  }
 
   if (shouldSuggestUpgrade) {
     return (
       <button
         type="button"
-        onClick={() => settingModalPresent("plan")}
+        onClick={openPlans}
         className="group/upgrade relative flex items-start gap-3 text-left"
       >
         {/* Icon with glow */}
@@ -227,6 +258,7 @@ export const AISummaryCardBase: React.FC<AISummaryCardBaseProps> = ({
           <DefaultEmptyState
             message={t("ai.summary_upgrade_required_title")}
             shouldSuggestUpgrade
+            requirement={getUpgradeRequirement(error)}
           />
         ) : (
           <DefaultEmptyState message={t("ai.summary_not_available")} />

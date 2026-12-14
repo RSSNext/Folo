@@ -1,5 +1,7 @@
 import { Button } from "@follow/components/ui/button/index.js"
 import { isFreeRole } from "@follow/constants"
+import type { SummaryLimit } from "@follow/store/summary/store"
+import { setSummaryLimit, useSummaryStore } from "@follow/store/summary/store"
 import {
   setFreeTranslationAllowance,
   setTranslationRefusalHandler,
@@ -22,6 +24,27 @@ import { carryOverTranslationTrial } from "./translation-trial"
 const UNLIMITED = Number.MAX_SAFE_INTEGER
 const lastRoleKey = (userId: string) => `folo:last-plan-role:${userId}`
 const translationLimitNoticeKey = (userId: string) => `folo:translation-limit-notice:${userId}`
+const summaryLimitKey = (userId: string) => `folo:summary-limit:${userId}`
+
+const readSummaryLimit = (userId: string): SummaryLimit | null => {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(summaryLimitKey(userId)) ?? "null")
+    if (
+      typeof saved === "object" &&
+      saved !== null &&
+      "day" in saved &&
+      typeof saved.day === "string" &&
+      "requirement" in saved &&
+      typeof saved.requirement === "object" &&
+      saved.requirement !== null
+    ) {
+      return saved as SummaryLimit
+    }
+  } catch {
+    // Unreadable storage counts as no limit
+  }
+  return null
+}
 
 const tierOf = (role: string | null | undefined) =>
   getServerConfigs()?.PAYMENT_PLAN_LIST.find((plan) => plan.role === role)?.tier ?? 0
@@ -97,6 +120,25 @@ export const PlanEffects = () => {
   useEffect(() => {
     setFreeTranslationAllowance(billingStatus?.freeTranslationAllowance)
   }, [billingStatus?.freeTranslationAllowance])
+
+  // A used-up summary quota holds until the UTC day ends, across reloads too: a page load opens
+  // an article, and the AI panel asks for its summary
+  useEffect(() => {
+    if (!userId) return
+    setSummaryLimit(readSummaryLimit(userId))
+    return useSummaryStore.subscribe((state, previous) => {
+      if (state.limit === previous.limit) return
+      try {
+        if (state.limit) {
+          localStorage.setItem(summaryLimitKey(userId), JSON.stringify(state.limit))
+        } else {
+          localStorage.removeItem(summaryLimitKey(userId))
+        }
+      } catch {
+        // Without storage it holds for the session
+      }
+    })
+  }, [userId])
 
   // A plan bought while the app runs keeps the translations the free plan's trial made. Not one
   // seen at launch: a setting changed before the account's settings sync could hide another
