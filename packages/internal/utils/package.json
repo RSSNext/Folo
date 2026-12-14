@@ -62,6 +62,7 @@
     "zustand": "5.0.15"
   },
   "devDependencies": {
+    "@follow-app/client-sdk": "catalog:",
     "@follow/configs": "workspace:*",
     "react-native": "0.86.3",
     "vite-tsconfig-paths": "6.1.1"
