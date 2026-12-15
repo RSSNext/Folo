@@ -80,6 +80,10 @@ describe('landing data request deadlines', () => {
     )
 
     expect(await data.getLandingMetrics()).toEqual(metrics)
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.folo.is/status/landing-metrics',
+      expect.anything(),
+    )
     expect(vi.getTimerCount()).toBe(0)
   })
 })

@@ -14,7 +14,10 @@ export default defineConfig(({ mode }) => {
     worker: {
       name: isDev ? 'landing-next-dev' : 'landing-vinext',
       compatibilityDate: '2026-02-01',
-      compatibilityFlags: ['nodejs_compat'],
+      // The pages fetch api.folo.is, which is on this Worker's own zone. Without
+      // global_fetch_strictly_public, such a fetch skips the zone's Worker routes and goes to the
+      // DNS origin, so every call answered 530 and the pages fell back to their static data.
+      compatibilityFlags: ['nodejs_compat', 'global_fetch_strictly_public'],
       entrypoint: './worker/index.js',
       observability: {
         logs: {

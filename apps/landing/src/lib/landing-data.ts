@@ -1,4 +1,4 @@
-const PRODUCTION_API_URL = 'https://api.follow.is'
+const PRODUCTION_API_URL = 'https://api.folo.is'
 export const PRODUCTION_RSSHUB_ROUTES_URL =
   'https://docs.rsshub.app/routes.json'
 const isDevelopment = process.env.NODE_ENV !== 'production'
