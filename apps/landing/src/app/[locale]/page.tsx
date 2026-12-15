@@ -9,7 +9,7 @@ import { defaultLocale, locales } from '~/i18n/routing'
 import {
   DISCOVER_FALLBACK,
   getHeroTimelineItems,
-  getLandingMetrics,
+  LANDING_METRICS,
   TRUSTED_COMPANIES,
   TRUSTED_RESEARCH_INSTITUTIONS,
 } from '~/lib/landing-data'
@@ -37,10 +37,7 @@ export default async function Home({
   params: Promise<LocaleParams> | LocaleParams | undefined
 }) {
   const locale = params ? (await params).locale : undefined
-  const [heroItems, metrics] = await Promise.all([
-    getHeroTimelineItems(locale),
-    getLandingMetrics(),
-  ])
+  const heroItems = await getHeroTimelineItems(locale)
 
   return (
     <>
@@ -48,7 +45,7 @@ export default async function Home({
       <TrustedBy
         companies={TRUSTED_COMPANIES}
         researchers={TRUSTED_RESEARCH_INSTITUTIONS}
-        metrics={metrics}
+        metrics={LANDING_METRICS}
       />
       <Features discoverSources={DISCOVER_FALLBACK} />
       {/* <ViewsShowcase /> */}

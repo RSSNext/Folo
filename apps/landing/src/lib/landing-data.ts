@@ -62,11 +62,6 @@ export type RSSHubRoutesIndex = Record<
   }
 >
 
-type LandingMetricsResponse = {
-  code: number
-  data: LandingMetrics
-}
-
 const HERO_FALLBACK: HeroTimelineItem[] = [
   {
     title: 'OpenAI News',
@@ -356,7 +351,9 @@ export const TRUSTED_RESEARCH_INSTITUTIONS: TrustedCompany[] = [
   { name: 'UPenn', host: 'upenn.edu', users: 5 },
 ]
 
-const LANDING_METRICS_FALLBACK: LandingMetrics = {
+// A fixed snapshot of production scale. The live table estimates from /status/landing-metrics
+// fell when old entries were cleaned out of the database, so the page keeps these numbers.
+export const LANDING_METRICS: LandingMetrics = {
   feeds: 1267577,
   entries: 300849952,
 }
@@ -501,21 +498,5 @@ export const getDiscoverSources = async (): Promise<DiscoverSource[]> => {
   } catch (error) {
     console.error('Failed to load landing discover sources', error)
     return DISCOVER_FALLBACK
-  }
-}
-
-export const getLandingMetrics = async (): Promise<LandingMetrics> => {
-  if (isDevelopment) {
-    return LANDING_METRICS_FALLBACK
-  }
-
-  try {
-    const result = await fetchJson<LandingMetricsResponse>(
-      `${PRODUCTION_API_URL}/status/landing-metrics`,
-    )
-    return result.data
-  } catch (error) {
-    console.error('Failed to load landing metrics', error)
-    return LANDING_METRICS_FALLBACK
   }
 }

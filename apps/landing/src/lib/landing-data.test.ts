@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { TRUSTED_RESEARCH_INSTITUTIONS } from './landing-data'
+import { LANDING_METRICS, TRUSTED_RESEARCH_INSTITUTIONS } from './landing-data'
 
 describe('TRUSTED_RESEARCH_INSTITUTIONS', () => {
   it('keeps the QS-sorted top 10 institutions stable', () => {
@@ -29,7 +29,7 @@ describe('landing data request deadlines', () => {
     vi.resetModules()
   })
 
-  it('renders fallback hero and metrics when upstream requests stall', async () => {
+  it('renders the fallback hero when the trending request stalls', async () => {
     vi.useFakeTimers()
     vi.stubEnv('NODE_ENV', 'production')
     vi.resetModules()
@@ -51,20 +51,15 @@ describe('landing data request deadlines', () => {
     )
 
     const data = await import('./landing-data')
-    const result = Promise.all([
-      data.getHeroTimelineItems('en'),
-      data.getLandingMetrics(),
-    ])
+    const result = data.getHeroTimelineItems('en')
     await vi.advanceTimersByTimeAsync(5000)
 
-    const [heroItems, metrics] = await result
+    const heroItems = await result
     expect(heroItems.length).toBeGreaterThanOrEqual(8)
     expect(heroItems[0]).toMatchObject({
       title: 'OpenAI News',
       href: 'https://openai.com/news',
     })
-    expect(metrics.entries).toBeGreaterThan(0)
-    expect(metrics.feeds).toBeGreaterThan(0)
     expect(vi.getTimerCount()).toBe(0)
   })
 
@@ -73,17 +68,33 @@ describe('landing data request deadlines', () => {
     vi.stubEnv('NODE_ENV', 'production')
     vi.resetModules()
     const data = await import('./landing-data')
-    const metrics = { entries: 123, feeds: 45 }
+    const feeds = Array.from({ length: 8 }, (_, index) => ({
+      feed: {
+        title: `Feed ${index}`,
+        siteUrl: `https://site${index}.example.com`,
+        url: `https://site${index}.example.com/feed`,
+      },
+      analytics: { subscriptionCount: 100 - index },
+    }))
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(Response.json({ data: metrics })),
+      vi.fn().mockResolvedValue(Response.json({ code: 0, data: feeds })),
     )
 
-    expect(await data.getLandingMetrics()).toEqual(metrics)
+    const heroItems = await data.getHeroTimelineItems('en')
+    expect(heroItems.map((item) => item.title)).toEqual(
+      feeds.map((entry) => entry.feed.title),
+    )
     expect(fetch).toHaveBeenCalledWith(
-      'https://api.folo.is/status/landing-metrics',
+      'https://api.folo.is/trending/feeds?range=30d&limit=40&language=eng',
       expect.anything(),
     )
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('LANDING_METRICS', () => {
+  it('keeps the fixed production snapshot', () => {
+    expect(LANDING_METRICS).toEqual({ feeds: 1267577, entries: 300849952 })
   })
 })
