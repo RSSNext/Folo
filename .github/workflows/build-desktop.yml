@@ -79,6 +79,7 @@ jobs:
         uses: actions/checkout@v7
         if: env.PROD == 'false'
         with:
+          persist-credentials: false
           fetch-depth: 1
           lfs: true
 
@@ -417,6 +418,7 @@ jobs:
       - name: Check out Git repository Fully
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 0
           lfs: true
 

@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: lizheming/github-translate-action@b657888aa452b4b40f493836fa4477f6b66a23e5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

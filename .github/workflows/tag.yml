@@ -75,6 +75,8 @@ jobs:
       - name: Checkout repository
         if: needs.create_tag.outputs.platform == 'mobile' && needs.create_tag.outputs.ref_name == 'mobile-main'
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Resolve Mobile Release Config
         id: release_mode

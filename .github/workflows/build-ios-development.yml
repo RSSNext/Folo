@@ -17,6 +17,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   check-runner:
     runs-on: ubuntu-latest
@@ -44,6 +47,8 @@ jobs:
     steps:
       - name: 📦 Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: 📱 Setup EAS
         uses: expo/expo-github-action@v9
@@ -87,6 +92,8 @@ jobs:
     steps:
       - name: 📦 Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: 🔧 Setup Xcode
         uses: ./.github/actions/setup-xcode
@@ -136,6 +143,8 @@ jobs:
     steps:
       - name: 📦 Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: 🔧 Setup Xcode
         uses: ./.github/actions/setup-xcode
