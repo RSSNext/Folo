@@ -70,13 +70,13 @@ jobs:
 
     steps:
       - name: Check out Git repository Fully
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         if: env.PROD == 'true'
         with:
           fetch-depth: 0
           lfs: true
       - name: Check out Git repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         if: env.PROD == 'false'
         with:
           persist-credentials: false
@@ -84,10 +84,10 @@ jobs:
           lfs: true
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v6.1.1
 
       - name: Use Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: "pnpm"
@@ -171,7 +171,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           OSX_SIGN_KEYCHAIN_PATH: ${{ runner.temp }}/app-signing.keychain-db
           OSX_SIGN_IDENTITY: ${{ secrets.OSX_SIGN_IDENTITY }}
-        uses: nick-fields/retry@v4
+        uses: nick-fields/retry@v4.0.0
         with:
           max_attempts: 3
           timeout_minutes: 10
@@ -237,7 +237,7 @@ jobs:
         run: pnpm build:render
 
       - name: Upload file (macos-arm64-dmg)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: runner.os == 'macOS'
         with:
           name: macos-arm64-dmg
@@ -247,7 +247,7 @@ jobs:
           retention-days: 90
 
       - name: Upload file (macos-x64-dmg)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: runner.os == 'macOS'
         with:
           name: macos-x64-dmg
@@ -257,7 +257,7 @@ jobs:
           retention-days: 90
 
       - name: Upload file (macos-mas-pkg)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: runner.os == 'macOS'
         with:
           name: macos-mas-pkg
@@ -284,7 +284,7 @@ jobs:
           .github/scripts/upload-mas-pkg.sh "$pkg_path"
 
       - name: Upload file (windows-x64-exe unsigned)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         id: upload-unsigned-windows-x64-exe
         if: runner.os == 'windows' && github.event.inputs.store != 'true'
         with:
@@ -311,7 +311,7 @@ jobs:
         run: npx tsx apps/desktop/scripts/update-windows-yml.ts
 
       - name: Upload file (windows-x64-exe signed)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: runner.os == 'windows' && env.RELEASE == 'true' && github.event.inputs.store != 'true'
         with:
           name: windows-x64-exe
@@ -322,7 +322,7 @@ jobs:
           overwrite: true
 
       - name: Upload file (windows-x64-appx)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: runner.os == 'windows'
         with:
           name: windows-x64-appx
@@ -331,7 +331,7 @@ jobs:
           retention-days: 90
 
       - name: Upload file (linux-x64-appimage)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: runner.os == 'linux'
         with:
           name: linux-x64-appimage
@@ -341,7 +341,7 @@ jobs:
           retention-days: 90
 
       - name: Upload file (linux-x64-deb)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: runner.os == 'linux'
         with:
           name: linux-x64-deb
@@ -384,7 +384,7 @@ jobs:
 
       - name: Upload release assets for aggregation
         if: env.RELEASE == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: desktop-release-assets-${{ runner.os }}
           path: ${{ runner.temp }}/desktop-release-assets
@@ -394,7 +394,7 @@ jobs:
       - name: Generate artifact attestation
         if: env.RELEASE == 'true'
         continue-on-error: true
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-path: |
             apps/desktop/out/make/**/Folo-*.dmg
@@ -416,17 +416,17 @@ jobs:
 
     steps:
       - name: Check out Git repository Fully
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
           lfs: true
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v6.1.1
 
       - name: Use Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: "pnpm"
@@ -435,7 +435,7 @@ jobs:
         run: pnpm i
 
       - name: Download release assets
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: desktop-release-assets-*
           path: .
@@ -464,7 +464,7 @@ jobs:
 
       - name: Setup Version
         id: version
-        uses: ./.github/actions/setup-version
+        uses: $/.github/actions/setup-version
         with:
           type: "desktop"
 
@@ -517,7 +517,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Create Release Draft
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v3.0.6
         with:
           name: Desktop v${{ steps.version.outputs.APP_VERSION }}
           draft: false

@@ -21,7 +21,7 @@ jobs:
       CF_SEND_TELEMETRY: "false"
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           lfs: true
@@ -30,17 +30,17 @@ jobs:
         run: git lfs checkout
 
       - name: Cache turbo build setup
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: .turbo
           key: ${{ runner.os }}-turbo-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-turbo-
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v6.1.1
 
       - name: Use Node.js LTS
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: lts/*
           cache: "pnpm"

@@ -13,13 +13,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Prepare prompt variables
         id: prepare_input
-        uses: actions/github-script@v9
+        uses: actions/github-script@v9.0.0
         with:
           script: |
             const issue = context.payload.issue || {};
@@ -33,7 +33,7 @@ jobs:
 
       - name: Find similar issues with AI (MCP)
         id: inference
-        uses: actions/ai-inference@v2
+        uses: actions/ai-inference@v2.1.1
         with:
           prompt-file: ./.github/prompts/similar_issues.prompt.yml
           input: |
@@ -47,7 +47,7 @@ jobs:
 
       - name: Prepare comment body
         id: prepare
-        uses: actions/github-script@v9
+        uses: actions/github-script@v9.0.0
         env:
           AI_RESPONSE: ${{ steps.inference.outputs.response }}
         with:
@@ -95,7 +95,7 @@ jobs:
 
       - name: Comment similar issues
         if: steps.prepare.outputs.has_matches == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@v9.0.0
         with:
           script: |
             const body = ${{ toJson(steps.prepare.outputs.comment_body) }};
