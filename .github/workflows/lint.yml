@@ -12,6 +12,9 @@ name: ✨ CI Format, Typecheck and Lint
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-lint
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/mobile-main' }}
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Format, Lint and Typecheck
@@ -22,11 +25,12 @@ jobs:
         node-version: [lts/*]
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
+          persist-credentials: false
           lfs: true
       - name: Cache turbo build setup
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: .turbo
           key: ${{ runner.os }}-turbo-${{ github.sha }}
@@ -36,10 +40,10 @@ jobs:
       - name: Checkout LFS objects
         run: git lfs checkout
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v6.1.1
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: "pnpm"

@@ -26,6 +26,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.inputs.profile }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build Android apk for device
@@ -39,6 +42,9 @@ jobs:
         )
       )
     runs-on: ubuntu-latest
+    permissions:
+      # Create Release Draft publishes the APK as a draft release when release is true
+      contents: write
     steps:
       - name: 🧹 Claim disk space
         run: |
@@ -51,32 +57,34 @@ jobs:
           df -h /
 
       - name: 📦 Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 📦 Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v6.1.1
 
       - name: 🏗 Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: "pnpm"
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v6.3.0
         with:
           java-version: "17"
           distribution: "zulu"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@v4.0.4
         with:
           # The action's default also installs the obsolete `tools` package, which the SDK
           # repository no longer serves, so sdkmanager exits with an error.
           packages: platform-tools
 
       - name: 📱 Setup EAS
-        uses: expo/expo-github-action@v9
+        uses: expo/expo-github-action@9.0.2
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
@@ -105,7 +113,7 @@ jobs:
 
       - name: 📤 Upload apk Artifact
         if: github.event.inputs.profile != 'production'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: app-android
           path: ${{ github.workspace }}/build.apk
@@ -113,7 +121,7 @@ jobs:
 
       - name: 📤 Upload aab Artifact
         if: github.event.inputs.profile == 'production'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: aab-android
           path: ${{ github.workspace }}/build.aab
@@ -127,7 +135,7 @@ jobs:
       - name: Setup Version
         if: github.event.inputs.release == 'true'
         id: version
-        uses: ./.github/actions/setup-version
+        uses: $/.github/actions/setup-version
         with:
           type: "mobile"
 
@@ -153,7 +161,7 @@ jobs:
 
       - name: Create Release Draft
         if: github.event.inputs.release == 'true'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v3.0.6
         with:
           name: Mobile v${{ steps.version.outputs.APP_VERSION }}
           draft: true

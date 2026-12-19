@@ -17,6 +17,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   check-runner:
     runs-on: ubuntu-latest
@@ -43,10 +46,12 @@ jobs:
 
     steps:
       - name: 📦 Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 📱 Setup EAS
-        uses: expo/expo-github-action@v9
+        uses: expo/expo-github-action@9.0.2
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
@@ -68,7 +73,7 @@ jobs:
 
       # Optional: Upload artifact
       - name: 📤 Upload IPA
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: app-ios-development-device
           path: apps/mobile/build.ipa
@@ -86,22 +91,24 @@ jobs:
 
     steps:
       - name: 📦 Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 🔧 Setup Xcode
-        uses: ./.github/actions/setup-xcode
+        uses: $/.github/actions/setup-xcode
 
       - name: 📦 Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v6.1.1
 
       - name: 🏗 Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: "pnpm"
 
       - name: 📱 Setup EAS
-        uses: expo/expo-github-action@v9
+        uses: expo/expo-github-action@9.0.2
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
@@ -122,7 +129,7 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.RN_SENTRY_AUTH_TOKEN }}
       # Optional: Upload artifact
       - name: 📤 Upload IPA
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: app-ios-development-device
           path: apps/mobile/build.ipa
@@ -135,22 +142,24 @@ jobs:
 
     steps:
       - name: 📦 Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 🔧 Setup Xcode
-        uses: ./.github/actions/setup-xcode
+        uses: $/.github/actions/setup-xcode
 
       - name: 📦 Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v6.1.1
 
       - name: 🏗 Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: "pnpm"
 
       - name: 📱 Setup EAS
-        uses: expo/expo-github-action@v9
+        uses: expo/expo-github-action@9.0.2
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
@@ -171,7 +180,7 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.RN_SENTRY_AUTH_TOKEN }}
       # Optional: Upload artifact
       - name: 📤 Upload IPA
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: app-ios-development-simulator
           path: apps/mobile/build-simulator.ipa
