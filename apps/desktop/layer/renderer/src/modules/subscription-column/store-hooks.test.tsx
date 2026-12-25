@@ -1,9 +1,15 @@
 import { FeedViewType } from "@follow/constants"
 import { useFeedStore } from "@follow/store/feed/store"
 import type { FeedModel } from "@follow/store/feed/types"
+import { useInboxStore } from "@follow/store/inbox/store"
+import type { InboxModel } from "@follow/store/inbox/types"
+import { useListStore } from "@follow/store/list/store"
+import type { ListModel } from "@follow/store/list/types"
 import { useFeedsGroupedData } from "@follow/store/subscription/hooks"
 import { useSubscriptionStore } from "@follow/store/subscription/store"
 import type { SubscriptionModel } from "@follow/store/subscription/types"
+import { useUnreadByView } from "@follow/store/unread/hooks"
+import { useUnreadStore } from "@follow/store/unread/store"
 import * as React from "react"
 import { act } from "react"
 import type { Root } from "react-dom/client"
@@ -55,7 +61,10 @@ describe("what the column shows", () => {
 
   beforeEach(() => {
     useFeedStore.setState(useFeedStore.getInitialState())
+    useInboxStore.setState(useInboxStore.getInitialState())
+    useListStore.setState(useListStore.getInitialState())
     useSubscriptionStore.setState(useSubscriptionStore.getInitialState())
+    useUnreadStore.setState(useUnreadStore.getInitialState())
   })
 
   afterEach(async () => {
@@ -78,5 +87,25 @@ describe("what the column shows", () => {
       imported: ["imported"],
       "imported-too": ["imported-too"],
     })
+  })
+
+  test("counts the unread entries of inboxes and lists that are loaded after the rest", async () => {
+    follow([{ id: "a" }])
+    useSubscriptionStore.setState((state) => ({
+      listIdByView: { ...state.listIdByView, [view]: new Set(["list"]) },
+    }))
+    useUnreadStore.setState({ data: { a: 1, mail: 10, listed: 100 } })
+    const total = await render(() => useUnreadByView(view))
+    expect(total.last()).toBe(1)
+
+    await act(async () =>
+      useInboxStore.setState({ inboxes: { mail: { id: "mail" } as InboxModel } }),
+    )
+    expect(total.last()).toBe(11)
+
+    await act(async () =>
+      useListStore.setState({ lists: { list: { id: "list", feedIds: ["listed"] } as ListModel } }),
+    )
+    expect(total.last()).toBe(111)
   })
 })
