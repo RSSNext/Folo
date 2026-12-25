@@ -347,9 +347,11 @@ export const useFeedsGroupedData = (view: FeedViewType, autoGroup: boolean) => {
     const groupFolder = {} as Record<string, string[]>
 
     for (const subscription of data.filter((s) => !!s)) {
+      // The site of a feed can be unknown, as right after an import. Such a feed stands on its own.
       const category =
         subscription.category ||
-        (autoGroup ? getDefaultCategory(subscription) : subscription.feedId)
+        (autoGroup && getDefaultCategory(subscription)) ||
+        subscription.feedId
 
       if (category) {
         if (!groupFolder[category]) {
