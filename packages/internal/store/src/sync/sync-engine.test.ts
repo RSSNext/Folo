@@ -3,7 +3,7 @@ import { FollowAPIError } from "@follow-app/client-sdk"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { apiContext, syncApiContext } from "../context"
-import { useCollectionStore } from "../modules/collection/store"
+import { collectionActions, useCollectionStore } from "../modules/collection/store"
 import { useEntryStore } from "../modules/entry/store"
 import type { EntryModel } from "../modules/entry/types"
 import { useInboxStore } from "../modules/inbox/store"
@@ -792,6 +792,34 @@ describe("syncEngine", () => {
     expect(collectionDeleteManyMock).toHaveBeenCalledWith(["entry1"])
     expect(useCollectionStore.getState().collections.entry1).toBeUndefined()
     expect(readsGetMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks again for the starred entries when another device changes a star", async () => {
+    seedCursor(20)
+    let id = 20
+    const pull = async (action: "I" | "D", entryId: string) => {
+      invalidateEntriesQueryMock.mockClear()
+      const data =
+        action === "I" ? { entryId, feedId: "feed-1", view: FeedViewType.Articles } : null
+      deltaMock.mockResolvedValue(
+        deltaResponse([
+          createAction({ id: ++id, model: "collection", modelId: entryId, action, data }),
+        ]),
+      )
+      await syncEngine.pull("manual")
+      return invalidateEntriesQueryMock.mock.calls
+    }
+
+    expect(await pull("I", "entry1")).toEqual([[{ collection: true }]])
+    expect(await pull("D", "entry1")).toEqual([[{ collection: true }]])
+
+    // What this device did itself comes back in the log
+    collectionActions.upsertManyInSession([
+      { entryId: "entry2", feedId: "feed-1", view: FeedViewType.Articles, createdAt: null },
+    ])
+    expect(await pull("I", "entry2")).toEqual([])
+    collectionActions.deleteInSession("entry2")
+    expect(await pull("D", "entry2")).toEqual([])
   })
 
   it("marks feeds dirty and refreshes unread counts on new entries, paging through the delta", async () => {

@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query"
 import { useCallback, useMemo, useRef } from "react"
 
 import { ensureSyncedThroughEngine } from "../../sync/sync-status"
+import { useInboxStore } from "../inbox/store"
+import { useListStore } from "../list/store"
 import { useUnreadStore } from "../unread/store"
 import {
   getAllFeedSubscriptionIdsSelector,
@@ -53,8 +55,15 @@ export const usePrefetchSubscription = (view?: FeedViewType) => {
 }
 
 export const useSubscriptionIdsByView = (view: FeedViewType) => {
+  // The inboxes and the feeds of lists are in stores of their own, which can fill after this one
+  const inboxes = useInboxStore((state) => state.inboxes)
+  const lists = useListStore((state) => state.lists)
   return useSubscriptionStore(
-    useCallback((state) => getSubscriptionIdsByViewSelector(state)(view), [view]),
+    useCallback(
+      (state) => getSubscriptionIdsByViewSelector(state)(view),
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the selector reads the two stores
+      [view, inboxes, lists],
+    ),
   )
 }
 
@@ -347,9 +356,11 @@ export const useFeedsGroupedData = (view: FeedViewType, autoGroup: boolean) => {
     const groupFolder = {} as Record<string, string[]>
 
     for (const subscription of data.filter((s) => !!s)) {
+      // The site of a feed can be unknown, as right after an import. Such a feed stands on its own.
       const category =
         subscription.category ||
-        (autoGroup ? getDefaultCategory(subscription) : subscription.feedId)
+        (autoGroup && getDefaultCategory(subscription)) ||
+        subscription.feedId
 
       if (category) {
         if (!groupFolder[category]) {
