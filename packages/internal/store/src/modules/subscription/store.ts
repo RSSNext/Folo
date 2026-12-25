@@ -813,6 +813,10 @@ class SubscriptionSyncService {
     })
 
     await tx.run()
+
+    // A new category alone changes no list of entries.
+    const movedFrom = current.flatMap((i) => (i && i.view !== newView ? [i.view] : []))
+    if (movedFrom.length > 0) invalidateViews(...movedFrom, newView)
   }
 
   async changeListView({ listId, view }: { listId: string; view: FeedViewType }) {
@@ -934,8 +938,6 @@ class SubscriptionSyncService {
       feedIds: folderFeedIds,
       view: newView,
     })
-
-    invalidateViews(currentView, newView)
   }
 
   async renameCategory({

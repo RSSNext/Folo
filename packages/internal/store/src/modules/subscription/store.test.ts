@@ -186,6 +186,52 @@ describe("subscriptionSyncService", () => {
     expect(state.data.a!.category).toBe("Tech")
   })
 
+  test("asks again for the entries of the views that feeds are moved between, and of no other", async () => {
+    const client = new QueryClient()
+    queryClientContext.provide(client)
+    const { All, Articles, SocialMedia, Pictures, Videos } = FeedViewType
+    const views = [All, Articles, SocialMedia, Pictures, Videos]
+    const keyOf = (view: FeedViewType) => ["entries", undefined, undefined, undefined, view]
+    const staleAfter = async (change: Promise<void>) => {
+      await change
+      const stale = views.filter((view) => client.getQueryState(keyOf(view))?.isInvalidated)
+      // Entries that were asked for again are no longer stale
+      for (const view of views) client.setQueryData(keyOf(view), [])
+      return stale
+    }
+    await staleAfter(Promise.resolve())
+    seed([
+      createSubscription("a", Articles, null),
+      createSubscription("b", Articles, "Tech"),
+      createSubscription("c", Pictures, "Tech"),
+    ])
+
+    expect(
+      await staleAfter(
+        subscriptionSyncService.batchUpdateSubscription({
+          feedIds: ["a", "b"],
+          category: "Tech",
+          view: Articles,
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      await staleAfter(
+        subscriptionSyncService.batchUpdateSubscription({ feedIds: ["a", "c"], view: Pictures }),
+      ),
+    ).toEqual([All, Articles, Pictures])
+    // A folder of the All view, whose feeds come from several views
+    expect(
+      await staleAfter(
+        subscriptionSyncService.changeCategoryView({
+          category: "Tech",
+          currentView: All,
+          newView: Videos,
+        }),
+      ),
+    ).toEqual([All, Articles, Pictures, Videos])
+  })
+
   test("renames a folder of the All view in every view it spans", async () => {
     seed([
       createSubscription("a", FeedViewType.Articles, "Tech"),
