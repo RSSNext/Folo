@@ -4,6 +4,7 @@ import { describe, expect, test } from "vitest"
 
 import {
   doesTextContainHTML,
+  formatNumber,
   formatTimeToSeconds,
   isBizId,
   omitShallow,
@@ -111,5 +112,21 @@ describe("utils", () => {
     expect(formatTimeToSeconds("90")).toBe(90)
     expect(formatTimeToSeconds("1:30:00")).toBe(5400)
     expect(formatTimeToSeconds("45:10")).toBe(2710)
+  })
+
+  test("formatNumber", () => {
+    expect(formatNumber(0)).toBe("0")
+    expect(formatNumber(999)).toBe("999")
+    expect(formatNumber(1000)).toBe("1.0K")
+    expect(formatNumber(1500)).toBe("1.5K")
+    expect(formatNumber(999_949)).toBe("999.9K")
+    expect(formatNumber(1_500_000)).toBe("1.5M")
+    expect(formatNumber(-2500)).toBe("-2.5K")
+
+    // Rounding up to 1000 of a unit moves to the next unit
+    expect(formatNumber(999_950)).toBe("1.0M")
+    expect(formatNumber(999_999)).toBe("1.0M")
+    expect(formatNumber(-999_999)).toBe("-1.0M")
+    expect(formatNumber(999_950_000)).toBe("1.0B")
   })
 })
