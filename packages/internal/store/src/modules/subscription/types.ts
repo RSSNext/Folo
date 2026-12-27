@@ -15,3 +15,6 @@ export interface SubscriptionForm {
 }
 
 export type SubscriptionModel = Omit<SubscriptionSchema, "id">
+
+/** Subscriptions by their id in the store, with `null` for what is not followed */
+export type SubscriptionRows = Map<string, SubscriptionModel | null>

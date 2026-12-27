@@ -1,45 +1,28 @@
 import { UserRole } from "@follow/constants"
-import { unreadSyncService } from "@follow/store/unread/store"
 import { useUserRole } from "@follow/store/user/hooks"
 import type { FreeTierPolicy } from "@follow/utils/upgrade"
 import { useTranslation } from "react-i18next"
 import { Pressable, View } from "react-native"
 
 import { useIsPaymentEnabled, useServerConfigs } from "@/src/atoms/server-configs"
-import { getHidePrivateSubscriptionsInTimeline } from "@/src/atoms/settings/general"
 import { Text } from "@/src/components/ui/typography/Text"
 import { CheckCircleCuteReIcon } from "@/src/icons/check_circle_cute_re"
 import { useColor } from "@/src/theme/colors"
 
-import { getFetchEntryPayload, useSelectedFeed, useSelectedView } from "../screen/atoms"
 import { navigateToPlanScreen } from "../settings/routes/navigateToPlanScreen"
 import { ItemSeparator } from "./ItemSeparator"
+import { useMarkSeenAsRead } from "./use-mark-seen"
 
-export const EntryListFooter = ({ fetchedTime }: { fetchedTime?: number }) => {
+export const EntryListFooter = () => {
   const { t } = useTranslation()
-  const selectedView = useSelectedView()
-  const selectedFeed = useSelectedFeed()
+  const markSeenAsRead = useMarkSeenAsRead()
   const labelColor = useColor("label")
   return (
     <>
       <ItemSeparator />
       <Pressable
         className="flex-row items-center justify-center gap-1.5 py-6 pl-6"
-        onPress={() => {
-          if (typeof selectedView === "number") {
-            const payload = getFetchEntryPayload(selectedFeed, selectedView)
-            unreadSyncService.markBatchAsRead({
-              view: selectedView,
-              filter: payload,
-              time: fetchedTime
-                ? {
-                    insertedBefore: fetchedTime,
-                  }
-                : undefined,
-              excludePrivate: getHidePrivateSubscriptionsInTimeline(),
-            })
-          }
-        }}
+        onPress={() => markSeenAsRead()}
       >
         <CheckCircleCuteReIcon height={16} width={16} color={labelColor} />
         <Text className="ml-2 font-bold text-label">
@@ -52,29 +35,14 @@ export const EntryListFooter = ({ fetchedTime }: { fetchedTime?: number }) => {
     </>
   )
 }
-export const GridEntryListFooter = ({ fetchedTime }: { fetchedTime?: number }) => {
+export const GridEntryListFooter = () => {
   const { t } = useTranslation()
-  const selectedView = useSelectedView()
-  const selectedFeed = useSelectedFeed()
+  const markSeenAsRead = useMarkSeenAsRead()
   return (
     <>
       <Pressable
         className="flex-row items-center justify-center gap-1.5 py-6"
-        onPress={() => {
-          if (typeof selectedView === "number") {
-            const payload = getFetchEntryPayload(selectedFeed, selectedView)
-            unreadSyncService.markBatchAsRead({
-              view: selectedView,
-              filter: payload,
-              time: fetchedTime
-                ? {
-                    insertedBefore: fetchedTime,
-                  }
-                : undefined,
-              excludePrivate: getHidePrivateSubscriptionsInTimeline(),
-            })
-          }
-        }}
+        onPress={() => markSeenAsRead()}
       >
         <CheckCircleCuteReIcon height={16} width={16} />
         <Text className="font-bold text-label">

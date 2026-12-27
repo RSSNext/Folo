@@ -2,7 +2,7 @@ import { FeedViewType } from "@follow/constants"
 
 import { FEED_COLLECTION_LIST, ROUTE_FEED_PENDING } from "../../constants/app"
 import { getListFeedIds } from "../list/getters"
-import { getSubscribedFeedIdAndInboxHandlesByView } from "../subscription/getter"
+import { getTimelineFeedIdsByView } from "../subscription/getter"
 import { unreadCountAllSelector, unreadCountIdSelector, unreadCountIdsSelector } from "./selectors"
 import { useUnreadStore } from "./store"
 import type { FeedIdOrInboxHandle, UnreadListScope } from "./types"
@@ -51,7 +51,7 @@ export const getUnreadScopeIds = (scope: UnreadListScope): string[] | undefined 
   return Array.from(
     new Set(
       views.flatMap((view) =>
-        getSubscribedFeedIdAndInboxHandlesByView({
+        getTimelineFeedIdsByView({
           view,
           excludePrivate: scope.excludePrivate === true,
           // Hidden subscriptions are left out of the timeline by the server as well.

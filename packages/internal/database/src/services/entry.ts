@@ -1,4 +1,4 @@
-import { and, between, eq, inArray, lt, or } from "drizzle-orm"
+import { and, eq, gte, inArray, lt, lte, or } from "drizzle-orm"
 
 import { db } from "../db"
 import { entriesTable } from "../schemas"
@@ -6,13 +6,11 @@ import type { EntrySchema } from "../schemas/types"
 import type { Resetable } from "./internal/base"
 import { conflictUpdateAllExcept } from "./internal/utils"
 
-interface PublishAtTimeRangeFilter {
-  startTime: number
-  endTime: number
-}
-
-interface InsertedBeforeTimeRangeFilter {
-  insertedBefore: number
+/** Each limit holds where it is given */
+interface EntryTimeRange {
+  startTime?: number
+  endTime?: number
+  insertedBefore?: number
 }
 
 const ENTRIES_KEPT_PER_SOURCE = 20
@@ -56,21 +54,21 @@ class EntryServiceStatic implements Resetable {
     entry: Partial<EntrySchema>
     entryIds?: string[]
     feedIds?: string[]
-    time?: PublishAtTimeRangeFilter | InsertedBeforeTimeRangeFilter
+    time?: EntryTimeRange
   }) {
     if (!entryIds && !feedIds) return
+    const { startTime, endTime, insertedBefore } = time ?? {}
     await db
       .update(entriesTable)
       .set(entry)
       .where(
         and(
           or(inArray(entriesTable.id, entryIds ?? []), inArray(entriesTable.feedId, feedIds ?? [])),
-          time && "startTime" in time
-            ? between(entriesTable.publishedAt, new Date(time.startTime), new Date(time.endTime))
-            : undefined,
-          time && "insertedBefore" in time
-            ? lt(entriesTable.insertedAt, new Date(time.insertedBefore))
-            : undefined,
+          startTime === undefined ? undefined : gte(entriesTable.publishedAt, new Date(startTime)),
+          endTime === undefined ? undefined : lte(entriesTable.publishedAt, new Date(endTime)),
+          insertedBefore === undefined
+            ? undefined
+            : lt(entriesTable.insertedAt, new Date(insertedBefore)),
         ),
       )
   }

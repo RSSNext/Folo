@@ -1,4 +1,4 @@
-import { FeedViewType } from "@follow/constants"
+import { FeedViewType, UserRole } from "@follow/constants"
 import {
   useFeedById,
   useFeedByIdOrUrl,
@@ -9,6 +9,7 @@ import { useSubscriptionByFeedId } from "@follow/store/subscription/hooks"
 import { subscriptionSyncService } from "@follow/store/subscription/store"
 import type { SubscriptionForm } from "@follow/store/subscription/types"
 import { whoami } from "@follow/store/user/getters"
+import { useUserRole } from "@follow/store/user/hooks"
 import { formatNumber } from "@follow/utils"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useEffect, useMemo, useState } from "react"
@@ -47,6 +48,7 @@ import { destination } from "@/src/lib/navigation/biz/Destination"
 import { useCanDismiss, useNavigation } from "@/src/lib/navigation/hooks"
 import { useSetModalScreenOptions } from "@/src/lib/navigation/ScreenOptionsContext"
 import { toast } from "@/src/lib/toast"
+import { showUpgradeRequiredDialog } from "@/src/modules/dialogs/UpgradeRequiredDialog"
 import { FeedSummary } from "@/src/modules/discover/FeedSummary"
 import { FollowStateView } from "@/src/modules/feed/FollowStateView"
 import { FreePlanRefreshNote } from "@/src/modules/feed/FreePlanRefreshNote"
@@ -195,6 +197,9 @@ function FollowImpl(props: { feedId: string; defaultView?: FeedViewType }) {
     })
   }, [defaultFormValues, form])
   const [isLoading, setIsLoading] = useState(false)
+  const role = useUserRole()
+  const isPaymentEnabled = useIsPaymentEnabled()
+  const isPlanLocked = isPaymentEnabled && (role === UserRole.Free || role === UserRole.Trial)
   const navigate = useNavigation()
   const canDismiss = useCanDismiss()
   const submit = async (values: FollowFeedFormOutput) => {
@@ -202,6 +207,14 @@ function FollowImpl(props: { feedId: string; defaultView?: FeedViewType }) {
     // A link can open the form signed out; the form stays for after the sign-in
     if (!whoami()) {
       destination.Login()
+      return
+    }
+    // An edit shows as saved before the server has it, so its refusal would come too late. Only
+    // making a feed private needs the plan.
+    if (isPlanLocked && subscription && values.isPrivate && !subscription.isPrivate) {
+      showUpgradeRequiredDialog({
+        requirement: { feature: "PRIVATE_SUBSCRIPTION", limitValue: false, role },
+      })
       return
     }
     setIsLoading(true)
@@ -249,19 +262,12 @@ function FollowImpl(props: { feedId: string; defaultView?: FeedViewType }) {
         text: t("operation.unfollow"),
         style: "destructive",
         onPress: async () => {
-          try {
-            setIsLoading(true)
-            await subscriptionSyncService.unsubscribe(subscription.feedId)
-            toast.success(t("feed.unfollow.success"))
-            if (canDismiss) {
-              navigate.dismiss()
-            } else {
-              navigate.back()
-            }
-          } catch (error) {
-            toastFetchError(error as Error)
-          } finally {
-            setIsLoading(false)
+          await subscriptionSyncService.unsubscribe(subscription.feedId)
+          toast.success(t("feed.unfollow.success"))
+          if (canDismiss) {
+            navigate.dismiss()
+          } else {
+            navigate.back()
           }
         },
       },

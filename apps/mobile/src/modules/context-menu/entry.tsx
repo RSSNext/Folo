@@ -3,7 +3,6 @@ import { useIsEntryStarred } from "@follow/store/collection/hooks"
 import { collectionSyncService } from "@follow/store/collection/store"
 import { getEntry } from "@follow/store/entry/getter"
 import { useEntry } from "@follow/store/entry/hooks"
-import { getMarkReadTimeRange } from "@follow/store/entry/utils"
 import { unreadSyncService } from "@follow/store/unread/store"
 import { useIsLoggedIn } from "@follow/store/user/hooks"
 import { PortalProvider } from "@gorhom/portal"
@@ -12,10 +11,7 @@ import { use, useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { Platform, Share, View } from "react-native"
 
-import {
-  getHidePrivateSubscriptionsInTimeline,
-  useEffectiveEntrySortOrder,
-} from "@/src/atoms/settings/general"
+import { useEffectiveEntrySortOrder } from "@/src/atoms/settings/general"
 import { EntryContentWebView } from "@/src/components/native/webview/EntryContentWebView"
 import { WebViewManager } from "@/src/components/native/webview/webview-manager"
 import { ContextMenu } from "@/src/components/ui/context-menu"
@@ -28,12 +24,8 @@ import { EntrySplitContext } from "@/src/modules/entry-split/context"
 import { playEntryTts } from "@/src/modules/player/entry-tts"
 import { EntryDetailScreen } from "@/src/screens/(stack)/entries/[entryId]/EntryDetailScreen"
 
-import {
-  getFetchEntryPayload,
-  useIsTimelineEntrySource,
-  useSelectedFeed,
-  useSelectedView,
-} from "../screen/atoms"
+import { useMarkSeenAsRead } from "../entry-list/use-mark-seen"
+import { useIsTimelineEntrySource } from "../screen/atoms"
 
 export const EntryItemContextMenu = ({
   id,
@@ -46,8 +38,7 @@ export const EntryItemContextMenu = ({
   isTimelineSource?: boolean
 }>) => {
   const { t } = useTranslation()
-  const selectedView = useSelectedView()
-  const selectedFeed = useSelectedFeed()
+  const markSeenAsRead = useMarkSeenAsRead()
   const isLoggedIn = useIsLoggedIn()
   const currentIsTimelineSource = useIsTimelineEntrySource()
   const isTimelineSource = isTimelineSourceOverride ?? currentIsTimelineSource
@@ -56,7 +47,6 @@ export const EntryItemContextMenu = ({
     read: state.read,
     feedId: state.feedId,
     title: state.title,
-    publishedAt: state.publishedAt,
   }))
   // Onboarding entries have no link outside the app, and relative links resolve first
   const externalUrl = useEntryExternalUrl(id)
@@ -108,20 +98,7 @@ export const EntryItemContextMenu = ({
           <>
             <ContextMenu.Item
               key="MarkAsReadAbove"
-              onSelect={() => {
-                const payload = getFetchEntryPayload(selectedFeed, selectedView)
-                const { publishedAt } = entry
-                unreadSyncService.markBatchAsRead({
-                  view: selectedView,
-                  filter: payload,
-                  time: getMarkReadTimeRange({
-                    publishedAt,
-                    position: "above",
-                    sortOrder,
-                  }),
-                  excludePrivate: getHidePrivateSubscriptionsInTimeline(),
-                })
-              }}
+              onSelect={() => markSeenAsRead({ entryId: id, position: "above", sortOrder })}
             >
               <ContextMenu.ItemIcon
                 ios={{
@@ -155,20 +132,7 @@ export const EntryItemContextMenu = ({
 
             <ContextMenu.Item
               key="MarkAsReadBelow"
-              onSelect={() => {
-                const payload = getFetchEntryPayload(selectedFeed, selectedView)
-                const { publishedAt } = entry
-                unreadSyncService.markBatchAsRead({
-                  view: selectedView,
-                  filter: payload,
-                  time: getMarkReadTimeRange({
-                    publishedAt,
-                    position: "below",
-                    sortOrder,
-                  }),
-                  excludePrivate: getHidePrivateSubscriptionsInTimeline(),
-                })
-              }}
+              onSelect={() => markSeenAsRead({ entryId: id, position: "below", sortOrder })}
             >
               <ContextMenu.ItemIcon
                 ios={{

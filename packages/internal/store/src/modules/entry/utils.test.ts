@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from "vitest"
+import { describe, expect, test } from "vitest"
 
 import {
   getEffectiveEntrySortOrder,
@@ -54,26 +54,15 @@ describe("isTimelineEntriesSource", () => {
 })
 
 describe("getMarkReadTimeRange", () => {
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
   test.each([
-    ["desc", "above", { startTime: 101, endTime: 1_000 }],
-    ["desc", "below", { startTime: 1, endTime: 99 }],
-    ["asc", "above", { startTime: 1, endTime: 99 }],
-    ["asc", "below", { startTime: 101, endTime: 1_000 }],
+    ["desc", "above", { startTime: 101 }],
+    ["desc", "below", { endTime: 99 }],
+    ["asc", "above", { endTime: 99 }],
+    ["asc", "below", { startTime: 101 }],
   ] as const)("uses the %s sort range for entries visually %s", (sortOrder, position, expected) => {
-    vi.useFakeTimers()
-    vi.setSystemTime(1_000)
-
-    expect(
-      getMarkReadTimeRange({
-        publishedAt: new Date(100),
-        position,
-        sortOrder,
-      }),
-    ).toEqual(expected)
+    expect(getMarkReadTimeRange({ publishedAt: new Date(100), position, sortOrder })).toEqual(
+      expected,
+    )
   })
 })
 
@@ -132,6 +121,16 @@ describe("mergeEntriesHead", () => {
 
     expect(idsOf(merged)).toEqual([["c", "b", "a"], ["z"]])
     expect(merged?.pageParams).toEqual([undefined, "p2"])
+  })
+
+  test("keeps the time of the list, which a page put on top does not move", () => {
+    const at = (requestedAt: number, ...ids: string[]) => ({ ...page(...ids), requestedAt })
+    const current = { pages: [at(1000, "c", "b", "a")], pageParams: [undefined] }
+
+    // Entries that came late may be further down than the new page reaches
+    expect(mergeEntriesHead(current, at(5000, "d", "c", "b"))?.pages[0]!.requestedAt).toBe(1000)
+    // Without an entry in common the list starts over
+    expect(mergeEntriesHead(current, at(5000, "h", "g", "f"))?.pages[0]!.requestedAt).toBe(5000)
   })
 
   test("leaves a query without data alone", () => {

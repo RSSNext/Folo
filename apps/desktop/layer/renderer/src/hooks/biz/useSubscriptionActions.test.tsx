@@ -10,8 +10,7 @@ import { useDeleteSubscription } from "./useSubscriptionActions"
 
 const mocks = vi.hoisted(() => ({
   unsubscribe: vi.fn(),
-  subscribe: vi.fn(),
-  refresh: vi.fn(),
+  undoUnsubscribe: vi.fn(),
   toastWarning: vi.fn(),
   toastFetchError: vi.fn(),
 }))
@@ -19,8 +18,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@follow/store/subscription/store", () => ({
   subscriptionSyncService: {
     unsubscribe: mocks.unsubscribe,
-    subscribe: mocks.subscribe,
-    refresh: mocks.refresh,
+    undoUnsubscribe: mocks.undoUnsubscribe,
   },
 }))
 
@@ -85,8 +83,7 @@ describe("useDeleteSubscription undo", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks()
-    mocks.refresh.mockResolvedValue(undefined)
-    mocks.subscribe.mockResolvedValue(undefined)
+    mocks.undoUnsubscribe.mockResolvedValue(undefined)
 
     host = document.createElement("div")
     document.body.append(host)
@@ -121,7 +118,7 @@ describe("useDeleteSubscription undo", () => {
     })
     await undoFromToast()
 
-    expect(mocks.subscribe).toHaveBeenCalledWith(
+    expect(mocks.undoUnsubscribe).toHaveBeenCalledWith(
       expect.objectContaining({
         url: "https://sspai.com/feed",
         feedId: "feed-1",
@@ -141,7 +138,7 @@ describe("useDeleteSubscription undo", () => {
     })
     await undoFromToast()
 
-    expect(mocks.subscribe).toHaveBeenCalledWith(expect.objectContaining({ title: null }))
+    expect(mocks.undoUnsubscribe).toHaveBeenCalledWith(expect.objectContaining({ title: null }))
   })
 
   test("names the feed in the toast as the sidebar did", async () => {
@@ -169,7 +166,7 @@ describe("useDeleteSubscription undo", () => {
     })
     await undoFromToast()
 
-    const [form] = mocks.subscribe.mock.calls[0]!
+    const [form] = mocks.undoUnsubscribe.mock.calls[0]!
     expect(form).toMatchObject({ listId: "list-1", url: undefined })
     expect(form.feedId).toBeUndefined()
   })
@@ -179,7 +176,7 @@ describe("useDeleteSubscription undo", () => {
     mocks.unsubscribe.mockResolvedValue([
       { type: "feed", id: "feed-1", url: "https://sspai.com/feed", title: "少数派" },
     ])
-    mocks.subscribe.mockRejectedValue(error)
+    mocks.undoUnsubscribe.mockRejectedValue(error)
 
     await act(async () => {
       await deleteSubscription?.mutateAsync({ subscription })

@@ -5,7 +5,7 @@
   "name": "landing-vinext",
   "main": "./worker/index.js",
   "compatibility_date": "2026-02-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "observability": {
     "logs": {
       "enabled": true,

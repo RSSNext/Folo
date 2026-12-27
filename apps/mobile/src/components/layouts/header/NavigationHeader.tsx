@@ -37,7 +37,10 @@ import {
   useScreenIsInSheetModal,
 } from "@/src/lib/navigation/hooks"
 import { ScreenItemContext } from "@/src/lib/navigation/ScreenItemContext"
-import { confirmLeaveWithUnsavedChanges } from "@/src/lib/navigation/unsaved-changes"
+import {
+  confirmLeaveWithUnsavedChanges,
+  useScreenHasUnsavedChanges,
+} from "@/src/lib/navigation/unsaved-changes"
 import { useHeaderWindowControlsInsets } from "@/src/lib/window-controls"
 
 import { ThemedBlurView } from "../../common/ThemedBlurView"
@@ -151,6 +154,7 @@ const useHideableBottom = (
 export interface InternalNavigationHeaderProps
   extends Omit<AnimatedProps<ViewProps>, "children">, PropsWithChildren {
   headerLeft?: FC<NavigationHeaderButtonProps> | ReactNode
+  /** The screen has edits that leaving would drop: the back buttons ask before they do */
   promptBeforeLeave?: boolean
   headerRight?: FC<NavigationHeaderButtonProps> | ReactNode
   title?: string
@@ -198,7 +202,8 @@ export const InternalNavigationHeader = ({
 
   const border = useColor("opaqueSeparator")
   const opacityAnimated = useSharedValue(0)
-  const { reAnimatedScrollY } = use(ScreenItemContext)!
+  const { reAnimatedScrollY, screenId } = use(ScreenItemContext)!
+  useScreenHasUnsavedChanges(screenId, !!promptBeforeLeave)
 
   const setHeaderHeight = use(SetNavigationHeaderHeightContext)
 

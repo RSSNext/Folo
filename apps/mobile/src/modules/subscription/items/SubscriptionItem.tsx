@@ -23,7 +23,6 @@ import { SafeLockFilledIcon } from "@/src/icons/safe_lock_filled"
 import { WifiOffCuteReIcon } from "@/src/icons/wifi_off_cute_re"
 import { useNavigation } from "@/src/lib/navigation/hooks"
 import { useReadableContainerStyle } from "@/src/lib/responsive"
-import { selectFeed } from "@/src/modules/screen/atoms"
 import { FeedScreen } from "@/src/screens/(stack)/feeds/[feedId]/FeedScreen"
 
 import { SubscriptionFeedItemContextMenu } from "../../context-menu/feeds"
@@ -93,12 +92,8 @@ export const SubscriptionItem = memo(
               )}
               testID={feedTestID}
               onPress={() => {
-                selectFeed({
-                  type: "feed",
-                  feedId: id,
-                })
                 navigation.pushControllerView(FeedScreen, {
-                  feedId: id,
+                  source: { type: "feed", feedId: id },
                 })
               }}
             >

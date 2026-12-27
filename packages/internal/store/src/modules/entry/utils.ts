@@ -1,6 +1,7 @@
 import { FeedViewType } from "@follow/constants"
 
 import { FEED_COLLECTION_LIST, ROUTE_FEED_PENDING } from "../../constants/app"
+import type { EntryTimeRange } from "../unread/types"
 import type { EntrySortOrder, UseEntriesReturn } from "./types"
 
 export function isTimelineEntriesSource({
@@ -27,6 +28,7 @@ export function getEffectiveEntrySortOrder({
   return unreadOnly && isTimelineSource ? (sortOrder ?? "desc") : "desc"
 }
 
+/** What is above or below an entry in a list, without the entry itself, by the time of publication. */
 export function getMarkReadTimeRange({
   publishedAt,
   position,
@@ -35,20 +37,12 @@ export function getMarkReadTimeRange({
   publishedAt: Date | string
   position: "above" | "below"
   sortOrder: EntrySortOrder
-}) {
+}): EntryTimeRange {
   const publishedAtTime = new Date(publishedAt).getTime()
   const targetsOlderEntries =
     (position === "above" && sortOrder === "asc") || (position === "below" && sortOrder === "desc")
 
-  return targetsOlderEntries
-    ? {
-        startTime: 1,
-        endTime: publishedAtTime - 1,
-      }
-    : {
-        startTime: publishedAtTime + 1,
-        endTime: Date.now(),
-      }
+  return targetsOlderEntries ? { endTime: publishedAtTime - 1 } : { startTime: publishedAtTime + 1 }
 }
 
 export function getEntriesParams({
@@ -127,6 +121,8 @@ export const fallbackReturn: UseEntriesReturn = {
 
 interface EntriesPageLike {
   data?: Array<{ entries: { id: string } }> | null
+  /** When the page was asked for */
+  requestedAt?: number
 }
 
 interface LoadedEntriesPages<TPage, TParam> {
@@ -144,6 +140,9 @@ const getPageEntryIds = (page: EntriesPageLike) =>
  * deepest entry both sides share is replaced by it and the rest is kept. Without a shared
  * entry there may be a gap between the two, and only the fresh page is kept: the user loads
  * the rest by scrolling, exactly like after opening the list.
+ *
+ * A list that takes the fresh page in keeps the time it was asked for itself. What the server
+ * got since may be further down than the page reaches, and is not in the list then.
  */
 export const mergeEntriesHead = <TPage extends EntriesPageLike, TParam>(
   current: LoadedEntriesPages<TPage, TParam> | undefined,
@@ -180,7 +179,11 @@ export const mergeEntriesHead = <TPage extends EntriesPageLike, TParam>(
       (item) => !covered.has(item.entries.id) && !headIdSet.has(item.entries.id),
     )
     if (index === 0) {
-      pages.push({ ...head, data: [...(head.data ?? []), ...rest] })
+      pages.push({
+        ...head,
+        data: [...(head.data ?? []), ...rest],
+        requestedAt: page.requestedAt,
+      })
       pageParams.push(firstPageParam)
     } else if (rest.length > 0) {
       pages.push({ ...page, data: rest })

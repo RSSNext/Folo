@@ -2,12 +2,12 @@ import { FeedViewType } from "@follow/constants"
 import { EntryService } from "@follow/database/services/entry"
 import { InboxService } from "@follow/database/services/inbox"
 import { ListService } from "@follow/database/services/list"
-import { SubscriptionService } from "@follow/database/services/subscription"
 import { SyncMetaService } from "@follow/database/services/sync-meta"
 import { FollowAPIError } from "@follow-app/client-sdk"
 
 import { syncApi } from "../context"
 import type { Resetable } from "../lib/base"
+import { isEntryStarred } from "../modules/collection/getter"
 import { collectionActions } from "../modules/collection/store"
 import { invalidateEntriesQuery, refreshEntriesHead } from "../modules/entry/hooks"
 import { entryActions } from "../modules/entry/store"
@@ -18,22 +18,17 @@ import { getListById } from "../modules/list/getters"
 import { listActions } from "../modules/list/store"
 import { getSubscriptionById } from "../modules/subscription/getter"
 import {
-  getConfirmedSubscriptionChange,
+  clearUnreadOfUnfollowed,
   subscriptionActions,
   subscriptionSyncService,
 } from "../modules/subscription/store"
 import type { SubscriptionModel } from "../modules/subscription/types"
-import {
-  getInboxStoreId,
-  getSubscriptionDBId,
-  getSubscriptionStoreId,
-} from "../modules/subscription/utils"
+import { getInboxStoreId } from "../modules/subscription/utils"
 import { unreadActions, unreadSyncService } from "../modules/unread/store"
 import { whoami } from "../modules/user/getters"
 import { useUserStore } from "../modules/user/store"
 import { apiMorph } from "../morph/api"
 import { getSyncModelHandler, getSyncModelHandlers } from "./model-registry"
-import { entryReadOverlayKey } from "./overlay-keys"
 import { registerSyncEngine, setSyncEngineActive, setSyncEngineBootstrapping } from "./sync-status"
 import { isNavigatorOnline, transactionQueue } from "./transaction-queue"
 import type {
@@ -41,6 +36,7 @@ import type {
   InboxEntryActionData,
   ListActionData,
   SyncAction,
+  SyncDeltaResponse,
   TimelineNewEntriesActionData,
   TimelineReadActionData,
 } from "./types"
@@ -64,6 +60,7 @@ const UNREAD_CALIBRATED_AT_KEY = "unreadCalibratedAt"
 /** The sync id the last unread snapshot reflects; counters logged up to it are not applied again. */
 const UNREAD_SNAPSHOT_SYNC_ID_KEY = "unreadSnapshotSyncId"
 const SUBSCRIPTIONS_CALIBRATED_AT_KEY = "subscriptionsCalibratedAt"
+type CalibrationKey = typeof UNREAD_CALIBRATED_AT_KEY | typeof SUBSCRIPTIONS_CALIBRATED_AT_KEY
 /** Set once a registered model was loaded in full, so later launches rely on the change log. */
 const modelBootstrappedKey = (model: string) => `bootstrapped:${model}`
 const PULL_INTERVAL_MS = 60_000
@@ -76,6 +73,11 @@ const FRESH_PULL_WINDOW_MS = 5000
 /** The server hides actions younger than one second; wait a bit longer after an ack. */
 const ACK_PULL_DELAY_MS = 1500
 const MAX_PAGES_PER_PULL = 20
+/**
+ * The server logs new entries only for accounts that asked for changes within the last hour and a
+ * half to two hours. After this time the log does not tell whether something came meanwhile.
+ */
+const UNLOGGED_ENTRIES_AFTER_MS = 60 * 60_000
 
 export type SyncPullReason = "launch" | "resume" | "interval" | "ack" | "manual"
 
@@ -86,6 +88,8 @@ interface PullSummary {
   refreshUnread: boolean
   /** Views whose timelines changed structurally: a subscription or list membership moved. */
   invalidateViews: Set<FeedViewType>
+  /** Another device starred an entry or took a star away. */
+  invalidateCollections: boolean
   /** Views that received new entries; only the head of their lists needs fetching. */
   newEntryViews: Set<FeedViewType>
   /** When the newest of those entries was logged, to skip lists fetched after it. */
@@ -102,6 +106,7 @@ interface PullSummary {
 const createPullSummary = (): PullSummary => ({
   refreshUnread: false,
   invalidateViews: new Set(),
+  invalidateCollections: false,
   newEntryViews: new Set(),
   newestEntryAt: 0,
   pendingUnreadDeltas: {},
@@ -123,18 +128,6 @@ const addView = (views: Set<FeedViewType>, view: FeedViewType | undefined) => {
 const isCountRecord = (value: unknown): value is Record<string, number> =>
   isRecord(value) && Object.values(value).every((count) => typeof count === "number")
 
-/**
- * The row was logged before a follow or unfollow of the same feed or list that the server
- * already confirmed to this device. The delta lags behind such a response, so applying the row
- * would bring back the state before it, such as an unfollowed list.
- */
-const isOlderThanConfirmedChange = (action: SyncAction) => {
-  if (!action.modelId) return false
-  const change = getConfirmedSubscriptionChange(action.modelId)
-  if (!change) return false
-  return change.syncId === undefined || action.id < change.syncId
-}
-
 class SyncEngine implements Resetable {
   private lastSyncId: number | null = null
   private loaded = false
@@ -143,6 +136,10 @@ class SyncEngine implements Resetable {
   private unreadSnapshotSyncId = 0
   private subscriptionsCalibratedAt = 0
   private lastPullFinishedAt = 0
+  /** The last pull fetched the change log, and did not fail or have a reason not to try. */
+  private hasPulled = false
+  /** The app was started or came back, and has not got the changes since. */
+  private isReturning = false
   /** Models whose actions were skipped this session because nobody handled them yet. */
   private unhandledModels = new Set<string>()
   /**
@@ -151,7 +148,13 @@ class SyncEngine implements Resetable {
    */
   private pendingNewEntryViews = new Set<FeedViewType>()
   private pendingNewestEntryAt = 0
+  /** Any list can have new entries that were not logged, as nobody asked for changes for long. */
+  private hasUnloggedEntries = false
+  /** When the change log was fetched last in this session */
+  private lastFetchedAt = 0
   private pulling: Promise<void> | null = null
+  private applyingPage: Promise<void> | null = null
+  private bootstrapping: Promise<void> | null = null
   private pullTimer: ReturnType<typeof setTimeout> | null = null
   private intervalTimer: ReturnType<typeof setInterval> | null = null
   private listenersAttached = false
@@ -189,17 +192,24 @@ class SyncEngine implements Resetable {
       this.unreadSnapshotSyncId = Number(unreadSnapshotSyncId) || 0
       this.subscriptionsCalibratedAt = Number(subscriptionsCalibratedAt) || 0
       setSyncEngineActive(this.lastSyncId !== null)
+      if (this.lastSyncId !== null) transactionQueue.markSynced(this.lastSyncId)
     } catch (error) {
       console.error("[sync-engine] failed to load the sync cursor", error)
     }
     this.loaded = true
   }
 
-  /** The network or the app came back: pull as soon as possible. */
+  /** The network or the app came back: pull as soon as possible, unless that was just done. */
   resume() {
     // Coming back fires more than one event (focus, visibility); one pull covers them.
-    if (this.pulling || Date.now() - this.lastPullFinishedAt < FRESH_PULL_WINDOW_MS) return
-    this.schedulePull("resume")
+    const isFresh = Date.now() - this.lastPullFinishedAt < FRESH_PULL_WINDOW_MS
+    if (this.pulling) {
+      void this.pull("resume")
+    } else if (this.hasPulled && isFresh) {
+      void this.refreshLists()
+    } else {
+      this.schedulePull("resume")
+    }
   }
 
   schedulePull(reason: SyncPullReason, delayMs = 0) {
@@ -212,17 +222,44 @@ class SyncEngine implements Resetable {
     }, delayMs)
   }
 
+  /**
+   * Ask for changes, or wait for the answer if that is under way. New entries only come into the
+   * lists on the screen when the app is started or comes back. While someone may be reading they
+   * stay as they are, whatever has the app ask for changes.
+   */
   pull(reason: SyncPullReason = "manual"): Promise<void> {
-    if (this.pulling) return this.pulling
-    this.pulling = this.runPull(reason)
-      .catch((error) => {
+    const isReturn = reason === "launch" || reason === "resume"
+    this.isReturning ||= isReturn
+    if (this.pulling) {
+      if (!isReturn) return this.pulling
+      // Many requests fail that the system has cut off in the background, so it asks once more
+      return this.pulling.then(() =>
+        this.isReturning && !this.pulling ? this.pull(reason) : undefined,
+      )
+    }
+
+    this.pulling = this.runPull()
+      .catch(async (error) => {
         console.error("[sync-engine] pull failed", error)
+        await transactionQueue.forgetServerErrors()
+        return false
+      })
+      .then((hasPulled) => {
+        this.hasPulled = hasPulled
       })
       .finally(() => {
         this.pulling = null
         this.lastPullFinishedAt = Date.now()
       })
-    return this.pulling
+    const completed = this.pulling.then(() => this.completeReturn())
+    return isReturn ? completed : this.pulling
+  }
+
+  /** A return lasts until the app got an answer, whatever had it ask. */
+  private async completeReturn() {
+    if (!this.isReturning || !this.hasPulled) return
+    this.isReturning = false
+    await this.refreshLists()
   }
 
   /**
@@ -246,13 +283,14 @@ class SyncEngine implements Resetable {
 
   /**
    * Pick up a change the server made outside the transaction queue, for instance an import.
-   * The delay covers the second during which the server hides fresh actions.
+   * The delay covers the second during which the server hides fresh actions. `false` means that
+   * the change log could not be fetched.
    */
   async catchUp(delayMs = ACK_PULL_DELAY_MS): Promise<boolean> {
     if (this.unavailable || this.lastSyncId === null) return false
     await new Promise((resolve) => setTimeout(resolve, delayMs))
     await this.pull("manual")
-    return !this.unavailable && this.lastSyncId !== null
+    return !this.unavailable && this.lastSyncId !== null && this.hasPulled
   }
 
   /**
@@ -265,7 +303,12 @@ class SyncEngine implements Resetable {
   }
 
   /** Take the server's current id, then load full snapshots. Later pulls are incremental. */
-  async bootstrap() {
+  bootstrap() {
+    this.bootstrapping = this.loadSnapshots()
+    return this.bootstrapping
+  }
+
+  private async loadSnapshots() {
     let lastSyncId: number
     try {
       const response = await syncApi().state()
@@ -355,16 +398,18 @@ class SyncEngine implements Resetable {
     })
   }
 
-  private async markCalibrated(
-    key: typeof UNREAD_CALIBRATED_AT_KEY | typeof SUBSCRIPTIONS_CALIBRATED_AT_KEY,
-  ) {
+  private async markCalibrated(key: CalibrationKey) {
     const now = Date.now()
     if (key === UNREAD_CALIBRATED_AT_KEY) {
       this.unreadCalibratedAt = now
     } else {
       this.subscriptionsCalibratedAt = now
     }
-    await SyncMetaService.set(key, String(now)).catch((error) => {
+    await this.storeCalibrationTime(key, now)
+  }
+
+  private async storeCalibrationTime(key: CalibrationKey, time: number) {
+    await SyncMetaService.set(key, String(time)).catch((error) => {
       console.error("[sync-engine] failed to persist the calibration time", error)
     })
   }
@@ -391,20 +436,26 @@ class SyncEngine implements Resetable {
     this.unreadSnapshotSyncId = 0
     this.subscriptionsCalibratedAt = 0
     this.lastPullFinishedAt = 0
+    this.hasPulled = false
+    this.isReturning = false
     this.unhandledModels.clear()
     this.pendingNewEntryViews.clear()
     this.pendingNewestEntryAt = 0
+    this.hasUnloggedEntries = false
+    this.lastFetchedAt = 0
     setSyncEngineActive(false)
     setSyncEngineBootstrapping(false)
   }
 
-  private async runPull(reason: SyncPullReason) {
-    if (this.unavailable || !whoami() || !isNavigatorOnline()) return
+  /** Returns whether the change log was fetched. */
+  private async runPull() {
+    if (this.unavailable || !whoami() || !isNavigatorOnline()) return false
     await this.loadCursor()
 
     if (this.lastSyncId === null) {
       await this.bootstrap()
-      return
+      this.noteFetch()
+      return true
     }
 
     const summary = createPullSummary()
@@ -415,34 +466,67 @@ class SyncEngine implements Resetable {
       try {
         response = await syncApi().delta({ lastSyncId: cursor })
       } catch (error) {
-        if (this.markUnavailableIfMissing(error)) return
+        if (this.markUnavailableIfMissing(error)) return false
         throw error
       }
+      this.noteFetch()
 
       const { data } = response
       if (data.reset) {
         await this.bootstrap()
-        return
+        return true
       }
 
-      if (data.actions.length > 0) {
-        await this.applyActions(data.actions, summary)
-      }
-
-      if (data.lastSyncId > cursor) {
-        cursor = data.lastSyncId
-        await this.setLastSyncId(cursor)
-      }
+      this.applyingPage = this.applyPage(data, summary)
+      await this.applyingPage
+      cursor = Math.max(cursor, data.lastSyncId)
 
       if (!data.hasMore) break
     }
 
     // After the delta, so a snapshot taken now is never overwritten by an older action.
     await this.bootstrapRegisteredModels()
-    await this.finishPull(summary, reason)
+    await this.finishPull(summary)
+    return true
   }
 
-  private async finishPull(summary: PullSummary, reason: SyncPullReason) {
+  private noteFetch() {
+    const now = Date.now()
+    this.hasUnloggedEntries ||=
+      this.lastFetchedAt > 0 && now - this.lastFetchedAt > UNLOGGED_ENTRIES_AFTER_MS
+    this.lastFetchedAt = now
+  }
+
+  /** Resolves when the counters are what the change log says up to the cursor. */
+  async whenPageApplied() {
+    await this.applyingPage?.catch(() => {})
+  }
+
+  /** Resolves when everything is what the server says up to the cursor. */
+  async whenApplied() {
+    await Promise.allSettled([this.applyingPage, this.bootstrapping])
+  }
+
+  /**
+   * What a page changes and the cursor are not stored in one transaction. If the app is ended in
+   * between, the page comes again after the start, and moves the counts a second time. Until all
+   * is stored, the database says that they were never calibrated, so they are counted anew then.
+   */
+  private async applyPage(data: SyncDeltaResponse["data"], summary: PullSummary) {
+    const hasActions = data.actions.length > 0
+    if (hasActions) {
+      await this.storeCalibrationTime(UNREAD_CALIBRATED_AT_KEY, 0)
+      await this.applyActions(data.actions, summary)
+    }
+    if (this.lastSyncId !== null && data.lastSyncId > this.lastSyncId) {
+      await this.setLastSyncId(data.lastSyncId)
+    }
+    if (hasActions) {
+      await this.storeCalibrationTime(UNREAD_CALIBRATED_AT_KEY, this.unreadCalibratedAt)
+    }
+  }
+
+  private async finishPull(summary: PullSummary) {
     const now = Date.now()
     if (summary.refreshUnread || now - this.unreadCalibratedAt > UNREAD_CALIBRATION_INTERVAL_MS) {
       await this.calibrateUnread()
@@ -457,25 +541,37 @@ class SyncEngine implements Resetable {
         this.pendingNewEntryViews.delete(view)
       }
     }
+    if (summary.invalidateCollections) {
+      invalidateEntriesQuery({ collection: true })
+    }
 
-    // New entries never rearrange what is already loaded, so only the edge of the lists on
-    // screen is fetched. While the user is reading, the lists are left alone and the views
-    // are remembered for the next return to the app.
     for (const view of summary.newEntryViews) {
       if (!summary.invalidateViews.has(view)) this.pendingNewEntryViews.add(view)
     }
     this.pendingNewestEntryAt = Math.max(this.pendingNewestEntryAt, summary.newestEntryAt)
-    if (reason === "interval" || reason === "ack") return
+  }
 
+  /**
+   * Bring the new entries into the lists on the screen that the pulls have named so far, or into
+   * all of them if some may not have been named. They never rearrange what is already loaded, so
+   * only the edge of the lists is fetched.
+   */
+  private async refreshLists() {
     const views = Array.from(this.pendingNewEntryViews)
     const since = this.pendingNewestEntryAt
+    const areAllDue = this.hasUnloggedEntries
     this.pendingNewEntryViews.clear()
     this.pendingNewestEntryAt = 0
-    if (views.length > 0) {
-      await refreshEntriesHead({ views, since }).catch((error) => {
-        console.error("[sync-engine] failed to fetch new entries", error)
-      })
-    }
+    this.hasUnloggedEntries = false
+    if (views.length === 0 && !areAllDue) return
+
+    await refreshEntriesHead(areAllDue ? {} : { views, since }).catch((error) => {
+      console.error("[sync-engine] failed to fetch new entries", error)
+      // The next return tries again
+      for (const view of views) this.pendingNewEntryViews.add(view)
+      this.pendingNewestEntryAt = Math.max(this.pendingNewestEntryAt, since)
+      this.hasUnloggedEntries ||= areAllDue
+    })
   }
 
   private async applyActions(actions: SyncAction[], summary: PullSummary) {
@@ -518,7 +614,7 @@ class SyncEngine implements Resetable {
         return
       }
       case "collection": {
-        await this.applyCollectionAction(action)
+        await this.applyCollectionAction(action, summary)
         return
       }
       case "timeline": {
@@ -554,11 +650,21 @@ class SyncEngine implements Resetable {
     // registers later loads it in full instead of trusting a change log it never saw.
     if (this.unhandledModels.has(action.model)) return
     this.unhandledModels.add(action.model)
-    await SyncMetaService.delete(modelBootstrappedKey(action.model)).catch(() => {})
+    await this.reloadModel(action.model)
   }
 
+  /** The app has lost what it had of a registered model, so the next pull loads it in full. */
+  async reloadModel(model: string) {
+    await SyncMetaService.delete(modelBootstrappedKey(model)).catch(() => {})
+  }
+
+  /**
+   * What is shown can differ from what a row says, as a change of this device that the log has
+   * not reached is on top of it. Only what is shown has lists to load and entries to count.
+   */
   private async applySubscriptionAction(action: SyncAction, summary: PullSummary) {
-    if (!action.modelId || isOlderThanConfirmedChange(action)) return
+    const id = action.modelId
+    if (!id) return
 
     if (action.action === "I") {
       if (!isRecord(action.data) || !("feeds" in action.data || "lists" in action.data)) return
@@ -568,69 +674,56 @@ class SyncEngine implements Resetable {
       await feedActions.upsertMany(collections.feeds)
       await listActions.upsertMany(collections.lists)
       await subscriptionActions.upsertMany(subscriptions)
-      for (const subscription of subscriptions) {
-        addView(summary.invalidateViews, subscription.view)
-      }
+      // Also if an unfollow of this device still hides it, which is over with this page
       summary.refreshUnread = true
+      addView(summary.invalidateViews, getSubscriptionById(id)?.view)
       return
     }
 
-    const current = getSubscriptionById(action.modelId)
-    if (!current) return
-
-    if (action.action === "U") {
-      if (!isRecord(action.data)) return
-      const patch = action.data as Partial<SubscriptionModel>
-      const previousView = current.view
-      subscriptionActions.patchInSession(getSubscriptionStoreId(current), patch)
-      const next = getSubscriptionById(action.modelId)
-      if (next) {
-        await SubscriptionService.patch({
-          id: getSubscriptionDBId(next),
-          ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-        })
-        if (next.view !== previousView) {
-          addView(summary.invalidateViews, previousView)
-          addView(summary.invalidateViews, next.view)
-        }
-      }
-      return
+    const previousView = getSubscriptionById(id)?.view
+    if (action.action === "U" && isRecord(action.data)) {
+      await subscriptionActions.patch(id, action.data as Partial<SubscriptionModel>)
     }
-
     if (action.action === "D") {
-      subscriptionActions.removeManyInSession([getSubscriptionStoreId(current)])
-      await SubscriptionService.delete([getSubscriptionDBId(current)])
-      if (current.feedId) {
-        await unreadActions.updateById(current.feedId, 0)
-      }
-      // The list's feeds may no longer be followed, which only a recount can tell
-      if (current.listId) {
-        summary.refreshUnread = true
-      }
-      addView(summary.invalidateViews, current.view)
+      await subscriptionActions.removeMany([id])
+    }
+    const view = getSubscriptionById(id)?.view
+    if (view !== previousView) {
+      addView(summary.invalidateViews, previousView)
+      addView(summary.invalidateViews, view)
+    }
+
+    if (action.action === "D" && !getSubscriptionById(id)) {
+      // Also when it was unfollowed here, which kept the count of a feed that a list has as well
+      const isList = action.model === "list_subscription"
+      const haveAllEnded = await clearUnreadOfUnfollowed([
+        { feedId: isList ? null : id, listId: isList ? id : null },
+      ])
+      // The feeds of a list may be other ones by now than those that are known here
+      if (isList || !haveAllEnded) summary.refreshUnread = true
     }
   }
 
-  private async applyCollectionAction(action: SyncAction) {
+  private async applyCollectionAction(action: SyncAction, summary: PullSummary) {
     if (!action.modelId) return
 
+    // The log has this device's own stars too, and those it took away. They must not refresh the
+    // starred list, which keeps an entry whose star was taken away in it.
+    const wasStarred = isEntryStarred(action.modelId)
     if (action.action === "I") {
       if (!isRecord(action.data)) return
       const data = action.data as unknown as CollectionActionData
-      await collectionActions.upsertMany([
-        {
-          entryId: data.entryId ?? action.modelId,
-          feedId: data.feedId,
-          view: data.view as FeedViewType,
-          createdAt: data.createdAt,
-        },
-      ])
-      return
+      const entryId = data.entryId ?? action.modelId
+      await collectionActions.applyConfirmedStar(entryId, {
+        entryId,
+        feedId: data.feedId,
+        view: data.view as FeedViewType,
+        createdAt: data.createdAt,
+      })
+    } else if (action.action === "D") {
+      await collectionActions.applyConfirmedStar(action.modelId, null)
     }
-
-    if (action.action === "D") {
-      await collectionActions.delete(action.modelId)
-    }
+    summary.invalidateCollections ||= isEntryStarred(action.modelId) !== wasStarred
   }
 
   private async applyTimelineAction(action: SyncAction, summary: PullSummary) {
@@ -640,16 +733,7 @@ class SyncEngine implements Resetable {
     if (action.action === "U") {
       if (!isRecord(action.data) || !Array.isArray(action.data.entryIds)) return
       const data = action.data as unknown as TimelineReadActionData
-      // A pending local transaction on the same entry wins over the remote change.
-      const overlays = transactionQueue.getOverlays()
-      const entryIds = data.entryIds.filter((entryId) => {
-        const override = overlays.get(entryReadOverlayKey(entryId))
-        return typeof override !== "boolean" || override === data.read
-      })
-      if (entryIds.length > 0) {
-        entryActions.markEntryReadStatusInSession({ entryIds, read: data.read })
-        await EntryService.patchMany({ entry: { read: data.read }, entryIds })
-      }
+      await unreadActions.applyConfirmedReads(data.entryIds, data.read)
 
       if (countersInSnapshot) return
 
@@ -719,12 +803,8 @@ class SyncEngine implements Resetable {
     }
 
     if (action.action === "D") {
-      const subscription = getSubscriptionById(listId)
-      if (subscription?.listId) {
-        subscriptionActions.removeManyInSession([getSubscriptionStoreId(subscription)])
-        await SubscriptionService.delete([getSubscriptionDBId(subscription)])
-        addView(summary.invalidateViews, subscription.view)
-      }
+      addView(summary.invalidateViews, getSubscriptionById(listId)?.view)
+      await subscriptionActions.removeMany([listId])
       listActions.removeInSession(listId)
       await ListService.deleteList(listId)
       // The server removed the timeline rows the list brought, which only a recount can tell
@@ -753,20 +833,12 @@ class SyncEngine implements Resetable {
       const title = typeof action.data.title === "string" ? action.data.title : null
       await inboxActions.upsertMany([{ id: current.id, secret: current.secret, title }])
 
-      const subscription = getSubscriptionById(getInboxStoreId(inboxId))
-      if (subscription) {
-        subscriptionActions.patchInSession(getSubscriptionStoreId(subscription), { title })
-        await SubscriptionService.patch({ id: getSubscriptionDBId(subscription), title })
-      }
+      await subscriptionActions.patch(getInboxStoreId(inboxId), { title })
       return
     }
 
     if (action.action === "D") {
-      const subscription = getSubscriptionById(getInboxStoreId(inboxId))
-      if (subscription) {
-        subscriptionActions.removeManyInSession([getSubscriptionStoreId(subscription)])
-        await SubscriptionService.delete([getSubscriptionDBId(subscription)])
-      }
+      await subscriptionActions.removeMany([getInboxStoreId(inboxId)])
       inboxActions.deleteById(inboxId)
       await InboxService.deleteById(inboxId)
       await unreadActions.updateById(inboxId, 0)

@@ -1,76 +1,50 @@
 import type { FeedViewType } from "@follow/constants"
 import { getCategoryFeedIds } from "@follow/store/subscription/getter"
+import type { ListSide } from "@follow/store/unread/store"
 import { unreadSyncService } from "@follow/store/unread/store"
 
 import { getGeneralSettings } from "~/atoms/settings/general"
 
-export type MarkAllFilter =
-  | {
-      startTime: number
-      endTime: number
-    }
-  | {
-      insertedBefore: number
-    }
+import { getEntryListSnap } from "./useEntryIdListSnap"
 
-export const markAllByRoute = async (
-  data: {
-    feedId?: string | undefined
-    view: FeedViewType
-    inboxId?: string | undefined
-    listId?: string | undefined
+interface MarkRoute {
+  feedId?: string | undefined
+  view: FeedViewType
+  inboxId?: string | undefined
+  listId?: string | undefined
 
-    isAllFeeds?: boolean
-  },
-  time?: MarkAllFilter,
-) => {
-  const { feedId, view, inboxId, listId, isAllFeeds } = data
-  const folderIds = getCategoryFeedIds(feedId, view)
+  isAllFeeds?: boolean
+}
 
-  if (!feedId) return
+/** What the list of a route is made of, for marking it as read */
+const getMarkScope = ({ feedId, view, inboxId, listId, isAllFeeds }: MarkRoute) => {
+  if (!feedId) return null
 
   const { hidePrivateSubscriptionsInTimeline: excludePrivate } = getGeneralSettings()
-  if (typeof feedId === "number" || isAllFeeds) {
-    unreadSyncService.markBatchAsRead({
-      view,
-      time,
-      excludePrivate,
-    })
-  } else if (inboxId) {
-    unreadSyncService.markBatchAsRead({
-      filter: {
-        inboxId,
-      },
-      view,
-      time,
-      excludePrivate,
-    })
-  } else if (listId) {
-    unreadSyncService.markBatchAsRead({
-      filter: {
-        listId,
-      },
-      view,
-      time,
-      excludePrivate,
-    })
-  } else if (folderIds?.length) {
-    unreadSyncService.markBatchAsRead({
-      filter: {
-        feedIdList: folderIds,
-      },
-      view,
-      time,
-      excludePrivate,
-    })
-  } else if (feedId) {
-    unreadSyncService.markBatchAsRead({
-      filter: {
-        feedIdList: feedId?.split(","),
-      },
-      view,
-      time,
-      excludePrivate,
-    })
+  if (typeof feedId === "number" || isAllFeeds) return { view, excludePrivate }
+  if (inboxId) return { view, excludePrivate, filter: { inboxId } }
+  if (listId) return { view, excludePrivate, filter: { listId } }
+
+  const folderIds = getCategoryFeedIds(feedId, view)
+  return {
+    view,
+    excludePrivate,
+    filter: { feedIdList: folderIds.length > 0 ? folderIds : feedId.split(",") },
   }
+}
+
+export const markAllByRoute = async (route: MarkRoute) => {
+  const scope = getMarkScope(route)
+  if (!scope) return
+  void unreadSyncService.markBatchAsRead(scope)
+}
+
+/**
+ * Marks the list on the screen as read, or what is above or below an entry of it, without what
+ * arrived after the list was loaded
+ */
+export const markSeenByRoute = async (route: MarkRoute, side?: ListSide) => {
+  const scope = getMarkScope(route)
+  if (!scope) return
+  void unreadSyncService.markSeenAsRead({ ...scope, ...getEntryListSnap(), side })
 }

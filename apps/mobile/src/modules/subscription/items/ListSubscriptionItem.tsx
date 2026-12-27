@@ -19,7 +19,6 @@ import { useReadableContainerStyle } from "@/src/lib/responsive"
 import { FeedScreen } from "@/src/screens/(stack)/feeds/[feedId]/FeedScreen"
 
 import { SubscriptionListItemContextMenu } from "../../context-menu/lists"
-import { selectFeed } from "../../screen/atoms"
 import { ItemSeparator } from "../ItemSeparator"
 import type { SubscriptionItemBaseProps } from "./types"
 import { UnreadCount } from "./UnreadCount"
@@ -49,12 +48,8 @@ export const ListSubscriptionItem = memo(({ id, isFirst, isLast }: ListSubscript
             className="h-12 flex-row items-center px-3"
             testID={`subscription-list-${id}`}
             onPress={() => {
-              selectFeed({
-                type: "list",
-                listId: id,
-              })
               navigation.pushControllerView(FeedScreen, {
-                feedId: id,
+                source: { type: "list", listId: id },
               })
             }}
           >

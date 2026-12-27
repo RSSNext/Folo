@@ -69,7 +69,6 @@ export const EntryListContentPicture = ({
     isFetchingNextPage,
     isFetchNextPageError,
     isReady,
-    fetchedTime,
   } = useEntries({
     viewId: view,
     active,
@@ -167,7 +166,7 @@ export const EntryListContentPicture = ({
           <EntryListNextPageError error={entriesError} onRetry={retryNextPage} />
         ) : nextPageFooterState === "end" ? (
           <View>
-            <GridEntryListFooter fetchedTime={fetchedTime} />
+            <GridEntryListFooter />
             {hasEndSpacer && <EntryListEndScrollSpacer />}
           </View>
         ) : (

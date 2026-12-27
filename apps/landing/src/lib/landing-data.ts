@@ -1,4 +1,4 @@
-const PRODUCTION_API_URL = 'https://api.follow.is'
+const PRODUCTION_API_URL = 'https://api.folo.is'
 export const PRODUCTION_RSSHUB_ROUTES_URL =
   'https://docs.rsshub.app/routes.json'
 const isDevelopment = process.env.NODE_ENV !== 'production'
@@ -61,11 +61,6 @@ export type RSSHubRoutesIndex = Record<
     categories?: string[]
   }
 >
-
-type LandingMetricsResponse = {
-  code: number
-  data: LandingMetrics
-}
 
 const HERO_FALLBACK: HeroTimelineItem[] = [
   {
@@ -356,7 +351,9 @@ export const TRUSTED_RESEARCH_INSTITUTIONS: TrustedCompany[] = [
   { name: 'UPenn', host: 'upenn.edu', users: 5 },
 ]
 
-const LANDING_METRICS_FALLBACK: LandingMetrics = {
+// A fixed snapshot of production scale. The live table estimates from /status/landing-metrics
+// fell when old entries were cleaned out of the database, so the page keeps these numbers.
+export const LANDING_METRICS: LandingMetrics = {
   feeds: 1267577,
   entries: 300849952,
 }
@@ -501,21 +498,5 @@ export const getDiscoverSources = async (): Promise<DiscoverSource[]> => {
   } catch (error) {
     console.error('Failed to load landing discover sources', error)
     return DISCOVER_FALLBACK
-  }
-}
-
-export const getLandingMetrics = async (): Promise<LandingMetrics> => {
-  if (isDevelopment) {
-    return LANDING_METRICS_FALLBACK
-  }
-
-  try {
-    const result = await fetchJson<LandingMetricsResponse>(
-      `${PRODUCTION_API_URL}/status/landing-metrics`,
-    )
-    return result.data
-  } catch (error) {
-    console.error('Failed to load landing metrics', error)
-    return LANDING_METRICS_FALLBACK
   }
 }

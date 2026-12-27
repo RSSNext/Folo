@@ -5,6 +5,7 @@ import { CollectionService } from "@follow/database/services/collection"
 import { api } from "../../context"
 import type { Hydratable, Resetable } from "../../lib/base"
 import { createTransaction, createZustandStore } from "../../lib/helper"
+import { createHeldRows } from "../../sync/held-rows"
 import { collectionOverlayKey, isCollectionOverlayKey } from "../../sync/overlay-keys"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
 import { getEntry } from "../entry/getter"
@@ -78,6 +79,22 @@ export const unstarEntryTransaction = defineTransactionKind<UnstarPayload, Synce
     await CollectionService.deleteMany(payloads.map((payload) => payload.entryId))
   },
   overlays: (payload) => [{ key: collectionOverlayKey(payload.entryId), value: null }],
+})
+
+/** What the change log says about stars that are changed here at the moment. Null: no star. */
+const heldStars = createHeldRows<CollectionSchema | null>({
+  getIds: ({ kind, payload }) =>
+    kind === starEntryTransaction.kind || kind === unstarEntryTransaction.kind
+      ? [(payload as CollectionSchema | UnstarPayload).entryId]
+      : [],
+  overlayKey: collectionOverlayKey,
+  release(rows) {
+    for (const [entryId, collection] of rows) {
+      void collectionActions.applyConfirmedStar(entryId, collection).catch((error) => {
+        console.error("[collection] failed to store what the change log said", error)
+      })
+    }
+  },
 })
 
 // ---------------------------------------------------------------------------
@@ -200,6 +217,20 @@ class CollectionActions implements Hydratable, Resetable {
     await this.delete(entryIdsNotInCollections.filter((entryId) => !pendingStarIds.has(entryId)))
   }
 
+  /**
+   * The change log says that an entry was starred, or is not any more. The database has it as it
+   * is on the server. On the screen a change of this device wins until the log has reached it.
+   */
+  async applyConfirmedStar(entryId: string, collection: CollectionSchema | null) {
+    if (!heldStars.hold(entryId, collection)) {
+      if (collection) this.upsertManyInSession([collection])
+      else this.deleteInSession(entryId)
+    }
+    await (collection
+      ? CollectionService.upsertMany([collection])
+      : CollectionService.deleteMany([entryId]))
+  }
+
   deleteInSession(entryId: string | string[]) {
     const normalizedEntryId = Array.isArray(entryId) ? entryId : [entryId]
 
@@ -238,6 +269,7 @@ class CollectionActions implements Hydratable, Resetable {
   async reset() {
     const tx = createTransaction()
     tx.store(() => {
+      heldStars.clear()
       set(defaultState)
     })
 
