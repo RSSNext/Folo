@@ -20,6 +20,7 @@ import {
 import type {
   AcknowledgedChangeKind,
   TransactionKind,
+  TransactionPersistContext,
   TransactionRecord,
 } from "../../sync/transaction-queue"
 import {
@@ -300,32 +301,49 @@ const defineSubscriptionChange = <P extends ChangePayload>({
     onAcknowledged?: (payload: P) => Promise<unknown>
     /** It covers whatever has a name at the server, so what it did is for the change log to tell. */
     isByName?: (payload: P) => boolean
-  }) =>
-  defineTransactionKind<P, WithLastSyncId>({
+  }) => {
+  const finish = async (payload: P, isInLog: boolean) => {
+    if (isInLog || (isByName?.(payload) && willSyncEngineDeliver())) releaseChanges()
+    else await subscriptionActions.commitChange(change, payload)
+    await onAcknowledged?.(payload)
+    invalidateViews(...payload.views)
+  }
+  const definition = {
     ...change,
-    apply(payload) {
+    apply(payload: P) {
       subscriptionActions.showChanges()
       change.apply?.(payload)
     },
-    rollback(payload) {
+    rollback(payload: P) {
       subscriptionActions.showChanges()
       return change.rollback?.(payload)
     },
-    execute: ([payload]) => send(payload!),
-    syncIdOf: ({ lastSyncId }) => lastSyncId,
-    async persist([payload], _answer, { isInLog }) {
-      if (isInLog || (isByName?.(payload!) && willSyncEngineDeliver())) releaseChanges()
-      else await subscriptionActions.commitChange(change, payload!)
-      await onAcknowledged?.(payload!)
-      invalidateViews(...payload!.views)
-    },
+    execute: ([payload]: P[]) => send(payload!),
+    syncIdOf: ({ lastSyncId }: WithLastSyncId) => lastSyncId,
+    persist: ([payload]: P[], _answer: WithLastSyncId, { isInLog }: TransactionPersistContext) =>
+      finish(payload!, isInLog),
     canBeGivenUp: true,
-  })
+  }
+  defineTransactionKind<P, WithLastSyncId>(definition)
+  return { ...definition, finish }
+}
 
 /** Changes of this device are over, and what the server says counts again. */
 const releaseChanges = () => {
   subscriptionActions.releaseChanges()
   unreadActions.syncDisplayedCounts()
+}
+
+/** The server made such a change with its answer to another request. */
+const acknowledge = async <P extends ChangePayload>(
+  change: ReturnType<typeof defineSubscriptionChange<P>>,
+  payload: P,
+  { lastSyncId }: WithLastSyncId,
+) => {
+  const isInLog = await transactionQueue.isInLog(lastSyncId)
+  transactionQueue.trackAcknowledged(change, payload, lastSyncId)
+  change.apply(payload)
+  await change.finish(payload, isInLog)
 }
 
 const isSubscriptionChange = ({ kind }: TransactionRecord) => kind.startsWith("subscriptions.")
@@ -778,9 +796,20 @@ class SubscriptionSyncService {
     })
   }
 
-  async changeListView({ listId, view }: { listId: string; view: FeedViewType }) {
+  /** The server moved a list, and with it the subscriptions of everybody who follows it. */
+  async moveWithList(listId: string, view: FeedViewType, answer: WithLastSyncId) {
     const current = get().data[listId]
-    if (current) await this.edit({ ...current, view })
+    if (!current) return
+    const payload = { ids: [listId], isList: true, changes: { view }, views: [current.view, view] }
+    await acknowledge(editTransaction, payload, answer)
+  }
+
+  /** The server deleted a list, and with it the subscriptions of everybody who follows it. */
+  async endWithList(listId: string, answer: WithLastSyncId) {
+    const current = get().data[listId]
+    if (!current) return
+    const payload = { feedIds: [], listIds: [listId], views: [current.view] }
+    await acknowledge(unfollowTransaction, payload, answer)
   }
 
   async deleteCategory({ category, view }: { category: string; view: FeedViewType }) {

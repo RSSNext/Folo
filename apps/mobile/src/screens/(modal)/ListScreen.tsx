@@ -171,7 +171,6 @@ export const ListScreen: NavigationControllerView<{
                       await listSyncServices.deleteList(listId)
                       navigation.dismiss()
                     } catch (error) {
-                      // The list is restored locally, so the user has to know the delete failed
                       toastFetchError(error as Error)
                     }
                   },
