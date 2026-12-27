@@ -40,6 +40,7 @@ import type {
   InboxEntryActionData,
   ListActionData,
   SyncAction,
+  SyncDeltaResponse,
   TimelineNewEntriesActionData,
   TimelineReadActionData,
 } from "./types"
@@ -151,6 +152,7 @@ class SyncEngine implements Resetable {
   private pendingNewEntryViews = new Set<FeedViewType>()
   private pendingNewestEntryAt = 0
   private pulling: Promise<void> | null = null
+  private applyingPage: Promise<void> | null = null
   private pullTimer: ReturnType<typeof setTimeout> | null = null
   private intervalTimer: ReturnType<typeof setInterval> | null = null
   private listenersAttached = false
@@ -424,14 +426,9 @@ class SyncEngine implements Resetable {
         return
       }
 
-      if (data.actions.length > 0) {
-        await this.applyActions(data.actions, summary)
-      }
-
-      if (data.lastSyncId > cursor) {
-        cursor = data.lastSyncId
-        await this.setLastSyncId(cursor)
-      }
+      this.applyingPage = this.applyPage(data, summary)
+      await this.applyingPage
+      cursor = Math.max(cursor, data.lastSyncId)
 
       if (!data.hasMore) break
     }
@@ -439,6 +436,20 @@ class SyncEngine implements Resetable {
     // After the delta, so a snapshot taken now is never overwritten by an older action.
     await this.bootstrapRegisteredModels()
     await this.finishPull(summary, reason)
+  }
+
+  /** Resolves when the counters are what the change log says up to the cursor. */
+  async whenPageApplied() {
+    await this.applyingPage?.catch(() => {})
+  }
+
+  private async applyPage(data: SyncDeltaResponse["data"], summary: PullSummary) {
+    if (data.actions.length > 0) {
+      await this.applyActions(data.actions, summary)
+    }
+    if (this.lastSyncId !== null && data.lastSyncId > this.lastSyncId) {
+      await this.setLastSyncId(data.lastSyncId)
+    }
   }
 
   private async finishPull(summary: PullSummary, reason: SyncPullReason) {

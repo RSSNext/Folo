@@ -47,6 +47,7 @@ const engine = (synced: boolean) => ({
   reloadModel: vi.fn(async () => {}),
   requestUnreadCalibration: vi.fn(async () => {}),
   recordUnreadSnapshot: vi.fn(async () => {}),
+  whenPageApplied: vi.fn(async () => {}),
 })
 
 describe("action rules and the sync engine", () => {

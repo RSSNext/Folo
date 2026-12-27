@@ -1189,6 +1189,99 @@ describe("syncEngine", () => {
     expect(setFeedUnreadDirtyMock).toHaveBeenCalledWith("feed-1")
   })
 
+  describe("a count that takes long to arrive", () => {
+    const counts = (count: number, lastSyncId: number) => ({
+      data: { "feed-1": count },
+      lastSyncId,
+    })
+    const readRow = (id: number) =>
+      createAction({
+        id,
+        data: { entryIds: [`entry${id}`], read: true, isInbox: false, feeds: { "feed-1": 1 } },
+      })
+    let answer!: (value: object) => void
+
+    beforeEach(async () => {
+      seedCursor(20)
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 20 }))
+      await syncEngine.pull("interval")
+      unreadActions.upsertManyInSession([{ id: "feed-1", count: 5 }])
+      readsGetMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+      )
+    })
+
+    it("does not bring back what the log took off meanwhile", async () => {
+      readsGetMock.mockResolvedValue(counts(3, 22))
+      const recount = unreadSyncService.resetFromRemote()
+      deltaMock.mockResolvedValueOnce(deltaResponse([readRow(21)]))
+      await syncEngine.pull("interval")
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(4)
+
+      answer(counts(5, 20))
+      await recount
+      // It was asked for again, as it was older than what is here
+      expect(readsGetMock).toHaveBeenCalledTimes(2)
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+    })
+
+    it("is left out when it is older again", async () => {
+      readsGetMock.mockResolvedValue(counts(5, 20))
+      const recount = unreadSyncService.resetFromRemote()
+      deltaMock.mockResolvedValueOnce(deltaResponse([readRow(21)]))
+      await syncEngine.pull("interval")
+
+      answer(counts(5, 20))
+      await recount
+      expect(readsGetMock).toHaveBeenCalledTimes(2)
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(4)
+    })
+
+    it("waits until the changes are applied that are being applied", async () => {
+      let store!: () => void
+      entryPatchManyMock.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          store = resolve
+        }),
+      )
+      readsGetMock.mockResolvedValue(counts(3, 22))
+      const recount = unreadSyncService.resetFromRemote()
+      deltaMock.mockResolvedValueOnce(deltaResponse([readRow(21)]))
+      const pull = syncEngine.pull("interval")
+      await vi.waitFor(() => expect(entryPatchManyMock).toHaveBeenCalledTimes(1))
+
+      // The log is at 21 already, but its count has not been taken off yet
+      answer(counts(5, 20))
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0)
+      })
+      store()
+      await Promise.all([pull, recount])
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+    })
+  })
+
+  it("takes the counts of a server that has deleted the rows which were applied here", async () => {
+    const daysAgo = Date.now() - 4 * 24 * 60 * 60 * 1000
+    seedCursor(300, daysAgo)
+    unreadActions.upsertManyInSession([{ id: "feed-1", count: 2 }])
+    // New entries are only kept in the log for three days, so the last id is a lower one now
+    stateMock.mockResolvedValue({ code: 0, data: { lastSyncId: 250 } })
+    readsGetMock.mockResolvedValue({ data: { "feed-1": 30 }, lastSyncId: 250 })
+    deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 300 }))
+    await syncEngine.pull("launch")
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(30)
+
+    const data = { feedId: "feed-1", count: 2, unread: 2, latestPublishedAt: null, from: ["feed"] }
+    deltaMock.mockResolvedValueOnce(
+      deltaResponse([createAction({ id: 900, action: "N", modelId: "feed-1", data })]),
+    )
+    await syncEngine.pull("interval")
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(32)
+  })
+
   it("takes the snapshot id from the recount answer and keeps it across restarts", async () => {
     seedCursor(300, Date.now() - 2 * 60 * 60 * 1000)
     deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 300 }))

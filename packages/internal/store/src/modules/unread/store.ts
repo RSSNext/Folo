@@ -14,6 +14,7 @@ import {
   ensureSyncedThroughEngine,
   recordUnreadSnapshotThroughEngine,
   requestUnreadCalibration,
+  whenChangeLogPageApplied,
 } from "../../sync/sync-status"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
 import { getEntry } from "../entry/getter"
@@ -366,7 +367,12 @@ class UnreadSyncService {
    * contains; `fallbackSyncId` stands in for servers that do not name it.
    */
   async resetFromRemote({ fallbackSyncId }: { fallbackSyncId?: number } = {}) {
-    const res = await api().reads.get({})
+    const syncedThrough = transactionQueue.getSyncedThrough()
+    let res = await this.fetchCounts(syncedThrough)
+    // Another one that is asked for now has all that the change log has brought, unless the
+    // server is behind.
+    if (res.isBehind) res = await this.fetchCounts(syncedThrough)
+    if (res.isBehind) return res.data
     const snapshotSyncId = res.lastSyncId ?? fallbackSyncId
     // Marks the server numbered up to the snapshot are counted by it, so they are not taken
     // off it again, as when a replayed mark was acknowledged while the first sync loaded.
@@ -382,6 +388,21 @@ class UnreadSyncService {
       await recordUnreadSnapshotThroughEngine(snapshotSyncId)
     }
     return res.data
+  }
+
+  /**
+   * The answer is behind if the change log went on from `syncedThrough` while it was on its way,
+   * and moved the counters further than it knows. A low id alone does not say so: the server
+   * deletes the rows of some days ago, and with them the last one that a device knows which was
+   * away for so long.
+   */
+  private async fetchCounts(syncedThrough: number) {
+    const { data, lastSyncId } = await api().reads.get({})
+    await whenChangeLogPageApplied()
+    const syncedSince = transactionQueue.getSyncedThrough()
+    const isBehind =
+      syncedSince > syncedThrough && lastSyncId !== undefined && lastSyncId < syncedSince
+    return { data, lastSyncId, isBehind }
   }
 
   private async markAllAsRead({

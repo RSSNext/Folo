@@ -901,6 +901,7 @@ describe("unreadSyncService", () => {
       reloadModel: vi.fn(async () => {}),
       requestUnreadCalibration: vi.fn(async () => {}),
       recordUnreadSnapshot: vi.fn(async () => {}),
+      whenPageApplied: vi.fn(async () => {}),
     })
 
     afterEach(() => {

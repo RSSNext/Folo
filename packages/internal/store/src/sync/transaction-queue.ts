@@ -402,6 +402,11 @@ class TransactionQueue {
     this.pruneAcknowledged()
   }
 
+  /** The id up to which the sync engine has applied the change log. */
+  getSyncedThrough() {
+    return this.syncedThrough
+  }
+
   /**
    * An unread snapshot that reflects the change log up to `syncId` became the confirmed
    * counts. Acknowledged changes the server numbered up to it are counted by it already, so
