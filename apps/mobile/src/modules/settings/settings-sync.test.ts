@@ -455,6 +455,52 @@ describe("a change that the server refuses", () => {
   })
 })
 
+describe("a change that the server refuses after another device has changed the same", () => {
+  const general = () => app.general.getGeneralSettings()
+  const refused = new FollowAPIError("invalid", 400)
+
+  it("gives way to that, and what nobody else has set stays", async () => {
+    await launch("me")
+    let refuse!: (error: unknown) => void
+    requests.update.mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)))
+    app.general.setGeneralSetting("unreadOnly", true)
+    app.general.setGeneralSetting("dimRead", true)
+    await vi.advanceTimersByTimeAsync(1500)
+    await log(101, "general", { unreadOnly: false })
+    expect(general()).toMatchObject({ unreadOnly: true, dimRead: true })
+
+    requests.update.mockRejectedValue(refused)
+    refuse(refused)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(general()).toMatchObject({ unreadOnly: false, dimRead: true })
+    await launch("me")
+    expect(general()).toMatchObject({ unreadOnly: false, dimRead: true })
+  })
+
+  it("does so as well if the app was started again in between", async () => {
+    await launch("me")
+    requests.update.mockRejectedValue(new Error("fetch failed: offline"))
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(1500)
+    serverLog = [createRow(101, "general", { unreadOnly: false, dimRead: true })]
+    await catchUp()
+    requests.update.mockRejectedValue(refused)
+    await launch("me")
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(general()).toMatchObject({ unreadOnly: false, dimRead: true })
+  })
+
+  it("does not give way to what was set before it", async () => {
+    await launch("me")
+    await log(101, "general", { unreadOnly: false })
+    app.transactionQueue.markSynced(101)
+    requests.update.mockRejectedValue(refused)
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(general().unreadOnly).toBe(true)
+  })
+})
+
 describe("changes from other devices", () => {
   const answered = (lastSyncId: number) => ({ code: 0, lastSyncId })
   const general = () => app.general.getGeneralSettings()

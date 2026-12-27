@@ -765,9 +765,14 @@ class SettingSyncQueue {
       if (decision === "retry") return false
 
       // The server refuses one of them for good, which must not hold up the others. It stays in
-      // effect here: taking it back without a word would look like a mistake.
+      // effect here: taking it back without a word would look like a mistake. But what others have
+      // set since it was sent was held off by it, and counts now.
       if (items.length === 1) {
         this.removeFromQueue(items)
+        const latestRow = this.latestRows.get(remoteTab)
+        if (latestRow && latestRow.id > items[0]!.firstTry!.after) {
+          this.applyRemoteTab(remoteTab, latestRow)
+        }
         return true
       }
       let isAnswered = true
