@@ -541,6 +541,81 @@ describe("syncGitHubReleases archive mirroring", () => {
     )
   })
 
+  // GitHub names the next page by the number of the repository.
+  const releasesUrl = "https://api.github.com/repos/RSSNext/Folo/releases"
+  const pageUrl = (page: number) =>
+    `https://api.github.com/repositories/783512367/releases?page=${page}`
+  const linkTo = (links: Record<string, number>) =>
+    Object.entries(links)
+      .map(([rel, page]) => `<${pageUrl(page)}>; rel="${rel}"`)
+      .join(", ")
+
+  it("reads all pages of releases as long as nothing is stored, and then only the first", async () => {
+    const otaRelease = await createReleaseMetadata()
+    const kvEntries = new Map<string, unknown>([
+      [KV_KEYS.release("mobile", "0.4.2"), JSON.stringify(otaRelease)],
+    ])
+    const newer = (version: string) => [
+      createGitHubRelease(`mobile/v${version}`, { publishedAt: "2026-04-20T10:00:00Z" }),
+    ]
+    const fetchMock = stubReleaseFetch({
+      [releasesUrl]: () =>
+        Response.json(newer("0.4.4"), {
+          headers: { ETag: '"etag-1"', Link: linkTo({ next: 2, last: 3 }) },
+        }),
+      [pageUrl(2)]: () =>
+        Response.json(newer("0.4.3"), {
+          headers: { ETag: '"etag-2"', Link: linkTo({ prev: 1, next: 3, last: 3, first: 1 }) },
+        }),
+      [pageUrl(3)]: () =>
+        Response.json(
+          [
+            createGitHubReleaseAssetSet(
+              "mobile/v0.4.2",
+              "https://example.com/ota.json",
+              "https://example.com/ota.tar.zst",
+            ),
+          ],
+          { headers: { ETag: '"etag-3"', Link: linkTo({ prev: 2, first: 1 }) } },
+        ),
+      "https://example.com/ota.json": () => Response.json(otaRelease),
+    })
+    const env = createEnv({ kvEntries, envOverrides: githubEnv })
+
+    await syncGitHubReleases(env)
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      releasesUrl,
+      pageUrl(2),
+      pageUrl(3),
+      "https://example.com/ota.json",
+    ])
+    expect(kvEntries.get(KV_KEYS.latest("mobile", "production", "0.4.1", "ios"))).toBe(
+      JSON.stringify({ releaseVersion: "0.4.2" }),
+    )
+    expect(kvEntries.get(KV_KEYS.githubEtag)).toBe('"etag-1"')
+
+    fetchMock.mockClear()
+    await syncGitHubReleases(env)
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([releasesUrl])
+  })
+
+  it("does not take some of the pages for all of them", async () => {
+    const kvEntries = new Map<string, unknown>()
+    stubReleaseFetch({
+      [releasesUrl]: () =>
+        Response.json([], { headers: { ETag: '"etag-1"', Link: linkTo({ next: 2, last: 2 }) } }),
+      [pageUrl(2)]: () => new Response("busy", { status: 502 }),
+    })
+
+    await expect(
+      syncGitHubReleases(createEnv({ kvEntries, envOverrides: githubEnv })),
+    ).rejects.toThrow("GitHub releases request failed with 502")
+    expect(kvEntries.has(KV_KEYS.githubEtag)).toBe(false)
+    expect(kvEntries.has(KV_KEYS.syncLastSuccessAt)).toBe(false)
+  })
+
   it("keeps mirroring later releases when an earlier release fails", async () => {
     const otaRelease = await createReleaseMetadata()
     const archive = await createTarArchive([

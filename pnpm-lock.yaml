@@ -1759,6 +1759,9 @@ importers:
       cf:
         specifier: 1.0.0-beta.20
         version: 1.0.0-beta.20(@types/node@26.6.2)(bufferutil@4.1.0)
+      tsdown:
+        specifier: 0.23.0
+        version: 0.23.0(@volar/typescript@2.4.28)(oxc-resolver@11.24.2)(tsx@4.23.15)(typescript@6.0.3)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
