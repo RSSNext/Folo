@@ -35,6 +35,8 @@ docker build --platform linux/amd64 -t folo-ota apps/ota
 docker run -d -p 3000:3000 -v folo-ota:/data --env-file ota.env folo-ota
 ```
 
+The workflow `build-ota-image.yml` publishes the image as `ghcr.io/rssnext/folo-ota:<commit>`.
+
 | Variable                       | Use                                                                                                             |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
 | `GITHUB_TOKEN`                 | Required. Any valid token, also one without any rights, as the releases are public. GitHub refuses a wrong one. |
