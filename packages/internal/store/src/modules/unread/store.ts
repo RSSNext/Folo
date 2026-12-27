@@ -442,13 +442,15 @@ class UnreadSyncService {
   }
 
   /**
-   * Mark a list as read as far as it was on the screen: what the server had when the list was
-   * asked for, or the `side` of an entry of that.
+   * Mark a list as read as far as it was on the screen, or the `side` of an entry of it: what
+   * the server had when the list was asked for, and what the list shows besides. That is what
+   * came late with an older date, or on top of the list since, and what was published at the
+   * same time as the entry.
    *
    * A list that only has what is stored on the device has no such time, and the server may have
-   * more of which nobody has seen anything. What the list shows is marked then. Below an entry
-   * the device may not have everything, so what is newer than the newest it knows is left out
-   * instead. The starred entries, which the server cannot mark as a whole, are marked as shown.
+   * more of which nobody has seen anything, so only what it shows is marked. Below an entry the
+   * device may not have everything. There, only what the server got after the newest entry that
+   * is stored is left out. The starred entries cannot be marked as a whole at the server.
    */
   async markSeenAsRead({
     entryIds,
@@ -466,19 +468,19 @@ class UnreadSyncService {
 
     const insertedBefore =
       fetchedTime ?? (side?.position === "below" ? getNewestInsertedAt(entryIds) + 1 : undefined)
-    if (insertedBefore === undefined || scope.filter?.isCollection) {
-      const seenIds = side ? getEntryIdsOnSide(entryIds, side) : entryIds
-      await this.markEntriesAsRead(seenIds, { isPassedBy: true })
-      return
+    if (insertedBefore !== undefined && !scope.filter?.isCollection) {
+      const time = getSeenTimeRange(
+        side ? getMarkReadTimeRange({ ...side, publishedAt: entry!.publishedAt }) : {},
+        insertedBefore,
+        !!scope.filter?.inboxId,
+      )
+      if ((time.startTime ?? 0) <= (time.endTime ?? Infinity)) {
+        await this.markBatchAsRead({ ...scope, time })
+      }
     }
 
-    const time = getSeenTimeRange(
-      side ? getMarkReadTimeRange({ ...side, publishedAt: entry!.publishedAt }) : {},
-      insertedBefore,
-      !!scope.filter?.inboxId,
-    )
-    if ((time.startTime ?? 0) > (time.endTime ?? Infinity)) return
-    await this.markBatchAsRead({ ...scope, time })
+    const seenIds = side ? getEntryIdsOnSide(entryIds, side) : entryIds
+    await this.markEntriesAsRead(seenIds, { isPassedBy: true })
   }
 
   async markViewAsRead(view: FeedViewType, excludePrivate: boolean) {

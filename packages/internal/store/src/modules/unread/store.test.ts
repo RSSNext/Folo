@@ -336,6 +336,50 @@ describe("unreadSyncService", () => {
         },
       )
 
+      it("marks what came late but is in the list, where a later page brought it", async () => {
+        await unreadSyncService.markSeenAsRead({
+          ...list,
+          entryIds: ["newest", "late", "middle", "oldest"],
+          fetchedTime,
+        })
+        expect(isRead()).toEqual(["newest", "late", "middle", "oldest"])
+        await flushQueue()
+
+        expect(markAllAsReadMock).toHaveBeenCalledTimes(1)
+        expect(markAllAsReadMock.mock.calls[0]![0].insertedBefore).toBe(fetchedTime)
+        expect(markAsReadMock.mock.calls).toEqual([
+          [{ entryIds: ["late"], isInbox: false, readHistories: [] }],
+        ])
+      })
+
+      // As all entries of a feed that dates them into the future: they get the time they came at
+      it.each([
+        ["above", ["same1", "same2"]],
+        ["below", ["same4"]],
+      ] as const)("marks what is %s and was published at the same time", async (position, ids) => {
+        const entries = Object.fromEntries(
+          ["same1", "same2", "same3", "same4"].map((id) => [id, createEntry(id, "feed1")]),
+        )
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: entries,
+          entryIdSet: new Set(Object.keys(entries)),
+        }))
+
+        await unreadSyncService.markSeenAsRead({
+          ...list,
+          entryIds: ["same1", "same2", "same3", "same4"],
+          fetchedTime,
+          side: { entryId: "same3", position, sortOrder: "desc" },
+        })
+        expect(isRead()).toEqual(ids)
+        await flushQueue()
+
+        expect(markAsReadMock.mock.calls).toEqual([
+          [{ entryIds: ids, isInbox: false, readHistories: [] }],
+        ])
+      })
+
       it("marks what is shown above while the list has nothing from the server", async () => {
         await unreadSyncService.markSeenAsRead({
           ...list,
