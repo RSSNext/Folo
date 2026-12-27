@@ -502,6 +502,161 @@ describe("changes from other devices", () => {
   })
 })
 
+describe("a change that the server has and the log did not bring yet", () => {
+  const ANSWERED_KEY = "setting_sync_answered"
+  const general = () => app.general.getGeneralSettings()
+  const rules = () => app.spotlight.getSpotlightSettings().spotlights
+  const otherRule = { ...rule, id: "rule-2", pattern: "RSS" }
+
+  /** Changes a setting and gets the answer that the log has it at this place. */
+  const change = async (
+    key: "unreadOnly" | "dimRead",
+    value: boolean,
+    { lastSyncId }: { lastSyncId: number },
+  ) => {
+    requests.update.mockResolvedValue({ code: 0, lastSyncId })
+    app.general.setGeneralSetting(key, value)
+    await vi.advanceTimersByTimeAsync(5000)
+  }
+
+  it("is not undone by an older row after a restart, and waits for no newer one", async () => {
+    await launch("me")
+    await change("unreadOnly", true, { lastSyncId: 102 })
+    await launch("me")
+
+    await log(101, "general", { unreadOnly: false, dimRead: true })
+    expect(general()).toMatchObject({ unreadOnly: true, dimRead: true })
+    await log(102, "general", { unreadOnly: true, dimRead: true })
+    await log(103, "general", { unreadOnly: false, dimRead: true })
+    expect(general().unreadOnly).toBe(false)
+  })
+
+  it("keeps a Spotlight rule on all devices when another one is changed right after a restart", async () => {
+    await launch("me")
+    await loadFromServer({ appearance: { spotlights: [rule] } })
+    requests.update.mockResolvedValue({ code: 0, lastSyncId: 102 })
+    app.spotlight.setSpotlightSetting("spotlights", [rule, otherRule])
+    await vi.advanceTimersByTimeAsync(5000)
+    await launch("me")
+
+    await log(101, "appearance", { spotlights: [rule] })
+    expect(rules()).toEqual([rule, otherRule])
+    app.spotlight.setSpotlightSetting("spotlights", [
+      { ...rule, enabled: false },
+      ...rules().slice(1),
+    ])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent().at(-1)).toMatchObject({ spotlights: [{ ...rule, enabled: false }, otherRule] })
+  })
+
+  it("covers nothing any more once a newer row came, however often the app is started", async () => {
+    await launch("me")
+    await change("unreadOnly", true, { lastSyncId: 102 })
+    await change("dimRead", true, { lastSyncId: 104 })
+    await launch("me")
+    // The server puts changes together, so this row has the first one as well
+    await log(103, "general", { unreadOnly: false, dimRead: false })
+    expect(general()).toMatchObject({ unreadOnly: false, dimRead: true })
+
+    await launch("me")
+    await log(104, "general", { unreadOnly: false, dimRead: true })
+    expect(storage.has(ANSWERED_KEY)).toBe(false)
+  })
+
+  it("covers nothing any more once all settings were loaded", async () => {
+    await launch("me")
+    await change("unreadOnly", true, { lastSyncId: 102 })
+    await launch("me")
+    await loadFromServer({ general: { unreadOnly: false } })
+
+    expect(general().unreadOnly).toBe(false)
+    expect(storage.has(ANSWERED_KEY)).toBe(false)
+  })
+
+  it("still covers older rows when the settings could not be loaded", async () => {
+    await launch("me")
+    await change("unreadOnly", true, { lastSyncId: 102 })
+    await launch("me")
+    requests.get.mockRejectedValue(new Error("fetch failed: offline"))
+    await app.settingSyncQueue.syncLocal()
+    await launch("me")
+
+    await log(101, "general", { unreadOnly: false })
+    expect(general().unreadOnly).toBe(true)
+  })
+
+  it("counts as not there when it cannot be read", async () => {
+    for (const stored of ["{", "null", "[]", '{"ownerUserId":"me"}']) {
+      storage.set(ANSWERED_KEY, stored)
+      await launch("me")
+      await log(101, "general", { unreadOnly: true })
+      expect(general().unreadOnly).toBe(true)
+      app.general.setGeneralSetting("unreadOnly", false)
+      await vi.advanceTimersByTimeAsync(5000)
+    }
+    expect(sent()).toHaveLength(4)
+  })
+
+  it("is sent once and holds nothing up when it cannot be written down", async () => {
+    await launch("me")
+    const write = storage.set.bind(storage)
+    const failing = vi.spyOn(storage, "set").mockImplementation((key, value) => {
+      if (key === ANSWERED_KEY) throw new Error("database or disk is full")
+      return write(key, value)
+    })
+    await change("unreadOnly", true, { lastSyncId: 102 })
+    await change("dimRead", true, { lastSyncId: 103 })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(sent()).toEqual([
+      { tab: "general", unreadOnly: true },
+      { tab: "general", dimRead: true },
+    ])
+    expect(storage.has("setting_sync_queue")).toBe(false)
+
+    // Until the app is ended it is known all the same
+    await log(101, "general", { unreadOnly: false, dimRead: false })
+    expect(general()).toMatchObject({ unreadOnly: true, dimRead: true })
+    failing.mockRestore()
+  })
+
+  it("holds nothing up when it cannot be deleted", async () => {
+    await launch("me")
+    await change("unreadOnly", true, { lastSyncId: 102 })
+    const remove = storage.delete.bind(storage)
+    const failing = vi.spyOn(storage, "delete").mockImplementation((key) => {
+      if (key === ANSWERED_KEY) throw new Error("database is locked")
+      return remove(key)
+    })
+    await log(102, "general", { unreadOnly: true, dimRead: true })
+    await log(103, "general", { unreadOnly: false, dimRead: true })
+    expect(general()).toMatchObject({ unreadOnly: false, dimRead: true })
+    failing.mockRestore()
+
+    // What is left of it does no harm: whatever comes now is newer
+    await launch("me")
+    await log(104, "general", { unreadOnly: true })
+    expect(general().unreadOnly).toBe(true)
+  })
+
+  it("covers nothing of another account", async () => {
+    await launch("me")
+    await change("unreadOnly", true, { lastSyncId: 102 })
+    const left = storage.get(ANSWERED_KEY)!
+    await signOut()
+    signIn("other")
+    app.settingSyncQueue.resume()
+    expect(storage.has(ANSWERED_KEY)).toBe(false)
+
+    // Or if an app from before, which knows nothing of it, had the account change
+    storage.set(ANSWERED_KEY, left)
+    await launch("other")
+    await log(101, "general", { unreadOnly: true })
+    expect(general().unreadOnly).toBe(true)
+    await log(101, "general", { unreadOnly: false })
+    expect(general().unreadOnly).toBe(false)
+  })
+})
+
 describe("another account", () => {
   it("gets its own settings and the defaults, not those of the account before", async () => {
     await launch("me")

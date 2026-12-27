@@ -219,6 +219,11 @@ interface AcknowledgedChange {
   syncId: number
 }
 
+interface PersistedAcknowledgedChanges {
+  ownerUserId: string | null
+  changes: AcknowledgedChange[]
+}
+
 const BASE_RETRY_DELAY_MS = 1000
 const MAX_RETRY_DELAY_MS = 60_000
 /** Past this many failures in a row the retry delay stays at its maximum. */
@@ -239,6 +244,8 @@ const SYNC_MODEL = "setting"
 const OWNER_KEY = "setting_sync_owner"
 /** Where it keeps whose Spotlight rules were loaded here. Empty for nobody's */
 const RULES_OWNER_KEY = "setting_sync_rules_owner"
+/** Where it keeps the changes that the server has and the change log did not bring yet */
+const ACKNOWLEDGED_KEY = "setting_sync_answered"
 /** A mark for each account whose settings were uploaded once, see `uploadLocalSettingsOnce` */
 const LOCAL_FIRST_KEY_PREFIX = "setting_sync_local_first_"
 /** The settings are of one of several accounts, and nobody can tell of which */
@@ -277,6 +284,7 @@ class SettingSyncQueue {
     if (this.ownerUserId !== currentUserId) this.setRulesOwner(null)
     if (this.ownerUserId !== null && this.ownerUserId !== currentUserId) {
       this.queue = this.queue.filter((item) => item.isSignedOut && item.tab !== "spotlight")
+      this.setAcknowledged([])
       this.forgetServerState()
       resetSyncedSettings(this.queue)
       // It may have been here before, with its data still on the device
@@ -434,6 +442,7 @@ class SettingSyncQueue {
     // A queue without an owner is from a legacy version, and belongs to whoever is signed in
     const isOfOwner = !ownerUserId || ownerUserId === this.ownerUserId
     this.queue = queue.filter((item) => isOfOwner || item.isSignedOut)
+    this.acknowledged = this.readStoredAcknowledged()
   }
 
   private readStoredQueue(): { queue: SettingSyncQueueItem[]; ownerUserId?: string | null } {
@@ -445,6 +454,37 @@ class SettingSyncQueue {
       return { queue: Array.isArray(queue) ? queue : [], ownerUserId }
     } catch {
       return { queue: [] }
+    }
+  }
+
+  private readStoredAcknowledged(): AcknowledgedChange[] {
+    try {
+      const stored = JSON.parse(
+        kv.getSync(ACKNOWLEDGED_KEY) ?? "null",
+      ) as Partial<PersistedAcknowledgedChanges> | null
+      const isOfOwner = !!stored?.ownerUserId && stored.ownerUserId === this.ownerUserId
+      return isOfOwner && Array.isArray(stored.changes) ? stored.changes : []
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * Kept for the next start as well: the log may bring an older row first then, and what is on the
+   * device is what the next change is made of. It only puts rows in order, so a storage that fails
+   * must hold up neither the changes nor the rows.
+   */
+  private setAcknowledged(changes: AcknowledgedChange[]) {
+    this.acknowledged = changes
+    try {
+      if (changes.length === 0) {
+        kv.deleteSync(ACKNOWLEDGED_KEY)
+        return
+      }
+      const stored: PersistedAcknowledgedChanges = { ownerUserId: this.ownerUserId, changes }
+      kv.setSync(ACKNOWLEDGED_KEY, JSON.stringify(stored))
+    } catch (error) {
+      console.error("[setting-sync] failed to keep what was answered", error)
     }
   }
 
@@ -635,7 +675,7 @@ class SettingSyncQueue {
   private acknowledge(change: AcknowledgedChange) {
     const latestRow = this.latestRows.get(change.tab)
     if (!latestRow || latestRow.id < change.syncId) {
-      this.acknowledged.push(change)
+      this.setAcknowledged([...this.acknowledged, change])
     } else if (latestRow.id > change.syncId) {
       // The log was faster than this answer, and is newer than the change that held it off
       this.applyRemoteTab(change.tab, latestRow)
@@ -659,7 +699,7 @@ class SettingSyncQueue {
     const included = new Set(this.acknowledged)
     const remoteSettings = await followClient.api.settings.get()
     // What the server had before it was asked is in its answer
-    this.acknowledged = this.acknowledged.filter((change) => !included.has(change))
+    this.setAcknowledged(this.acknowledged.filter((change) => !included.has(change)))
     return remoteSettings
   }
 
@@ -850,8 +890,8 @@ class SettingSyncQueue {
 
     const row = { id: action.id, payload: data.payload, updated: Date.parse(data.updatedAt) }
     this.latestRows.set(tab, row)
-    this.acknowledged = this.acknowledged.filter(
-      (change) => change.tab !== tab || change.syncId > row.id,
+    this.setAcknowledged(
+      this.acknowledged.filter((change) => change.tab !== tab || change.syncId > row.id),
     )
     this.applyRemoteTab(tab, row)
   }
