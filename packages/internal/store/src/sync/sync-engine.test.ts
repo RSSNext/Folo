@@ -2075,56 +2075,96 @@ describe("syncEngine", () => {
     unregister()
   })
 
-  it("brings lists up to date on the next return for entries that arrived while reading", async () => {
-    seedCursor(150)
-    useSubscriptionStore.setState((state) => ({
-      ...state,
-      data: {
-        ...state.data,
-        "feed-1": {
+  describe("new entries for the lists on the screen", () => {
+    const newEntries = (id: number, createdAt = "2026-09-18T09:00:00.000Z") =>
+      createAction({
+        id,
+        model: "timeline",
+        modelId: "feed-1",
+        action: "N",
+        createdAt,
+        data: {
           feedId: "feed-1",
-          type: "feed",
-          view: FeedViewType.Articles,
-          userId: "user-1",
-        } as never,
-      },
-    }))
-    deltaMock.mockResolvedValueOnce(
-      deltaResponse([
-        createAction({
-          id: 151,
-          model: "timeline",
-          modelId: "feed-1",
-          action: "N",
-          createdAt: "2026-09-18T09:00:00.000Z",
-          data: {
-            feedId: "feed-1",
-            count: 1,
-            unread: 1,
-            latestPublishedAt: "2026-09-18T09:00:00.000Z",
-            from: ["feed"],
-          },
-        }),
-      ]),
-    )
-    await syncEngine.pull("interval")
-    expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
-
-    // Nothing new in the log, but the entries from before are still owed to the lists.
-    deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 151 }))
-    await syncEngine.pull("resume")
-
-    expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
-    expect(refreshEntriesHeadMock).toHaveBeenCalledWith({
+          count: 1,
+          unread: 1,
+          latestPublishedAt: createdAt,
+          from: ["feed"],
+        },
+      })
+    const refreshOfArticles = {
       views: expect.arrayContaining([FeedViewType.Articles, FeedViewType.All]),
       since: Date.parse("2026-09-18T09:00:00.000Z"),
+    }
+    /** What the log has from now on: these rows once, and then nothing. */
+    const log = (...actions: SyncAction[]) =>
+      deltaMock.mockResolvedValueOnce(deltaResponse(actions))
+
+    beforeEach(() => {
+      seedCursor(150)
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 150 }))
+      useSubscriptionStore.setState((state) => ({
+        ...state,
+        data: {
+          ...state.data,
+          "feed-1": {
+            feedId: "feed-1",
+            type: "feed",
+            view: FeedViewType.Articles,
+            userId: "user-1",
+          } as never,
+        },
+      }))
     })
 
-    deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 151 }))
-    syncEngine.clearInSession()
-    seedCursor(151)
-    await syncEngine.pull("resume")
-    expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+    it("are asked for on the next return if they arrived while reading", async () => {
+      log(newEntries(151))
+      await syncEngine.pull("interval")
+      expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+      // Nothing new in the log, but the entries from before are still owed to the lists.
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+
+      syncEngine.clearInSession()
+      seedCursor(151)
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      {
+        name: "a wrong count or a page that is opened",
+        ask: () => syncEngine.ensureSynced(),
+      },
+      { name: "a change that the server made", ask: () => syncEngine.catchUp(0) },
+    ])("wait for the next return if $name has the app ask for changes", async ({ ask }) => {
+      await syncEngine.pull("interval")
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000)
+      log(newEntries(151))
+      expect(await ask()).toBe(true)
+      now.mockRestore()
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(1)
+      expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+    })
+
+    it("are asked for at a start, also when something else had the app ask for changes", async () => {
+      let answer: () => void = () => {}
+      deltaMock.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => (answer = resolve))
+        return deltaResponse([newEntries(151)])
+      })
+      const opened = syncEngine.ensureSynced()
+      await vi.waitFor(() => expect(deltaMock).toHaveBeenCalled())
+      const started = syncEngine.pull("launch")
+      answer()
+      await Promise.all([opened, started])
+
+      expect(deltaMock).toHaveBeenCalledTimes(1)
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+    })
   })
 
   it("bootstraps again when the server asks for a reset", async () => {

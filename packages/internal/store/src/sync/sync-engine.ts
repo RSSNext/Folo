@@ -200,9 +200,13 @@ class SyncEngine implements Resetable {
     }, delayMs)
   }
 
+  /**
+   * Ask for changes, or wait for the answer if that is under way. New entries only come into the
+   * lists on the screen when the app is started or comes back. While someone may be reading they
+   * stay as they are, whatever has the app ask for changes.
+   */
   pull(reason: SyncPullReason = "manual"): Promise<void> {
-    if (this.pulling) return this.pulling
-    this.pulling = this.runPull(reason)
+    this.pulling ??= this.runPull()
       .catch(async (error) => {
         console.error("[sync-engine] pull failed", error)
         await transactionQueue.forgetServerErrors()
@@ -215,7 +219,8 @@ class SyncEngine implements Resetable {
         this.pulling = null
         this.lastPullFinishedAt = Date.now()
       })
-    return this.pulling
+    const isReturn = reason === "launch" || reason === "resume"
+    return isReturn ? this.pulling.then(() => this.refreshLists()) : this.pulling
   }
 
   /**
@@ -398,7 +403,7 @@ class SyncEngine implements Resetable {
   }
 
   /** Returns whether the change log was fetched. */
-  private async runPull(reason: SyncPullReason) {
+  private async runPull() {
     if (this.unavailable || !whoami() || !isNavigatorOnline()) return false
     await this.loadCursor()
 
@@ -434,7 +439,7 @@ class SyncEngine implements Resetable {
 
     // After the delta, so a snapshot taken now is never overwritten by an older action.
     await this.bootstrapRegisteredModels()
-    await this.finishPull(summary, reason)
+    await this.finishPull(summary)
     return true
   }
 
@@ -457,7 +462,7 @@ class SyncEngine implements Resetable {
     }
   }
 
-  private async finishPull(summary: PullSummary, reason: SyncPullReason) {
+  private async finishPull(summary: PullSummary) {
     const now = Date.now()
     if (summary.refreshUnread || now - this.unreadCalibratedAt > UNREAD_CALIBRATION_INTERVAL_MS) {
       await this.calibrateUnread()
@@ -473,15 +478,17 @@ class SyncEngine implements Resetable {
       }
     }
 
-    // New entries never rearrange what is already loaded, so only the edge of the lists on
-    // screen is fetched. While the user is reading, the lists are left alone and the views
-    // are remembered for the next return to the app.
     for (const view of summary.newEntryViews) {
       if (!summary.invalidateViews.has(view)) this.pendingNewEntryViews.add(view)
     }
     this.pendingNewestEntryAt = Math.max(this.pendingNewestEntryAt, summary.newestEntryAt)
-    if (reason === "interval" || reason === "ack") return
+  }
 
+  /**
+   * Bring the new entries into the lists on the screen that the pulls have named so far. They
+   * never rearrange what is already loaded, so only the edge of the lists is fetched.
+   */
+  private async refreshLists() {
     const views = Array.from(this.pendingNewEntryViews)
     const since = this.pendingNewestEntryAt
     this.pendingNewEntryViews.clear()
