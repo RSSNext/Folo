@@ -2,13 +2,18 @@ import { SyncMetaService } from "@follow/database/services/sync-meta"
 import { SyncTransactionService } from "@follow/database/services/sync-transaction"
 import { FollowAPIError } from "@follow-app/client-sdk"
 
+import { syncApi } from "../context"
 import type { SubscriptionRows } from "../modules/subscription/types"
 import { getLocalDataOwner, onSessionUserConfirmed, verifySessionUser } from "./account"
+import type { FirstTry } from "./first-try"
+import { getActionsSince, isLongAgo, startFirstTry } from "./first-try"
 import {
+  catchUpThroughEngine,
   isSyncEngineBootstrapping,
   whenChangeLogApplied,
   willSyncEngineDeliver,
 } from "./sync-status"
+import type { SyncAction } from "./types"
 
 /**
  * A Linear-style transaction queue.
@@ -21,11 +26,30 @@ import {
  * pending its overlays let readers rebase server snapshots on top of the local intent
  * instead of losing it. A transaction belongs to the account that made it and is only sent
  * with that account's session (see `account.ts`).
+ *
+ * Before a transaction is sent again late, the change log is asked whether it arrived (see
+ * `first-try.ts`).
  */
 
 export interface TransactionOverlay {
   key: string
   value: unknown
+}
+
+export interface LoggedActions {
+  /** From after the first try, so the transaction may be one of them */
+  actions: SyncAction[]
+  /** All that this device did not know of then, also what others had done before */
+  allActions: SyncAction[]
+  firstTry: FirstTry
+}
+
+/** The answer that was lost, as the change log tells it. */
+export interface FoundAnswer<P, R> {
+  result: R
+  /** What the log shows of the transaction, and what it does not show, which has to be sent */
+  done: P
+  rest: P | null
 }
 
 export interface TransactionKind<P, R = unknown> {
@@ -68,6 +92,18 @@ export interface TransactionKind<P, R = unknown> {
   canBeGivenUp?: boolean
   /** Whether a rejection needs no word, as when the server no longer has what was changed. */
   isSilentRejection?: (error: unknown) => boolean
+  /**
+   * Find what became of a transaction whose answer was lost. Null if nothing in the change log
+   * shows it. Without this nobody can tell, and it is always sent again.
+   */
+  findAnswer?: (payload: P, logged: LoggedActions) => FoundAnswer<P, R> | null
+  /** What `findAnswer` has to know of the time before the first try. */
+  noteFirstTry?: (payload: P) => string[]
+  /**
+   * What the change log said of the same things since was kept back, or is gone with a restart.
+   * Take it in again before the transaction is over, so that the last of it counts.
+   */
+  replay?: (payload: P, actions: SyncAction[]) => void
 }
 
 /**
@@ -135,6 +171,7 @@ interface QueuedTransaction<P = unknown> extends TransactionRecord<P> {
   definition: TransactionKind<P, unknown>
   /** It was sent before, so the server may have it although it did not answer. */
   wasSent?: boolean
+  firstTry?: FirstTry
   settled: Promise<void>
   resolve: () => void
   reject: (error: unknown) => void
@@ -176,6 +213,10 @@ const MAX_SERVER_ERRORS = 10
 const MIN_SERVER_ERRORS_MS = 60 * 60_000
 /** The errors are kept, as the hour can include restarts. */
 const SERVER_ERRORS_KEY = "transactionServerErrors"
+/** Where the first tries of the queued transactions are kept. */
+const FIRST_TRIES_KEY = "transactionFirstTries"
+/** Where the engine keeps how far it is in the change log. */
+export const LAST_SYNC_ID_KEY = "lastSyncId"
 const RETRYABLE_STATUS = new Set([408, 425, 429])
 
 const noop = () => {}
@@ -220,6 +261,8 @@ class TransactionQueue {
   private attempts = 0
   private paused = false
   private syncedThrough = 0
+  /** The highest sync id that the change log or an answer has named. */
+  private highestSyncId = 0
   /** The last unread snapshot already counts every change the server numbered up to this id. */
   private unreadSnapshotThrough = 0
   private version = 0
@@ -281,6 +324,7 @@ class TransactionQueue {
       console.error("[transaction-queue] failed to load the outbox", error)
     }
 
+    const firstTries = await this.loadFirstTries()
     const restored: QueuedTransaction[] = []
     const orphaned: string[] = []
     for (const row of rows) {
@@ -297,7 +341,7 @@ class TransactionQueue {
         row.createdAt.getTime(),
         row.userId ?? null,
       )
-      restored.push({ ...record, wasSent: true })
+      restored.push({ ...record, wasSent: true, firstTry: firstTries.get(row.id) })
     }
 
     if (orphaned.length > 0) {
@@ -325,13 +369,16 @@ class TransactionQueue {
   flush(): Promise<void> {
     if (this.flushing) return this.flushing
     this.clearFlushTimer()
-    this.flushing = this.runFlush().finally(() => {
-      this.flushing = null
-      if (this.queued.length > 0 && !this.retryTimer && !this.paused && isOnline()) {
-        this.scheduleFlush()
-      }
-      this.notifyIdleWaiters()
-    })
+    // Not at once: whoever is called by it may ask for a flush as well, which has to find this one
+    this.flushing = Promise.resolve()
+      .then(() => this.runFlush())
+      .finally(() => {
+        this.flushing = null
+        if (this.queued.length > 0 && !this.retryTimer && !this.paused && isOnline()) {
+          this.scheduleFlush()
+        }
+        this.notifyIdleWaiters()
+      })
     return this.flushing
   }
 
@@ -468,6 +515,7 @@ class TransactionQueue {
       syncId,
       awaitsSync,
     })
+    this.noteSyncId(syncId ?? 0)
     this.touch()
     // The sync engine may already be past this id.
     this.pruneAcknowledged()
@@ -481,6 +529,7 @@ class TransactionQueue {
   markSynced(lastSyncId: number) {
     if (lastSyncId <= this.syncedThrough) return
     this.syncedThrough = lastSyncId
+    this.noteSyncId(lastSyncId)
     this.pruneAcknowledged()
   }
 
@@ -493,6 +542,16 @@ class TransactionQueue {
   /** The id up to which the sync engine has applied the change log. */
   getSyncedThrough() {
     return this.syncedThrough
+  }
+
+  /** The highest sync id that anything has named: the change log, or an answer to a change. */
+  getHighestSyncId() {
+    return this.highestSyncId
+  }
+
+  /** The same goes for changes that are not sent through here. */
+  noteSyncId(syncId: number) {
+    this.highestSyncId = Math.max(this.highestSyncId, syncId)
   }
 
   /** Whether the change log has brought what has this id, and perhaps something newer after it. */
@@ -552,6 +611,7 @@ class TransactionQueue {
     await SyncTransactionService.reset().catch((error) => {
       console.error("[transaction-queue] failed to clear the outbox", error)
     })
+    await SyncMetaService.delete(FIRST_TRIES_KEY).catch(noop)
   }
 
   /** Drop in-memory state only. */
@@ -567,12 +627,15 @@ class TransactionQueue {
     this.attempts = 0
     this.paused = false
     this.syncedThrough = 0
+    this.highestSyncId = 0
     this.unreadSnapshotThrough = 0
     this.touch()
     this.notifyIdleWaiters()
   }
 
   private async runFlush() {
+    /** What the change log was asked about in this turn. */
+    const askedIds = new Set<string>()
     while (this.queued.length > 0) {
       if (!isOnline() || this.paused) return
 
@@ -609,6 +672,28 @@ class TransactionQueue {
 
       const batch = this.takeBatch()
       const { definition } = batch[0]!
+      const unanswered = batch.filter(
+        ({ id, firstTry }) =>
+          definition.findAnswer && firstTry && isLongAgo(firstTry) && !askedIds.has(id),
+      )
+      if (unanswered.length > 0) {
+        const decision = await this.findAnswers(unanswered)
+        if (decision === "again") continue
+        if (decision === "retry") {
+          this.attempts += 1
+          this.scheduleRetry()
+          return
+        }
+        if (decision === "pause") {
+          this.paused = true
+          return
+        }
+        for (const { id } of unanswered) askedIds.add(id)
+        continue
+      }
+      await this.noteFirstTry(batch)
+      if (!this.isStillQueued(batch)) continue
+
       this.inFlight = new Set(batch.map((record) => record.id))
       this.touch()
       for (const record of batch) record.wasSent = true
@@ -645,6 +730,132 @@ class TransactionQueue {
       if (!this.isStillQueued(batch)) continue
       await this.completeBatch(batch, result, sentAfter)
     }
+  }
+
+  /** Written down before it goes out, as the app can be ended before there is an answer. */
+  private async noteFirstTry(batch: QueuedTransaction[]) {
+    const isNew = batch.some((record) => !record.firstTry)
+    if (!isNew) return
+    for (const record of batch) {
+      if (record.firstTry) continue
+      const ids = record.definition.noteFirstTry?.(record.payload)
+      record.firstTry = startFirstTry(this.highestSyncId, ids)
+    }
+    const firstTries = this.queued.flatMap(({ id, firstTry }) => (firstTry ? [[id, firstTry]] : []))
+    await SyncMetaService.set(
+      FIRST_TRIES_KEY,
+      JSON.stringify(Object.fromEntries(firstTries)),
+    ).catch((error) => {
+      console.error("[transaction-queue] failed to note a first try", error)
+    })
+  }
+
+  private async loadFirstTries(): Promise<Map<string, FirstTry>> {
+    try {
+      const lastSyncId = Number(await SyncMetaService.get(LAST_SYNC_ID_KEY)) || 0
+      this.noteSyncId(lastSyncId)
+      const stored = JSON.parse((await SyncMetaService.get(FIRST_TRIES_KEY)) ?? "{}")
+      return new Map(Object.entries<FirstTry>(stored))
+    } catch (error) {
+      console.error("[transaction-queue] failed to load the first tries", error)
+      return new Map()
+    }
+  }
+
+  /**
+   * Look in the change log for what became of transactions whose answers were lost, and take out
+   * what is done. "asked" also if nobody can tell. The change log can fail as any other request.
+   */
+  private async findAnswers(
+    records: QueuedTransaction[],
+  ): Promise<"asked" | "again" | "retry" | "pause"> {
+    let allActions: SyncAction[] | null
+    try {
+      const after = Math.min(...records.map(({ firstTry }) => firstTry!.after))
+      allActions = await this.fetchChangeLog(after)
+    } catch (error) {
+      const decision = classifyTransactionError(error)
+      if (decision === "retry") await this.forgetServerErrors()
+      // The server has no change log
+      return decision === "fail" ? "asked" : decision
+    }
+    if (!allActions) return "asked"
+
+    const { syncedThrough } = this
+    for (const record of records) {
+      if (this.isStillQueued([record])) await this.takeOutLogged(record, allActions)
+      await whenChangeLogApplied()
+      // What the engine has brought since says more of the same things
+      if (this.syncedThrough > syncedThrough) return "again"
+    }
+    return "asked"
+  }
+
+  /**
+   * What the change log has after an id. The stores have all of it as well then, as what is kept
+   * back for the changes of this device must be the same. Null if the log does not reach back that
+   * far. Without an answer, or if the stores cannot follow, it fails as any other request.
+   */
+  async fetchChangeLog(after: number): Promise<SyncAction[] | null> {
+    const actions: SyncAction[] = []
+    let cursor = after
+    for (;;) {
+      const { data } = await syncApi().delta({ lastSyncId: cursor })
+      if (data.reset) {
+        // The engine finds out by itself whether it has lost its place, too
+        await catchUpThroughEngine(0)
+        return null
+      }
+      actions.push(...data.actions)
+      const isFurther = data.lastSyncId > cursor
+      cursor = Math.max(cursor, data.lastSyncId)
+      if (data.hasMore && isFurther) continue
+
+      if (cursor > this.syncedThrough) await catchUpThroughEngine(0)
+      if (cursor > this.syncedThrough) throw new Error("fetch failed: the change log is ahead")
+      await whenChangeLogApplied()
+      // It may have gone on meanwhile, with more that is kept back here
+      if (cursor === this.syncedThrough || !isFurther) return actions
+    }
+  }
+
+  private async takeOutLogged(record: QueuedTransaction, fetchedActions: SyncAction[]) {
+    const { definition, payload } = record
+    const firstTry = record.firstTry!
+    const allActions = fetchedActions.filter(({ id }) => id > firstTry.after)
+    const actions = getActionsSince(firstTry, allActions)
+    let found: FoundAnswer<unknown, unknown> | null | undefined
+    try {
+      found = definition.findAnswer?.(payload, { actions, allActions, firstTry })
+      if (found) definition.replay?.(found.done, allActions)
+    } catch (error) {
+      // A row that this version cannot read must not hold everything up
+      console.error("[transaction-queue] failed to look up", record.kind, error)
+      return
+    }
+    if (!found) return
+
+    const { result, done, rest } = found
+    let doneRecord = record
+    if (rest) {
+      const { createdAt, userId } = record
+      doneRecord = this.createQueuedTransaction(
+        definition,
+        done,
+        createTransactionId(),
+        createdAt,
+        userId,
+      )
+      record.payload = rest
+      this.queued.splice(this.queued.indexOf(record), 0, doneRecord)
+      this.touch()
+    }
+    await this.completeBatch([doneRecord], result, firstTry.after)
+    if (!rest) return
+    // Last, so that all of it is looked up again if the app is ended before
+    await SyncTransactionService.setPayload(record.id, rest).catch((error) => {
+      console.error("[transaction-queue] failed to update the outbox", error)
+    })
   }
 
   private async decide(record: QueuedTransaction, error: unknown): Promise<ErrorDecision> {
@@ -694,6 +905,7 @@ class TransactionQueue {
   private async completeBatch(batch: QueuedTransaction[], result: unknown, sentAfter: number) {
     const { definition } = batch[0]!
     const syncId = definition.syncIdOf?.(result)
+    this.noteSyncId(syncId ?? 0)
     const awaitsSync = syncId !== undefined && willSyncEngineDeliver()
     // The server names no id, or an old one, if it had nothing to change, as when the answer to an
     // earlier try was lost. Whatever the log has brought since is as new as that then, or newer.

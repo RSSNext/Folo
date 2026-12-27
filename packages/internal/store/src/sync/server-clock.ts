@@ -51,6 +51,15 @@ const toServerTime = (moment: Moment) => {
 
 export const getServerNow = () => toServerTime(getMoment())
 
+/** Whether that is the time of the server indeed, and not that of the device for want of it. */
+export const isServerTimeKnown = () => lastAnswer !== null
+
+/** What this returns says how long ago that was. */
+export const startTimer = () => {
+  const start = getMoment()
+  return () => getTimeBetween(start, getMoment())
+}
+
 /**
  * Remember when something is asked for. Once the answer is there, what this returns says what
  * time it was at the server then. That is at most a second early, and as long as the answer took

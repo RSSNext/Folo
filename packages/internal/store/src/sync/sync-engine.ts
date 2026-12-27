@@ -31,7 +31,7 @@ import { apiMorph } from "../morph/api"
 import { getSyncModelHandler, getSyncModelHandlers } from "./model-registry"
 import { getServerNow } from "./server-clock"
 import { registerSyncEngine, setSyncEngineActive, setSyncEngineBootstrapping } from "./sync-status"
-import { isNavigatorOnline, transactionQueue } from "./transaction-queue"
+import { isNavigatorOnline, LAST_SYNC_ID_KEY, transactionQueue } from "./transaction-queue"
 import type {
   CollectionActionData,
   InboxEntryActionData,
@@ -56,7 +56,6 @@ import type {
  * the retention window, and feed metadata, which is not owned by the user.
  */
 
-const LAST_SYNC_ID_KEY = "lastSyncId"
 const UNREAD_CALIBRATED_AT_KEY = "unreadCalibratedAt"
 /** The sync id the last unread snapshot reflects; counters logged up to it are not applied again. */
 const UNREAD_SNAPSHOT_SYNC_ID_KEY = "unreadSnapshotSyncId"
