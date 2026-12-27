@@ -13,12 +13,17 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   build:
     name: Build & publish the image
+    # A fork has nowhere to publish it.
+    if: github.repository == 'RSSNext/Folo'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     env:
       IMAGE: ghcr.io/rssnext/folo-ssr:${{ github.sha }}
       VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
@@ -34,10 +39,11 @@ jobs:
 
       - uses: pnpm/action-setup@v6
 
-      - name: Use Node.js LTS
+      # The version that the image runs.
+      - name: Use Node.js 24
         uses: actions/setup-node@v7
         with:
-          node-version: lts/*
+          node-version: 24
           cache: "pnpm"
 
       - name: Install dependencies
@@ -60,3 +66,6 @@ jobs:
         run: |
           echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
           docker push "$IMAGE"
+          # A server names the image by its commit and its digest.
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          echo "\`$IMAGE@${digest#*@}\`" >> "$GITHUB_STEP_SUMMARY"
