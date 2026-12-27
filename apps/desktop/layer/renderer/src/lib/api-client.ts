@@ -69,10 +69,10 @@ export const followClient = new FollowClient({
   timeout: 60_000,
   baseURL: env.VITE_API_URL,
   fetch: async (input, options = {}) => {
-    const request = new Request(input.toString(), {
-      ...options,
-      cache: "no-store",
-    })
+    // Without `cache: "no-store"`, as Chrome then forgets at once that it may send a request, and asks
+    // the API before every single one (a CORS preflight). The API gives its answers no lifetime, so
+    // none is used a second time anyway.
+    const request = new Request(input.toString(), options)
     return fetchWithElectronAuth(request)
   },
 })
