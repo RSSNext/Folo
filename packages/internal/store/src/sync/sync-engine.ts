@@ -33,7 +33,6 @@ import { whoami } from "../modules/user/getters"
 import { useUserStore } from "../modules/user/store"
 import { apiMorph } from "../morph/api"
 import { getSyncModelHandler, getSyncModelHandlers } from "./model-registry"
-import { entryReadOverlayKey } from "./overlay-keys"
 import { registerSyncEngine, setSyncEngineActive, setSyncEngineBootstrapping } from "./sync-status"
 import { isNavigatorOnline, transactionQueue } from "./transaction-queue"
 import type {
@@ -645,16 +644,7 @@ class SyncEngine implements Resetable {
     if (action.action === "U") {
       if (!isRecord(action.data) || !Array.isArray(action.data.entryIds)) return
       const data = action.data as unknown as TimelineReadActionData
-      // A pending local transaction on the same entry wins over the remote change.
-      const overlays = transactionQueue.getOverlays()
-      const entryIds = data.entryIds.filter((entryId) => {
-        const override = overlays.get(entryReadOverlayKey(entryId))
-        return typeof override !== "boolean" || override === data.read
-      })
-      if (entryIds.length > 0) {
-        entryActions.markEntryReadStatusInSession({ entryIds, read: data.read })
-        await EntryService.patchMany({ entry: { read: data.read }, entryIds })
-      }
+      await unreadActions.applyConfirmedReads(data.entryIds, data.read)
 
       if (countersInSnapshot) return
 

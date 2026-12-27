@@ -786,12 +786,106 @@ describe("syncEngine", () => {
     expect(useEntryStore.getState().data.entry2?.read).toBe(false)
     expect(entryPatchManyMock).toHaveBeenCalledWith({
       entry: { read: true },
-      entryIds: ["entry1"],
+      // The database has what the server said. The own mark is applied to it again at a start
+      entryIds: ["entry1", "entry2"],
     })
     expect(collectionUpsertManyMock).toHaveBeenCalledTimes(1)
     expect(collectionDeleteManyMock).toHaveBeenCalledWith(["entry1"])
     expect(useCollectionStore.getState().collections.entry1).toBeUndefined()
     expect(readsGetMock).toHaveBeenCalledTimes(1)
+  })
+
+  describe("a change of another device to what this one changed as well", () => {
+    /** Answers a request when it is told to. */
+    const createRequest = () => {
+      let settle!: { resolve: (value: object) => void; reject: (error: unknown) => void }
+      const send = vi.fn(
+        () =>
+          new Promise<object>((resolve, reject) => {
+            settle = { resolve, reject }
+          }),
+      )
+      return {
+        send,
+        answer: async (lastSyncId: number) => {
+          settle.resolve({ code: 0, lastSyncId })
+          await transactionQueue.flush()
+        },
+        refuse: async () => {
+          settle.reject(new FollowAPIError("No", 422))
+          await transactionQueue.flush()
+        },
+        /** Nothing may wait for an answer when the test is over. */
+        end: async () => {
+          transactionQueue.clearInSession()
+          settle.reject(new Error("The test is over"))
+          await transactionQueue.flush()
+        },
+      }
+    }
+    const pull = async (...actions: SyncAction[]) => {
+      deltaMock.mockResolvedValueOnce(deltaResponse(actions))
+      await syncEngine.pull("interval")
+    }
+
+    describe("a mark", () => {
+      const request = createRequest()
+      const row = (id: number, read: boolean) =>
+        createAction({ id, data: { entryIds: ["entry1"], read, isInbox: false, feeds: {} } })
+      const isRead = () => useEntryStore.getState().data.entry1?.read
+
+      beforeEach(async () => {
+        seedCursor(20)
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: { entry1: createEntry("entry1", "feed-1") },
+          entryIdSet: new Set(["entry1"]),
+        }))
+        apiContext.provide({ reads: { get: readsGetMock, markAsRead: request.send } } as never)
+        await unreadSyncService.markEntriesAsRead(["entry1"])
+        void transactionQueue.flush()
+        return request.end
+      })
+
+      it("wins if it is newer, when the log brings both at once", async () => {
+        await request.answer(21)
+        await pull(row(21, true), row(22, false))
+
+        expect(isRead()).toBe(false)
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read: false },
+          entryIds: ["entry1"],
+        })
+      })
+
+      it("wins if it is newer, when the log brings both before the answer", async () => {
+        await pull(row(21, true), row(22, false))
+        expect(isRead()).toBe(true)
+
+        await request.answer(21)
+        await vi.waitFor(() => expect(isRead()).toBe(false))
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read: false },
+          entryIds: ["entry1"],
+        })
+      })
+
+      it("does not win if it is older", async () => {
+        await pull(row(21, true), row(22, false))
+        await request.answer(23)
+        expect(isRead()).toBe(true)
+
+        await pull(row(23, true))
+        expect(isRead()).toBe(true)
+      })
+
+      it("is there when the own one is refused", async () => {
+        await pull(row(21, true))
+        await request.refuse()
+
+        expect(isRead()).toBe(true)
+      })
+    })
   })
 
   it("marks feeds dirty and refreshes unread counts on new entries, paging through the delta", async () => {

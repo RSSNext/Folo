@@ -8,6 +8,7 @@ import { isEqual } from "es-toolkit"
 import { api } from "../../context"
 import type { Hydratable, Resetable } from "../../lib/base"
 import { createTransaction, createZustandStore } from "../../lib/helper"
+import { createHeldRows } from "../../sync/held-rows"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
 import {
   ensureSyncedThroughEngine,
@@ -314,6 +315,28 @@ export const markAllReadTransaction = defineTransactionKind<
     }
     for (const id of payload.ids) {
       counts[id] = 0
+    }
+  },
+})
+
+/** Whether the change log says that entries are read which are marked here at the moment. */
+const heldReads = createHeldRows<boolean>({
+  getIds: ({ kind, payload }) => {
+    if (kind === markEntryUnreadTransaction.kind) {
+      return [(payload as MarkEntryUnreadPayload).entryId]
+    }
+    const isMark = kind === markEntriesReadTransaction.kind || kind === markAllReadTransaction.kind
+    return isMark ? (payload as MarkEntriesReadPayload | MarkAllReadPayload).entryIds : []
+  },
+  overlayKey: entryReadOverlayKey,
+  release(rows) {
+    for (const read of [true, false]) {
+      const entryIds = Array.from(rows.keys()).filter((entryId) => rows.get(entryId) === read)
+      if (entryIds.length === 0) continue
+      entryActions.markEntryReadStatusInSession({ entryIds, read })
+      void EntryService.patchMany({ entry: { read }, entryIds }).catch((error) => {
+        console.error("[unread] failed to store what the change log said", error)
+      })
     }
   },
 })
@@ -687,6 +710,18 @@ class UnreadActions implements Hydratable, Resetable {
     set({ data: nextData })
   }
 
+  /**
+   * The change log says that entries were marked. The database has them as they are on the
+   * server. On the screen a mark of this device wins until the log has reached it.
+   */
+  async applyConfirmedReads(entryIds: string[], read: boolean) {
+    const shownIds = entryIds.filter((entryId) => !heldReads.hold(entryId, read))
+    if (shownIds.length > 0) {
+      entryActions.markEntryReadStatusInSession({ entryIds: shownIds, read })
+    }
+    await EntryService.patchMany({ entry: { read }, entryIds })
+  }
+
   isConfirmedEqual(counts: UnreadStoreModel) {
     return isEqual(counts, this.confirmed)
   }
@@ -802,6 +837,7 @@ class UnreadActions implements Hydratable, Resetable {
     const tx = createTransaction()
     tx.store(() => {
       this.confirmed = {}
+      heldReads.clear()
       set(initialUnreadStore)
     })
 
