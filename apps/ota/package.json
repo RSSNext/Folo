@@ -3,10 +3,11 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "build:node": "tsdown --config tsdown.node.config.ts",
     "deploy:dev": "cf deploy --mode dev",
     "deploy:prod": "cf deploy",
     "dev": "cf dev --mode dev",
-    "test": "vitest run",
+    "test": "vitest run && vitest run --config vitest.node.config.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -20,6 +21,7 @@
     "@cloudflare/workers-types": "5.20260922.1",
     "@types/tar-stream": "3.1.4",
     "cf": "1.0.0-beta.20",
+    "tsdown": "0.23.0",
     "typescript": "catalog:",
     "vitest": "5.0.1",
     "wrangler": "4.136.1"
