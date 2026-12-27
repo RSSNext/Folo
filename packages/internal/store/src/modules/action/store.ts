@@ -324,13 +324,16 @@ class ActionActions implements Hydratable, Resetable {
     })
   }
 
-  toggleRuleFilter(index: number) {
+  /**
+   * Choose whether a rule is for all feeds, which drops its conditions, or for those its
+   * conditions match. Choosing what is chosen already changes nothing.
+   */
+  setRuleFilter(index: number, filter: "all" | "custom") {
     immerSet((state) => {
-      if (state.rules[index]) {
-        const hasCustomFilters = state.rules[index].condition.length > 0
-        state.rules[index].condition = hasCustomFilters ? [] : [[{}]]
-        state.isDirty = true
-      }
+      const rule = state.rules[index]
+      if (!rule || rule.condition.length > 0 === (filter === "custom")) return
+      rule.condition = filter === "custom" ? [[{}]] : []
+      state.isDirty = true
     })
   }
 

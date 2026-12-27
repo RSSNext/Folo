@@ -31,9 +31,40 @@ describe("actionActions", () => {
     expect(useActionStore.getState().rules.map((rule) => rule.index)).toEqual([0, 1])
   })
 
+  test("keeps the conditions when the filter that is chosen already is chosen again", () => {
+    actionActions.addRule((index) => `Action ${index}`)
+    const conditions = () => useActionStore.getState().rules[0]!.condition
+
+    actionActions.setRuleFilter(0, "all")
+    expect(conditions()).toEqual([])
+
+    actionActions.setRuleFilter(0, "custom")
+    expect(conditions()).toEqual([[{}]])
+    const index = { ruleIndex: 0, groupIndex: 0, conditionIndex: 0 }
+    const condition = { field: "entry_title", operator: "contains", value: "foo" } as const
+    actionActions.pathCondition(index, condition)
+
+    actionActions.setRuleFilter(0, "custom")
+    expect(conditions()).toEqual([[condition]])
+
+    actionActions.setRuleFilter(0, "all")
+    expect(conditions()).toEqual([])
+  })
+
+  test("is not edited by choosing the filter that is chosen already", () => {
+    actionActions.updateRules([{ name: "Quiet", condition: [], index: 0, result: {} }])
+    actionActions.setDirty(false)
+
+    actionActions.setRuleFilter(0, "all")
+    expect(useActionStore.getState().isDirty).toBe(false)
+
+    actionActions.setRuleFilter(0, "custom")
+    expect(useActionStore.getState().isDirty).toBe(true)
+  })
+
   test("clears the operator and value when the field type changes", () => {
     actionActions.addRule((index) => `Action ${index}`)
-    actionActions.toggleRuleFilter(0)
+    actionActions.setRuleFilter(0, "custom")
     const index = { ruleIndex: 0, groupIndex: 0, conditionIndex: 0 }
     actionActions.pathCondition(index, { field: "entry_title", operator: "contains", value: "foo" })
 
