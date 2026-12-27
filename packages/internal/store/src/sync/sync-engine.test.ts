@@ -3,7 +3,7 @@ import { FollowAPIError } from "@follow-app/client-sdk"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { apiContext, syncApiContext } from "../context"
-import { useCollectionStore } from "../modules/collection/store"
+import { collectionSyncService, useCollectionStore } from "../modules/collection/store"
 import { useEntryStore } from "../modules/entry/store"
 import type { EntryModel } from "../modules/entry/types"
 import { useInboxStore } from "../modules/inbox/store"
@@ -884,6 +884,57 @@ describe("syncEngine", () => {
         await request.refuse()
 
         expect(isRead()).toBe(true)
+      })
+    })
+
+    describe("a star", () => {
+      const request = createRequest()
+      const star = { entryId: "entry1", feedId: "feed-1", view: FeedViewType.Articles }
+      const row = (id: number, isStarred: boolean) =>
+        createAction({
+          id,
+          model: "collection",
+          modelId: "entry1",
+          action: isStarred ? "I" : "D",
+          data: isStarred ? { ...star, createdAt: "2026-09-16T00:00:00.000Z" } : null,
+        })
+      const isStarred = () => !!useCollectionStore.getState().collections.entry1
+
+      beforeEach(async () => {
+        seedCursor(20)
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: { entry1: createEntry("entry1", "feed-1") },
+          entryIdSet: new Set(["entry1"]),
+        }))
+        apiContext.provide({ collections: { post: request.send } } as never)
+        await collectionSyncService.starEntry(star)
+        void transactionQueue.flush()
+        return request.end
+      })
+
+      it("does not win while the own one is not sent", async () => {
+        await pull(row(21, false))
+        expect(isStarred()).toBe(true)
+
+        await request.answer(22)
+        await pull(row(22, true))
+        expect(isStarred()).toBe(true)
+      })
+
+      it("wins if it is newer, when the log brings both at once", async () => {
+        await request.answer(21)
+        await pull(row(21, true), row(22, false))
+
+        expect(isStarred()).toBe(false)
+        expect(collectionDeleteManyMock).toHaveBeenLastCalledWith(["entry1"])
+      })
+
+      it("is there when the own one is refused", async () => {
+        await pull(row(21, true))
+        await request.refuse()
+
+        expect(isStarred()).toBe(true)
       })
     })
   })

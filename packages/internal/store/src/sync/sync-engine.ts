@@ -621,19 +621,18 @@ class SyncEngine implements Resetable {
     if (action.action === "I") {
       if (!isRecord(action.data)) return
       const data = action.data as unknown as CollectionActionData
-      await collectionActions.upsertMany([
-        {
-          entryId: data.entryId ?? action.modelId,
-          feedId: data.feedId,
-          view: data.view as FeedViewType,
-          createdAt: data.createdAt,
-        },
-      ])
+      const entryId = data.entryId ?? action.modelId
+      await collectionActions.applyConfirmedStar(entryId, {
+        entryId,
+        feedId: data.feedId,
+        view: data.view as FeedViewType,
+        createdAt: data.createdAt,
+      })
       return
     }
 
     if (action.action === "D") {
-      await collectionActions.delete(action.modelId)
+      await collectionActions.applyConfirmedStar(action.modelId, null)
     }
   }
 
