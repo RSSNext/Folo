@@ -212,6 +212,88 @@ describe("unreadSyncService", () => {
     })
   })
 
+  describe("markSeenAsRead", () => {
+    const list = { view: FeedViewType.Articles, filter: { feedId: "feed1" }, excludePrivate: false }
+
+    beforeEach(() => {
+      const entries = {
+        entry1: createEntry("entry1", "feed1"),
+        entry2: createEntry("entry2", "feed1", true),
+        entry3: createEntry("entry3", "feed1"),
+      }
+      useEntryStore.setState((state) => ({
+        ...state,
+        data: entries,
+        entryIdSet: new Set(Object.keys(entries)),
+      }))
+      seedUnread({ feed1: 7 })
+      markAllAsReadMock.mockResolvedValue({ code: 0, data: { read: {} } })
+      markAsReadMock.mockResolvedValue({ code: 0 })
+    })
+
+    it("marks what the server had when the list was asked for", async () => {
+      const fetchedTime = Date.parse("2026-01-02T00:00:00.000Z")
+      await unreadSyncService.markSeenAsRead({
+        ...list,
+        entryIds: ["entry1", "entry2", "entry3"],
+        fetchedTime,
+      })
+      await flushQueue()
+
+      expect(markAllAsReadMock.mock.calls).toEqual([
+        [
+          {
+            view: FeedViewType.Articles,
+            feedId: "feed1",
+            excludePrivate: false,
+            insertedBefore: fetchedTime,
+          },
+        ],
+      ])
+      expect(markAsReadMock).not.toHaveBeenCalled()
+    })
+
+    it("marks only what is shown while the list has nothing from the server", async () => {
+      await unreadSyncService.markSeenAsRead({ ...list, entryIds: ["entry1", "entry2"] })
+
+      expect(useEntryStore.getState().data.entry1?.read).toBe(true)
+      expect(useEntryStore.getState().data.entry3?.read).toBe(false)
+      expect(useUnreadStore.getState().data.feed1).toBe(6)
+      await flushQueue()
+
+      expect(markAllAsReadMock).not.toHaveBeenCalled()
+      // Passed by, not read: the person does not become one of the readers of the entry
+      expect(markAsReadMock.mock.calls).toEqual([
+        [{ entryIds: ["entry1"], isInbox: false, readHistories: [] }],
+      ])
+    })
+
+    it("marks starred entries one by one, as the server cannot mark all of them", async () => {
+      await unreadSyncService.markSeenAsRead({
+        ...list,
+        filter: { feedId: "collections", isCollection: true },
+        entryIds: ["entry1", "entry2"],
+        fetchedTime: Date.now(),
+      })
+      await flushQueue()
+
+      expect(markAllAsReadMock).not.toHaveBeenCalled()
+      expect(markAsReadMock.mock.calls).toEqual([
+        [{ entryIds: ["entry1"], isInbox: false, readHistories: [] }],
+      ])
+    })
+
+    it("still names who read what is sent along with it", async () => {
+      await unreadSyncService.markEntryAsRead("entry3")
+      await unreadSyncService.markSeenAsRead({ ...list, entryIds: ["entry1", "entry2"] })
+      await flushQueue()
+
+      expect(markAsReadMock.mock.calls).toEqual([
+        [{ entryIds: ["entry3", "entry1"], isInbox: false, readHistories: ["entry3"] }],
+      ])
+    })
+  })
+
   it("queues rapid read marks into one batched request", async () => {
     const entries = {
       entry1: createEntry("entry1", "feed1"),

@@ -524,6 +524,7 @@ class EntrySyncServices {
       }),
     })
 
+    const requestedAt = Date.now()
     const res = params.inboxId
       ? await api().entries.inbox.list({
           publishedAfter: pageParam,
@@ -599,7 +600,7 @@ class EntrySyncServices {
     const feeds = dataFeeds?.map((f) => apiMorph.toFeed(f)) ?? []
     feedActions.upsertMany(feeds)
 
-    return res
+    return { ...res, requestedAt }
   }
 
   async fetchEntryDetail(entryId: EntryId | undefined, isInbox?: boolean) {

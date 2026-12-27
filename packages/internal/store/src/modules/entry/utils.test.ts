@@ -134,6 +134,16 @@ describe("mergeEntriesHead", () => {
     expect(merged?.pageParams).toEqual([undefined, "p2"])
   })
 
+  test("keeps the time of the list, which a page put on top does not move", () => {
+    const at = (requestedAt: number, ...ids: string[]) => ({ ...page(...ids), requestedAt })
+    const current = { pages: [at(1000, "c", "b", "a")], pageParams: [undefined] }
+
+    // Entries that came late may be further down than the new page reaches
+    expect(mergeEntriesHead(current, at(5000, "d", "c", "b"))?.pages[0]!.requestedAt).toBe(1000)
+    // Without an entry in common the list starts over
+    expect(mergeEntriesHead(current, at(5000, "h", "g", "f"))?.pages[0]!.requestedAt).toBe(5000)
+  })
+
   test("leaves a query without data alone", () => {
     expect(mergeEntriesHead(undefined, page("a"))).toBeUndefined()
   })

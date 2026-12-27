@@ -43,6 +43,10 @@ export type UseEntriesReturn = {
   isFetchNextPageError: boolean
   hasNextPage: boolean
   error: Error | null
+  /**
+   * When the first page of the list was asked for. What the server got later may not be in the
+   * list. There is none while the list only has what is stored on the device.
+   */
   fetchedTime?: number
   queryKey?: (string | number | boolean | string[] | undefined)[]
 }

@@ -127,6 +127,8 @@ export const fallbackReturn: UseEntriesReturn = {
 
 interface EntriesPageLike {
   data?: Array<{ entries: { id: string } }> | null
+  /** When the page was asked for */
+  requestedAt?: number
 }
 
 interface LoadedEntriesPages<TPage, TParam> {
@@ -144,6 +146,9 @@ const getPageEntryIds = (page: EntriesPageLike) =>
  * deepest entry both sides share is replaced by it and the rest is kept. Without a shared
  * entry there may be a gap between the two, and only the fresh page is kept: the user loads
  * the rest by scrolling, exactly like after opening the list.
+ *
+ * A list that takes the fresh page in keeps the time it was asked for itself. What the server
+ * got since may be further down than the page reaches, and is not in the list then.
  */
 export const mergeEntriesHead = <TPage extends EntriesPageLike, TParam>(
   current: LoadedEntriesPages<TPage, TParam> | undefined,
@@ -180,7 +185,11 @@ export const mergeEntriesHead = <TPage extends EntriesPageLike, TParam>(
       (item) => !covered.has(item.entries.id) && !headIdSet.has(item.entries.id),
     )
     if (index === 0) {
-      pages.push({ ...head, data: [...(head.data ?? []), ...rest] })
+      pages.push({
+        ...head,
+        data: [...(head.data ?? []), ...rest],
+        requestedAt: page.requestedAt,
+      })
       pageParams.push(firstPageParam)
     } else if (rest.length > 0) {
       pages.push({ ...page, data: rest })

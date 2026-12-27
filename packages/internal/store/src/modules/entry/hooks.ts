@@ -369,6 +369,8 @@ export const useEntriesQuery = (
       fetchNextPage,
       refetch,
       entriesIds,
+      // Kept with the page, so it is right as well for a list that is shown again from the cache
+      fetchedTime: query.data?.pages[0]?.requestedAt,
       queryKey,
     }
   }, [entriesIds, fetchNextPage, query, queryKey, refetch])

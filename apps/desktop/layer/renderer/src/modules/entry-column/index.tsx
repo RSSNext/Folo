@@ -29,7 +29,7 @@ import { useEntriesActions, useEntriesState } from "./context/EntriesContext"
 import { EntryItemSkeleton } from "./EntryItemSkeleton"
 import { EntryColumnGrid } from "./grid"
 import { useAttachScrollBeyond } from "./hooks/useAttachScrollBeyond"
-import { useSnapEntryIdList } from "./hooks/useEntryIdListSnap"
+import { useSnapEntryList } from "./hooks/useEntryIdListSnap"
 import { useEntryMarkReadHandler } from "./hooks/useEntryMarkReadHandler"
 import { useNavigateFirstEntry } from "./hooks/useNavigateFirstEntry"
 import { EntryListHeader } from "./layouts/EntryListHeader"
@@ -93,7 +93,7 @@ function EntryColumnContent() {
   }, [actions, scrollTimelineToTop])
 
   const { entriesIds, groupedCounts } = state
-  useSnapEntryIdList(entriesIds)
+  useSnapEntryList(entriesIds, state.fetchedTime)
 
   const {
     entryId: activeEntryId,
@@ -308,9 +308,7 @@ function EntryColumnContent() {
             resetScrollSignal={resetScrollSignal}
             suspendMarkRead={isScrollResetPending}
             syncType={state.type}
-            Footer={
-              isCollection ? void 0 : <FooterMarkItem view={view} fetchedTime={state.fetchedTime} />
-            }
+            Footer={isCollection ? void 0 : <FooterMarkItem view={view} />}
           />
         )}
       </EntryColumnWrapper>

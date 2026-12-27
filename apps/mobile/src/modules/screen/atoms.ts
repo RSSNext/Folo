@@ -208,16 +208,6 @@ function useRemoteEntries(props?: UseEntriesProps): RemoteTimelineEntries {
     subscribed: props?.active !== false,
   })
 
-  // When the list was last loaded from its first page, which is what the footer marks as read
-  // before. Loading the next page shows older entries and must not move it.
-  const isFetchingFirstPage = query.isFetching && !query.isFetchingNextPage
-  const [fetchedTime, setFetchedTime] = useState<number>()
-  useEffect(() => {
-    if (!isFetchingFirstPage) {
-      setFetchedTime(Date.now())
-    }
-  }, [isFetchingFirstPage])
-
   const refetch = useCallback(async () => void query.refetch(), [query])
   const refreshAttemptRef = useRef<Promise<void> | null>(null)
   const refetchReportingFailure = useCallback(
@@ -261,7 +251,7 @@ function useRemoteEntries(props?: UseEntriesProps): RemoteTimelineEntries {
     isFetching: query.isFetching,
     hasNextPage: query.hasNextPage,
     error: query.isError ? query.error : null,
-    fetchedTime,
+    fetchedTime: query.fetchedTime,
   }
 }
 

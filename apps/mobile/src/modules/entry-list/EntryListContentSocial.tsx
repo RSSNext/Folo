@@ -65,7 +65,6 @@ export const EntryListContentSocial = ({
     isRefetching,
     hasNextPage,
     isReady,
-    fetchedTime,
   } = useEntries({
     viewId: view,
     active,
@@ -118,7 +117,7 @@ export const EntryListContentSocial = ({
       case "end": {
         return (
           <View>
-            <EntryListFooter fetchedTime={fetchedTime} />
+            <EntryListFooter />
             {hasEndSpacer && <EntryListEndScrollSpacer />}
           </View>
         )
@@ -127,7 +126,6 @@ export const EntryListContentSocial = ({
   }, [
     animateNextPagePlaceholder,
     entriesError,
-    fetchedTime,
     hasEndSpacer,
     nextPageFooterState,
     readableItemStyle,

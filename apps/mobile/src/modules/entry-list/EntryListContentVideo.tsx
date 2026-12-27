@@ -61,7 +61,6 @@ export const EntryListContentVideo = ({
     isFetchNextPageError,
     hasNextPage,
     isReady,
-    fetchedTime,
   } = useEntries({
     viewId: view,
     active,
@@ -122,20 +121,13 @@ export const EntryListContentVideo = ({
       case "end": {
         return (
           <View>
-            <GridEntryListFooter fetchedTime={fetchedTime} />
+            <GridEntryListFooter />
             {hasEndSpacer && <EntryListEndScrollSpacer />}
           </View>
         )
       }
     }
-  }, [
-    animateNextPagePlaceholder,
-    entriesError,
-    fetchedTime,
-    hasEndSpacer,
-    nextPageFooterState,
-    retryNextPage,
-  ])
+  }, [animateNextPagePlaceholder, entriesError, hasEndSpacer, nextPageFooterState, retryNextPage])
 
   const renderItem = useTypeScriptHappyCallback(({ item }: { item: string }) => {
     return <EntryVideoItem id={item} />

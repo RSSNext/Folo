@@ -85,6 +85,8 @@ interface MarkEntriesReadPayload {
   isInbox: boolean
   /** Unread entries per feed or inbox at the time the intent was recorded. */
   unreadCountById: UnreadStoreModel
+  /** Marked with a whole list, which does not make the user one of the entries' readers. */
+  isPassedBy?: boolean
 }
 
 interface MarkEntryUnreadPayload {
@@ -134,6 +136,10 @@ export const markEntriesReadTransaction = defineTransactionKind<
     const res = await api().reads.markAsRead({
       entryIds: mergeEntryIds(payloads),
       isInbox: payloads[0]!.isInbox,
+      // Without it the server names the user as a reader of all of them
+      ...(payloads.some((payload) => payload.isPassedBy) && {
+        readHistories: mergeEntryIds(payloads.filter((payload) => !payload.isPassedBy)),
+      }),
     })
     return { lastSyncId: res.lastSyncId }
   },
@@ -369,6 +375,7 @@ class UnreadSyncService {
       listId?: string
       feedIdList?: string[]
       inboxId?: string
+      isCollection?: boolean
       insertedBefore?: number
     } | null
     time?: TimeRangeFilter
@@ -403,6 +410,28 @@ class UnreadSyncService {
       })
       await this.markAllAsRead({ ids: feedIdAndInboxHandles, time, args })
     }
+  }
+
+  /**
+   * Mark a list as read as far as it was on the screen: what the server had when the list was
+   * asked for. A list that only has what is stored on the device has no such time. What it
+   * shows is marked then, as the server may have more of which nobody has seen anything. So are
+   * the starred entries, which the server cannot mark as a whole.
+   */
+  async markSeenAsRead({
+    entryIds,
+    fetchedTime,
+    ...scope
+  }: Omit<Parameters<UnreadSyncService["markBatchAsRead"]>[0], "time"> & {
+    /** The entries of the list */
+    entryIds: string[]
+    fetchedTime?: number
+  }) {
+    if (fetchedTime === undefined || scope.filter?.isCollection) {
+      await this.markEntriesAsRead(entryIds, { isPassedBy: true })
+      return
+    }
+    await this.markBatchAsRead({ ...scope, time: { insertedBefore: fetchedTime } })
   }
 
   async markViewAsRead(view: FeedViewType, excludePrivate: boolean) {
@@ -460,8 +489,10 @@ class UnreadSyncService {
   /**
    * Record the intent to mark entries as read. The optimistic effect is applied at once;
    * adjacent marks are sent to the server in a single request by the transaction queue.
+   *
+   * @param options.isPassedBy they are marked with a whole list, not because they were read
    */
-  async markEntriesAsRead(entryIds: string[]) {
+  async markEntriesAsRead(entryIds: string[], options?: { isPassedBy?: boolean }) {
     const targets = this.getReadEntryTargets(entryIds)
     if (targets.length === 0) return
 
@@ -488,6 +519,7 @@ class UnreadSyncService {
         entryIds: group.targets.map((target) => target.entryId),
         isInbox: group.isInbox,
         unreadCountById,
+        ...(options?.isPassedBy && { isPassedBy: true }),
       })
     }
   }
