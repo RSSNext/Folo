@@ -128,6 +128,8 @@ class SyncEngine implements Resetable {
   private lastPullFinishedAt = 0
   /** The last pull fetched the change log, and did not fail or have a reason not to try. */
   private hasPulled = false
+  /** The app was started or came back, and has not got the changes since. */
+  private isReturning = false
   /** Models whose actions were skipped this session because nobody handled them yet. */
   private unhandledModels = new Set<string>()
   /**
@@ -183,11 +185,17 @@ class SyncEngine implements Resetable {
     this.loaded = true
   }
 
-  /** The network or the app came back: pull as soon as possible. */
+  /** The network or the app came back: pull as soon as possible, unless that was just done. */
   resume() {
     // Coming back fires more than one event (focus, visibility); one pull covers them.
-    if (this.pulling || Date.now() - this.lastPullFinishedAt < FRESH_PULL_WINDOW_MS) return
-    this.schedulePull("resume")
+    const isFresh = Date.now() - this.lastPullFinishedAt < FRESH_PULL_WINDOW_MS
+    if (this.pulling) {
+      void this.pull("resume")
+    } else if (this.hasPulled && isFresh) {
+      void this.refreshLists()
+    } else {
+      this.schedulePull("resume")
+    }
   }
 
   schedulePull(reason: SyncPullReason, delayMs = 0) {
@@ -206,7 +214,17 @@ class SyncEngine implements Resetable {
    * stay as they are, whatever has the app ask for changes.
    */
   pull(reason: SyncPullReason = "manual"): Promise<void> {
-    this.pulling ??= this.runPull()
+    const isReturn = reason === "launch" || reason === "resume"
+    this.isReturning ||= isReturn
+    if (this.pulling) {
+      if (!isReturn) return this.pulling
+      // Many requests fail that the system has cut off in the background, so it asks once more
+      return this.pulling.then(() =>
+        this.isReturning && !this.pulling ? this.pull(reason) : undefined,
+      )
+    }
+
+    this.pulling = this.runPull()
       .catch(async (error) => {
         console.error("[sync-engine] pull failed", error)
         await transactionQueue.forgetServerErrors()
@@ -219,8 +237,15 @@ class SyncEngine implements Resetable {
         this.pulling = null
         this.lastPullFinishedAt = Date.now()
       })
-    const isReturn = reason === "launch" || reason === "resume"
-    return isReturn ? this.pulling.then(() => this.refreshLists()) : this.pulling
+    const completed = this.pulling.then(() => this.completeReturn())
+    return isReturn ? completed : this.pulling
+  }
+
+  /** A return lasts until the app got an answer, whatever had it ask. */
+  private async completeReturn() {
+    if (!this.isReturning || !this.hasPulled) return
+    this.isReturning = false
+    await this.refreshLists()
   }
 
   /**
@@ -395,6 +420,8 @@ class SyncEngine implements Resetable {
     this.unreadSnapshotSyncId = 0
     this.subscriptionsCalibratedAt = 0
     this.lastPullFinishedAt = 0
+    this.hasPulled = false
+    this.isReturning = false
     this.unhandledModels.clear()
     this.pendingNewEntryViews.clear()
     this.pendingNewestEntryAt = 0

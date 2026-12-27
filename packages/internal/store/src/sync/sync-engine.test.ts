@@ -2150,20 +2150,81 @@ describe("syncEngine", () => {
       expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
     })
 
-    it("are asked for at a start, also when something else had the app ask for changes", async () => {
+    it("are asked for on a return right after the app asked for changes", async () => {
+      log(newEntries(151))
+      await syncEngine.pull("interval")
+
+      // A return brings more than one event
+      syncEngine.resume()
+      syncEngine.resume()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+      expect(deltaMock).toHaveBeenCalledTimes(1)
+    })
+
+    /** Comes back while the app asks for changes, which ends as it is told then. */
+    const comeBackMeanwhile = async (
+      end: () => ReturnType<typeof deltaResponse>,
+      come: () => void = () => {
+        // A return brings more than one event
+        syncEngine.resume()
+        syncEngine.resume()
+      },
+    ) => {
       let answer: () => void = () => {}
       deltaMock.mockImplementationOnce(async () => {
         await new Promise<void>((resolve) => (answer = resolve))
-        return deltaResponse([newEntries(151)])
+        return end()
       })
-      const opened = syncEngine.ensureSynced()
+      void syncEngine.pull("interval")
       await vi.waitFor(() => expect(deltaMock).toHaveBeenCalled())
-      const started = syncEngine.pull("launch")
+      come()
       answer()
-      await Promise.all([opened, started])
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const cutOff = () => {
+      throw new TypeError("Failed to fetch")
+    }
 
-      expect(deltaMock).toHaveBeenCalledTimes(1)
+    it.each([
+      { name: "a return", come: undefined },
+      { name: "a start", come: () => void syncEngine.pull("launch") },
+    ])("are asked for on $name while the app asks for changes", async ({ come }) => {
+      await comeBackMeanwhile(() => deltaResponse([newEntries(151)]), come)
       expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+      expect(deltaMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("are asked for on a return whose request was cut off in the background", async () => {
+      // It asks once more at once
+      const more = vi.fn(async () => deltaResponse([newEntries(151)]))
+      await comeBackMeanwhile(() => {
+        deltaMock.mockImplementationOnce(more)
+        return cutOff()
+      })
+      expect(more).toHaveBeenCalledTimes(1)
+      expect(deltaMock).toHaveBeenCalledTimes(2)
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+    })
+
+    it("are asked for with the next answer if the return got none", async () => {
+      await comeBackMeanwhile(() => {
+        deltaMock.mockImplementationOnce(async () => cutOff())
+        return cutOff()
+      })
+      expect(deltaMock).toHaveBeenCalledTimes(2)
+      expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+      log(newEntries(151))
+      await syncEngine.pull("interval")
+      await vi.waitFor(() => expect(refreshEntriesHeadMock).toHaveBeenCalled())
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+
+      // The return is over then
+      log(newEntries(152))
+      await syncEngine.pull("interval")
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
     })
   })
 
