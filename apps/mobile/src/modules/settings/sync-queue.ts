@@ -274,8 +274,7 @@ class SettingSyncQueue {
   private disposers: (() => void)[] = []
   async init() {
     this.teardown()
-
-    const loadPromise = this.load()
+    this.load()
 
     const d1 = EventBus.subscribe("SETTING_CHANGE_EVENT", (data) => {
       const currentUserId = this.getCurrentUserId()
@@ -298,12 +297,10 @@ class SettingSyncQueue {
 
     this.disposers.push(d1)
 
-    await loadPromise
     // Changes left from the last session are only sent by a flush
     if (this.queue.length > 0 && this.getCurrentUserId()) {
       this.scheduleFlush()
     }
-    // After the load, which keeps the queue as it is once anything was added to it.
     this.uploadLocalSettingsOnce()
   }
 
@@ -344,52 +341,30 @@ class SettingSyncQueue {
     kv.set(this.storageKey, JSON.stringify(payload))
   }
 
-  private async load() {
-    const queue = await kv.get(this.storageKey)
-    await kv.delete(this.storageKey)
-    if (!queue) {
-      return
-    }
-
+  /**
+   * Take up what an earlier start of the app did not get sent. It stays in the storage until it
+   * was, since the app may be ended again before. Read at once, so that nothing can be changed
+   * in between.
+   */
+  private load() {
+    const stored = kv.getSync(this.storageKey)
+    if (!stored) return
     const currentUserId = this.getCurrentUserId()
-    let nextQueue: SettingSyncQueueItem[] = []
-    let nextOwnerUserId: string | null = null
 
     try {
-      const parsed = JSON.parse(queue) as unknown
-      if (Array.isArray(parsed)) {
-        // Backward compatibility: legacy versions persisted the queue array directly.
-        nextQueue = parsed
-        nextOwnerUserId = currentUserId
-      } else if (!parsed || typeof parsed !== "object") {
-        return
-      } else {
-        const payload = parsed as Partial<PersistedSettingSyncQueue>
-        nextQueue = Array.isArray(payload.queue) ? payload.queue : []
-        if (typeof payload.ownerUserId === "string" || payload.ownerUserId === null) {
-          nextOwnerUserId = payload.ownerUserId
-        } else {
-          // Backward compatibility for payloads without owner information.
-          nextOwnerUserId = currentUserId
-        }
-      }
+      const parsed = JSON.parse(stored) as
+        SettingSyncQueueItem[] | Partial<PersistedSettingSyncQueue> | null
+      // Legacy versions persisted the queue array directly, or no owner with it.
+      const { queue, ownerUserId = currentUserId } = Array.isArray(parsed)
+        ? { queue: parsed }
+        : (parsed ?? {})
+      this.queue = Array.isArray(queue) ? queue : []
+      this.ownerUserId = ownerUserId
     } catch {
       return
     }
 
-    // If queue state has already changed after init starts, keep the newer in-memory state.
-    if (this.queue.length > 0 || this.ownerUserId !== null) {
-      return
-    }
-
-    this.queue = nextQueue
-    this.ownerUserId = nextOwnerUserId
-
-    if (!currentUserId) {
-      return
-    }
-
-    this.bindQueueOwner(currentUserId)
+    if (currentUserId) this.bindQueueOwner(currentUserId)
   }
 
   private chain = Promise.resolve()
