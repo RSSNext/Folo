@@ -803,46 +803,79 @@ describe("subscriptionSyncService", () => {
         await subscriptionSyncService.unsubscribe("a")
         await send()
         await subscriptionSyncService.undoUnsubscribe(form)
+        // Without waiting for the answer
+        expect(getShown().a).toEqual([Articles, "News", null])
+        expect(mocks.create).not.toHaveBeenCalled()
+
+        await send()
         expect(mocks.create).toHaveBeenCalledExactlyOnceWith(form)
         isBack()
+        expect(mocks.outbox).toEqual([])
       })
 
       test("is followed again as well if the server may have it without an answer", async () => {
         await subscriptionSyncService.unsubscribe("a")
         await send()
         await subscriptionSyncService.undoUnsubscribe(form)
-        expect(mocks.create).toHaveBeenCalledExactlyOnceWith(form)
         isBack()
-
         mocks.deleteSubscriptions.mockClear()
         await vi.advanceTimersByTimeAsync(120_000)
+        expect(mocks.create).toHaveBeenCalledExactlyOnceWith(form)
         expect(mocks.deleteSubscriptions).not.toHaveBeenCalled()
+        isBack()
       })
 
-      test("does not wait for other changes, which may get no answer", async () => {
+      test("is kept until it gets an answer, also after a restart", async () => {
+        const stored = Object.values(useSubscriptionStore.getState().data)
+        mocks.create.mockRejectedValue(offline)
         await subscriptionSyncService.unsubscribe("a")
         await send()
-        await subscriptionSyncService.edit({
-          ...createSubscription("c", Articles, null),
-          title: "Mine",
-        })
         await subscriptionSyncService.undoUnsubscribe(form)
-        expect(mocks.update).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(mocks.create.mock.calls.length).toBeGreaterThan(1)
+        expect(getShown().a).toEqual([Articles, "News", null])
+
+        // The change log has brought the unfollow meanwhile
+        transactionQueue.clearInSession()
+        await subscriptionActions.reset()
+        subscriptionActions.upsertManyInSession(stored.filter(({ feedId }) => feedId !== "a"))
+        await transactionQueue.restore()
+        expect(getShown().a).toEqual([Articles, "News", null])
+
+        mocks.create.mockReset().mockResolvedValue({ code: 0, feed, list: null, unread: { a: 3 } })
+        await send()
         expect(mocks.create).toHaveBeenCalledExactlyOnceWith(form)
+        expect(mocks.outbox).toEqual([])
         isBack()
       })
 
-      test("fails only if the server refuses to have it followed again", async () => {
-        const undo = async (error: Error) => {
-          mocks.create.mockRejectedValue(error)
-          await subscriptionSyncService.unsubscribe("a")
-          await send()
-          await subscriptionSyncService.undoUnsubscribe(form)
-        }
-        // Most likely the server has not got the unfollow either
-        await undo(offline)
+      test("stays unfollowed if the server refuses, and says so", async () => {
+        const onFailure = vi.fn()
+        const stopListening = transactionQueue.onFailure(onFailure)
+        mocks.deleteSubscriptions.mockResolvedValue({ code: 0 })
+        const error = new FollowAPIError("No", 402)
+        mocks.create.mockRejectedValue(error)
+        await subscriptionSyncService.unsubscribe("a")
+        await send()
+        await subscriptionSyncService.undoUnsubscribe(form)
+        await send()
+        stopListening()
+        expect(getShown().a).toBeUndefined()
+        expect(onFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error }))
+      })
+
+      test("can be made once more, and undone again", async () => {
+        mocks.deleteSubscriptions.mockResolvedValue({ code: 0 })
+        await subscriptionSyncService.unsubscribe("a")
+        await send()
+        await subscriptionSyncService.undoUnsubscribe(form)
+        await subscriptionSyncService.unsubscribe("a")
+        expect(getShown().a).toBeUndefined()
+        await subscriptionSyncService.undoUnsubscribe(form)
+        await send()
+        expect(mocks.deleteSubscriptions).toHaveBeenCalledTimes(1)
+        expect(mocks.create).toHaveBeenCalledTimes(1)
         isBack()
-        await expect(undo(new FollowAPIError("No", 402))).rejects.toThrow("No")
       })
 
       test("is waited for while it is on its way", async () => {
@@ -858,9 +891,9 @@ describe("subscriptionSyncService", () => {
           const undone = subscriptionSyncService.undoUnsubscribe(form)
           await vi.advanceTimersByTimeAsync(0)
           expect(getShown().a).toBeUndefined()
-          expect(mocks.create).not.toHaveBeenCalled()
           settle()
           await undone
+          await vi.advanceTimersByTimeAsync(5000)
           expect(mocks.create).toHaveBeenCalledTimes(1)
           isBack()
         }

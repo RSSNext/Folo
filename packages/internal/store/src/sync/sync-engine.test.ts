@@ -681,6 +681,71 @@ describe("syncEngine", () => {
     expect(syncEngine.getLastSyncId()).toBe(14)
   })
 
+  it("shows what is followed again although the change log only has the unfollow", async () => {
+    seedCursor(10)
+    const subscription = {
+      feedId: "feed-1",
+      listId: null,
+      inboxId: null,
+      userId: "user-1",
+      view: FeedViewType.Articles,
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: "Mine",
+      category: "News",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      type: "feed" as const,
+    }
+    subscriptionActions.upsertManyInSession([subscription])
+    const feed = { type: "feed", id: "feed-1", url: "https://example.com/feed.xml", title: "Feed" }
+    const createMock = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"))
+    apiContext.provide({
+      subscriptions: {
+        get: subscriptionsGetMock,
+        delete: async () => ({ code: 0, lastSyncId: 11 }),
+        create: createMock,
+      },
+      reads: { get: readsGetMock },
+    } as unknown as FollowAPI)
+    const getTitle = () => useSubscriptionStore.getState().data["feed-1"]?.title
+    const row = (id: number, action: "I" | "D") =>
+      createAction({
+        id,
+        model: "subscription",
+        modelId: "feed-1",
+        action,
+        data: action === "I" ? { ...subscription, feeds: feed } : null,
+      })
+    const pull = async (...actions: SyncAction[]) => {
+      deltaMock.mockResolvedValueOnce(deltaResponse(actions))
+      await syncEngine.pull("interval")
+    }
+
+    await subscriptionSyncService.unsubscribe("feed-1")
+    await transactionQueue.flush()
+    await subscriptionSyncService.undoUnsubscribe({
+      url: feed.url,
+      feedId: "feed-1",
+      listId: undefined,
+      view: subscription.view,
+      category: subscription.category,
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: subscription.title,
+    })
+    await transactionQueue.flush()
+    await pull(row(11, "D"))
+    expect(getTitle()).toBe("Mine")
+
+    createMock.mockResolvedValue({ code: 0, feed, list: null, unread: {}, lastSyncId: 12 })
+    transactionQueue.resume()
+    await transactionQueue.flush()
+    expect(transactionQueue.getPendingCount()).toBe(0)
+    expect(getTitle()).toBe("Mine")
+    await pull(row(12, "I"), row(13, "D"))
+    expect(getTitle()).toBeUndefined()
+  })
+
   it("keeps a confirmed unfollow out of a subscription list read from a lagging replica", async () => {
     seedCursor(10)
     deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 10 }))

@@ -24,11 +24,7 @@ import type {
   TransactionPersistContext,
   TransactionRecord,
 } from "../../sync/transaction-queue"
-import {
-  classifyTransactionError,
-  defineTransactionKind,
-  transactionQueue,
-} from "../../sync/transaction-queue"
+import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
 import { invalidateEntriesQuery } from "../entry/hooks"
 import { getFeedById, getFeedServerId } from "../feed/getter"
 import { feedActions } from "../feed/store"
@@ -291,22 +287,25 @@ interface ChangePayload {
  * A change to what is followed, which is shown at once, kept until the server has answered, and
  * sent in one order with all other changes. The callbacks add to what all of them do.
  */
-const defineSubscriptionChange = <P extends ChangePayload>({
+const defineSubscriptionChange = <
+  P extends ChangePayload,
+  R extends WithLastSyncId = WithLastSyncId,
+>({
   send,
   onAcknowledged,
   isByName,
   ...change
 }: Pick<TransactionKind<P>, "kind" | "rebaseSubscriptions" | "rebaseUnread" | "isSilentRejection"> &
   Partial<Pick<TransactionKind<P>, "apply" | "rollback">> & {
-    send: (payload: P) => Promise<WithLastSyncId>
-    onAcknowledged?: (payload: P) => Promise<unknown>
+    send: (payload: P) => Promise<R>
+    onAcknowledged?: (payload: P, answer: R, isInLog: boolean) => Promise<unknown>
     /** It covers whatever has a name at the server, so what it did is for the change log to tell. */
     isByName?: (payload: P) => boolean
   }) => {
-  const finish = async (payload: P, isInLog: boolean) => {
+  const finish = async (payload: P, answer: R, isInLog: boolean) => {
     if (isInLog || (isByName?.(payload) && willSyncEngineDeliver())) releaseChanges()
     else await subscriptionActions.commitChange(change, payload)
-    await onAcknowledged?.(payload)
+    await onAcknowledged?.(payload, answer, isInLog)
     invalidateViews(...payload.views)
   }
   const definition = {
@@ -320,12 +319,12 @@ const defineSubscriptionChange = <P extends ChangePayload>({
       return change.rollback?.(payload)
     },
     execute: ([payload]: P[]) => send(payload!),
-    syncIdOf: ({ lastSyncId }: WithLastSyncId) => lastSyncId,
-    persist: ([payload]: P[], _answer: WithLastSyncId, { isInLog }: TransactionPersistContext) =>
-      finish(payload!, isInLog),
+    syncIdOf: ({ lastSyncId }: R) => lastSyncId,
+    persist: ([payload]: P[], answer: R, { isInLog }: TransactionPersistContext) =>
+      finish(payload!, answer, isInLog),
     canBeGivenUp: true,
   }
-  defineTransactionKind<P, WithLastSyncId>(definition)
+  defineTransactionKind<P, R>(definition)
   return { ...definition, finish }
 }
 
@@ -339,12 +338,12 @@ const releaseChanges = () => {
 const acknowledge = async <P extends ChangePayload>(
   change: ReturnType<typeof defineSubscriptionChange<P>>,
   payload: P,
-  { lastSyncId }: WithLastSyncId,
+  answer: WithLastSyncId,
 ) => {
-  const isInLog = await transactionQueue.isInLog(lastSyncId)
-  transactionQueue.trackAcknowledged(change, payload, lastSyncId)
+  const isInLog = await transactionQueue.isInLog(answer.lastSyncId)
+  transactionQueue.trackAcknowledged(change, payload, answer.lastSyncId)
   change.apply(payload)
-  await change.finish(payload, isInLog)
+  await change.finish(payload, answer, isInLog)
 }
 
 const isSubscriptionChange = ({ kind }: TransactionRecord) => kind.startsWith("subscriptions.")
@@ -355,14 +354,88 @@ const isSubscriptionChange = ({ kind }: TransactionRecord) => kind.startsWith("s
  */
 export const sendSubscriptionChanges = () => transactionQueue.sendFirst(isSubscriptionChange)
 
+/** Follow something at the server, and take in what that is. */
+const sendFollow = async (form: SubscriptionForm) => {
+  const body: SubscriptionForm = {
+    ...form,
+    // A feed the server has not stored yet is followed by its URL, not by its nonce id
+    feedId: getFeedServerId(form.feedId),
+  }
+  const data = await api().subscriptions.create(body)
+  // The server can answer without following anything, as when two accounts follow the same
+  // new feed at once; a retry follows it
+  if (!data.feed && !data.list) {
+    throw new Error(t("feed.follow_failed", { ns: "common" }))
+  }
+
+  if (data.feed) {
+    feedActions.upsertMany([data.feed as any])
+    tracker.subscribe({ feedId: data.feed.id, view: form.view })
+  }
+
+  if (data.list) {
+    listActions.upsertMany([
+      {
+        ...(data.list as any),
+        userId: data.list.ownerUserId,
+        type: "list",
+        subscriptionCount: null,
+        purchaseAmount: null,
+      },
+    ])
+    tracker.subscribe({ listId: data.list.id, view: form.view })
+  }
+  return data
+}
+
+const toFollowed = (
+  form: SubscriptionForm,
+  { feedId, listId }: Partial<Pick<SubscriptionModel, "feedId" | "listId">>,
+): SubscriptionModel => ({
+  ...form,
+  title: form.title ?? null,
+  category: form.category ?? null,
+
+  type: listId ? "list" : "feed",
+  createdAt: new Date().toISOString(),
+  feedId: feedId ?? null,
+  listId: listId ?? null,
+  inboxId: null,
+  userId: whoami()?.id ?? "",
+})
+
+const showFollowed = (followed: SubscriptionModel, rows: SubscriptionRows) => {
+  const id = getSubscriptionStoreId(followed)
+  if (rows.get(id) === null) rows.set(id, followed)
+}
+
 /** The caller sends a follow itself, as only its answer says what is followed then. */
 const followChange: AcknowledgedChangeKind<SubscriptionModel> = {
   kind: "subscriptions.follow",
-  rebaseSubscriptions(followed, rows) {
-    const id = getSubscriptionStoreId(followed)
-    if (rows.get(id) === null) rows.set(id, followed)
-  },
+  rebaseSubscriptions: showFollowed,
 }
+
+interface FollowAgainPayload extends ChangePayload {
+  form: SubscriptionForm
+  followed: SubscriptionModel
+}
+
+/**
+ * To take an unfollow back that the server has, or may have, the same is followed again. Unlike
+ * any other follow this is shown at once and kept as a change, since it was there a moment ago.
+ */
+const followAgainTransaction = defineSubscriptionChange<
+  FollowAgainPayload,
+  Awaited<ReturnType<typeof sendFollow>>
+>({
+  kind: "subscriptions.follow-again",
+  rebaseSubscriptions: ({ followed }, rows) => showFollowed(followed, rows),
+  apply: ({ followed }) => subscriptionActions.showFollowedAgain(getSubscriptionStoreId(followed)),
+  send: ({ form }) => sendFollow(form),
+  async onAcknowledged(_payload, { unread }, isInLog) {
+    if (unread && !isInLog) await unreadActions.upsertMany(unread)
+  },
+})
 
 interface UnfollowPayload extends ChangePayload {
   feedIds: string[]
@@ -472,6 +545,8 @@ const renameCategoryTransaction = defineSubscriptionChange<RenameCategoryPayload
  */
 class SubscriptionActions implements Hydratable, Resetable {
   private overridden: SubscriptionRows = new Map()
+  /** Of these it matters as well that the server does not have them */
+  private followedAgain = new Set<string>()
 
   async hydrate() {
     const subscriptions = await SubscriptionService.getSubscriptionAll()
@@ -520,6 +595,12 @@ class SubscriptionActions implements Hydratable, Resetable {
     this.show(this.getServerRows())
   }
 
+  /** The same, if one of them brings something that the server may not have any more. */
+  showFollowedAgain(id: string) {
+    this.followedAgain.add(id)
+    this.showChanges()
+  }
+
   /**
    * The server has a change of this device, so it is a part of what the server says from now on.
    * Rows from before it can still come. It stays on top of them until the change log has it.
@@ -553,6 +634,7 @@ class SubscriptionActions implements Hydratable, Resetable {
 
   private getServerRows(): SubscriptionRows {
     return new Map<string, SubscriptionModel | null>([
+      ...Array.from(this.followedAgain, (id) => [id, null] as const),
       ...Object.entries(get().data),
       ...this.overridden,
     ])
@@ -615,6 +697,7 @@ class SubscriptionActions implements Hydratable, Resetable {
     const tx = createTransaction()
     tx.store(() => {
       this.overridden.clear()
+      this.followedAgain.clear()
       // set(defaultState)
       immerSet((draft) => {
         Object.assign(draft, omit(defaultState, ["categoryOpenStateByView"]))
@@ -684,53 +767,10 @@ class SubscriptionSyncService {
 
   async subscribe(subscription: SubscriptionForm) {
     await sendSubscriptionChanges()
-    await this.follow(subscription)
-  }
-
-  private async follow(subscription: SubscriptionForm) {
-    const body: SubscriptionForm = {
-      ...subscription,
-      // A feed the server has not stored yet is followed by its URL, not by its nonce id
-      feedId: getFeedServerId(subscription.feedId),
-    }
-    const data = await api().subscriptions.create(body)
-    // The server can answer without following anything, as when two accounts follow the same
-    // new feed at once; a retry follows it
-    if (!data.feed && !data.list) {
-      throw new Error(t("feed.follow_failed", { ns: "common" }))
-    }
-
-    if (data.feed) {
-      feedActions.upsertMany([data.feed as any])
-      tracker.subscribe({ feedId: data.feed.id, view: subscription.view })
-    }
-
-    if (data.list) {
-      listActions.upsertMany([
-        {
-          ...(data.list as any),
-          userId: data.list.ownerUserId,
-          type: "list",
-          subscriptionCount: null,
-          purchaseAmount: null,
-        },
-      ])
-      tracker.subscribe({ listId: data.list.id, view: subscription.view })
-    }
+    const data = await sendFollow(subscription)
 
     // Insert to subscription
-    const followed: SubscriptionModel = {
-      ...subscription,
-      title: subscription.title ?? null,
-      category: subscription.category ?? null,
-
-      type: data.list ? "list" : "feed",
-      createdAt: new Date().toISOString(),
-      feedId: data.feed?.id ?? null,
-      listId: data.list?.id ?? null,
-      inboxId: null,
-      userId: whoami()?.id ?? "",
-    }
+    const followed = toFollowed(subscription, { feedId: data.feed?.id, listId: data.list?.id })
     const isInLog = await transactionQueue.isInLog(data.lastSyncId)
     if (followed.feedId || followed.listId) {
       transactionQueue.trackAcknowledged(followChange, followed, data.lastSyncId)
@@ -770,10 +810,10 @@ class SubscriptionSyncService {
       return [...feedIds, ...listIds].every((other) => other === id)
     })
     if (unfollow === "unsent") return
-    // No other change that waits is about it, so none has to be sent first
-    await this.follow(form).catch((error) => {
-      // If this gets no answer either, the server has most likely not got the unfollow
-      if (unfollow === "answered" || classifyTransactionError(error) !== "retry") throw error
+    await transactionQueue.enqueue(followAgainTransaction, {
+      form,
+      followed: toFollowed(form, form),
+      views: [form.view],
     })
   }
 
