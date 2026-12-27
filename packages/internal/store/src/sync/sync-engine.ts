@@ -126,6 +126,8 @@ class SyncEngine implements Resetable {
   private unreadSnapshotSyncId = 0
   private subscriptionsCalibratedAt = 0
   private lastPullFinishedAt = 0
+  /** The last pull fetched the change log, and did not fail or have a reason not to try. */
+  private hasPulled = false
   /** Models whose actions were skipped this session because nobody handled them yet. */
   private unhandledModels = new Set<string>()
   /**
@@ -201,9 +203,13 @@ class SyncEngine implements Resetable {
   pull(reason: SyncPullReason = "manual"): Promise<void> {
     if (this.pulling) return this.pulling
     this.pulling = this.runPull(reason)
-      .catch((error) => {
+      .catch(async (error) => {
         console.error("[sync-engine] pull failed", error)
-        return transactionQueue.forgetServerErrors()
+        await transactionQueue.forgetServerErrors()
+        return false
+      })
+      .then((hasPulled) => {
+        this.hasPulled = hasPulled
       })
       .finally(() => {
         this.pulling = null
@@ -233,13 +239,14 @@ class SyncEngine implements Resetable {
 
   /**
    * Pick up a change the server made outside the transaction queue, for instance an import.
-   * The delay covers the second during which the server hides fresh actions.
+   * The delay covers the second during which the server hides fresh actions. `false` means that
+   * the change log could not be fetched.
    */
   async catchUp(delayMs = ACK_PULL_DELAY_MS): Promise<boolean> {
     if (this.unavailable || this.lastSyncId === null) return false
     await new Promise((resolve) => setTimeout(resolve, delayMs))
     await this.pull("manual")
-    return !this.unavailable && this.lastSyncId !== null
+    return !this.unavailable && this.lastSyncId !== null && this.hasPulled
   }
 
   /**
@@ -390,13 +397,14 @@ class SyncEngine implements Resetable {
     setSyncEngineBootstrapping(false)
   }
 
+  /** Returns whether the change log was fetched. */
   private async runPull(reason: SyncPullReason) {
-    if (this.unavailable || !whoami() || !isNavigatorOnline()) return
+    if (this.unavailable || !whoami() || !isNavigatorOnline()) return false
     await this.loadCursor()
 
     if (this.lastSyncId === null) {
       await this.bootstrap()
-      return
+      return true
     }
 
     const summary = createPullSummary()
@@ -407,14 +415,14 @@ class SyncEngine implements Resetable {
       try {
         response = await syncApi().delta({ lastSyncId: cursor })
       } catch (error) {
-        if (this.markUnavailableIfMissing(error)) return
+        if (this.markUnavailableIfMissing(error)) return false
         throw error
       }
 
       const { data } = response
       if (data.reset) {
         await this.bootstrap()
-        return
+        return true
       }
 
       this.applyingPage = this.applyPage(data, summary)
@@ -427,6 +435,7 @@ class SyncEngine implements Resetable {
     // After the delta, so a snapshot taken now is never overwritten by an older action.
     await this.bootstrapRegisteredModels()
     await this.finishPull(summary, reason)
+    return true
   }
 
   /** Resolves when the counters are what the change log says up to the cursor. */

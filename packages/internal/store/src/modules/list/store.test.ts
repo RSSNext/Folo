@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { apiContext, queryClientContext } from "../../context"
 import { clearAccountInSession, startSessionCheck } from "../../sync/account"
+import { registerSyncEngine } from "../../sync/sync-status"
 import { transactionQueue } from "../../sync/transaction-queue"
 import type { FollowAPI } from "../../types"
 import {
@@ -19,6 +20,7 @@ import { listActions, listSyncServices, useListStore } from "./store"
 import type { ListModel } from "./types"
 
 const mocks = vi.hoisted(() => ({
+  create: vi.fn(),
   update: vi.fn(),
   delete: vi.fn(),
   removeFeed: vi.fn(),
@@ -105,6 +107,7 @@ describe("listSyncServices", () => {
     mocks.readsGet.mockResolvedValue({ code: 0, data: { "feed-1": 3 } })
     apiContext.provide({
       lists: {
+        create: mocks.create,
         update: mocks.update,
         delete: mocks.delete,
         removeFeed: mocks.removeFeed,
@@ -113,7 +116,7 @@ describe("listSyncServices", () => {
       reads: { get: mocks.readsGet },
     } as unknown as FollowAPI)
 
-    await subscriptionActions.reset()
+    await Promise.all([subscriptionActions.reset(), listActions.reset()])
     subscriptionActions.upsertManyInSession([
       subscription,
       { ...subscription, listId: null, feedId: "feed-1", type: "feed" },
@@ -129,6 +132,7 @@ describe("listSyncServices", () => {
   })
 
   afterEach(() => {
+    registerSyncEngine(null)
     transactionQueue.clearInSession()
   })
 
@@ -246,6 +250,91 @@ describe("listSyncServices", () => {
       await subscriptionSyncService.edit({ ...subscription, title: "Mine" })
       await listSyncServices.deleteList(list.id)
       expect(sent).toEqual(["edit", "delete"])
+    })
+  })
+
+  describe("a new list", () => {
+    const form = { title: "Mine", description: null, image: null, view: Articles }
+    const created = { ...list, id: "list-2", title: "Mine", feedIds: [] }
+    const lost = new TypeError("Failed to fetch")
+    /** What the change log brings when it is asked, and how often it was. */
+    let log: ListModel[] = []
+    const catchUp = vi.fn()
+
+    const create = () => listSyncServices.createList({ list: form })
+    const getMine = () =>
+      Object.values(useListStore.getState().lists).filter(({ title }) => title === "Mine")
+
+    beforeEach(() => {
+      log = []
+      mocks.create.mockRejectedValue(lost)
+      catchUp.mockImplementation(async () => {
+        await listActions.upsertMany(log)
+        return true
+      })
+      registerSyncEngine({ catchUp } as never)
+    })
+
+    it("is there if the change log has it, although the answer was lost", async () => {
+      log = [created]
+      await create()
+      expect(getMine()).toEqual([created])
+      expect(mocks.create).toHaveBeenCalledTimes(1)
+    })
+
+    it("is there if it was too new for the change log at first", async () => {
+      catchUp.mockResolvedValueOnce(true)
+      log = [created]
+      await create()
+      expect(getMine()).toEqual([created])
+      expect(catchUp).toHaveBeenCalledTimes(2)
+    })
+
+    it("fails at once if the change log cannot be fetched either", async () => {
+      catchUp.mockResolvedValue(false)
+      await expect(create()).rejects.toBe(lost)
+      expect(catchUp.mock.calls).toEqual([[0]])
+    })
+
+    it("is looked for once more before it is sent again", async () => {
+      await expect(create()).rejects.toBe(lost)
+
+      log = [created]
+      await create()
+      expect(getMine()).toEqual([created])
+      expect(mocks.create).toHaveBeenCalledTimes(1)
+    })
+
+    it("is sent again if it never arrived", async () => {
+      await expect(create()).rejects.toBe(lost)
+
+      mocks.create.mockResolvedValue({ code: 0, data: { ...created, owner: null } })
+      await create()
+      expect(getMine().map(({ id }) => id)).toEqual(["list-2"])
+      expect(mocks.create).toHaveBeenCalledTimes(2)
+
+      // Another one of the same name is made on purpose
+      mocks.create.mockResolvedValue({ code: 0, data: { ...created, id: "list-3", owner: null } })
+      await create()
+      expect(getMine().map(({ id }) => id)).toEqual(["list-2", "list-3"])
+    })
+
+    it.each([
+      { name: "of the same name that was there before", other: { ...created, id: "older" } },
+      { name: "of somebody else", other: { ...created, ownerUserId: "user-2" }, isNew: true },
+      { name: "in another view", other: { ...created, view: Videos }, isNew: true },
+    ])("is not mistaken for one $name", async ({ other, isNew }) => {
+      if (isNew) log = [other]
+      else await listActions.upsertMany([other])
+      await expect(create()).rejects.toBe(lost)
+    })
+
+    it("is not looked for if the server refused it", async () => {
+      const error = new FollowAPIError("List limit exceeded", 402)
+      mocks.create.mockRejectedValue(error)
+      log = [created]
+      await expect(create()).rejects.toBe(error)
+      expect(getMine()).toEqual([])
     })
   })
 })

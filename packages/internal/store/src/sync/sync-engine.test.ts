@@ -1830,6 +1830,17 @@ describe("syncEngine", () => {
     expect(await syncEngine.catchUp(0)).toBe(false)
   })
 
+  it("says whether it could catch up with the change log", async () => {
+    seedCursor(20)
+    deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 20 }))
+    await syncEngine.pull("interval")
+    expect(await syncEngine.catchUp(0)).toBe(true)
+
+    deltaMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    expect(await syncEngine.catchUp(0)).toBe(false)
+    expect(await syncEngine.catchUp(0)).toBe(true)
+  })
+
   it("does not blame a change for errors that the change log brings as well", async () => {
     seedCursor(20)
     const forgetServerErrors = vi.spyOn(transactionQueue, "forgetServerErrors")

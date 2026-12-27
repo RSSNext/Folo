@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 
 import { apiContext, queryClientContext } from "../../context"
 import { clearAccountInSession, startSessionCheck } from "../../sync/account"
-import { setSyncEngineActive } from "../../sync/sync-status"
+import type { SyncEngineHandle } from "../../sync/sync-status"
+import { registerSyncEngine, setSyncEngineActive } from "../../sync/sync-status"
 import type { TransactionRecord } from "../../sync/transaction-queue"
 import { transactionQueue } from "../../sync/transaction-queue"
 import type { FollowAPI } from "../../types"
@@ -892,6 +893,20 @@ describe("subscriptionSyncService", () => {
       expect(mocks.create).toHaveBeenCalledTimes(1)
       expect(getShown().a).toEqual([Articles, "News", null])
       expect(useUnreadStore.getState().data.a).toBe(4)
+    })
+
+    test("leaves it to the next pull if an import cannot be asked for", async () => {
+      registerSyncEngine({ catchUp: async () => false } as unknown as SyncEngineHandle)
+      setSyncEngineActive(true)
+      const get = vi.fn().mockRejectedValue(offline)
+      apiContext.provide({ subscriptions: { get } } as unknown as FollowAPI)
+      try {
+        await subscriptionSyncService.refresh(undefined, { afterServerChange: true })
+        expect(get).not.toHaveBeenCalled()
+      } finally {
+        registerSyncEngine(null)
+        setSyncEngineActive(false)
+      }
     })
   })
 

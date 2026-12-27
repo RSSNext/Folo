@@ -7,7 +7,8 @@ import type { Hydratable, Resetable } from "../../lib/base"
 import { createImmerSetter, createTransaction, createZustandStore } from "../../lib/helper"
 import { apiMorph } from "../../morph/api"
 import { storeDbMorph } from "../../morph/store-db"
-import { transactionQueue } from "../../sync/transaction-queue"
+import { catchUpThroughEngine } from "../../sync/sync-status"
+import { classifyTransactionError, transactionQueue } from "../../sync/transaction-queue"
 import { feedActions } from "../feed/store"
 import {
   sendSubscriptionChanges,
@@ -15,6 +16,7 @@ import {
   subscriptionSyncService,
 } from "../subscription/store"
 import { unreadSyncService } from "../unread/store"
+import { whoami } from "../user/getters"
 import type { CreateListModel, ListModel } from "./types"
 
 type ListId = string
@@ -33,6 +35,15 @@ export const useListStore = createZustandStore<ListState>("list")(() => defaultS
 const get = useListStore.getState
 const set = useListStore.setState
 const immerSet = createImmerSetter(useListStore)
+
+const FRESH_LIST_DELAY_MS = 1500
+
+/** New lists that got no answer, each with the lists that were known before it was sent */
+const unansweredLists = new Map<string, Set<ListId>>()
+
+const getUnansweredKey = ({ title, view }: Pick<ListModel, "title" | "view">) =>
+  JSON.stringify([title.trim(), view])
+
 class ListActions implements Hydratable, Resetable {
   async hydrate() {
     const lists = await ListService.getListAll()
@@ -77,6 +88,7 @@ class ListActions implements Hydratable, Resetable {
   async reset() {
     const tx = createTransaction()
     tx.store(() => {
+      unansweredLists.clear()
       set(defaultState)
     })
 
@@ -118,14 +130,31 @@ class ListSyncServices {
     return res.data.map((list) => apiMorph.toList(list))
   }
 
-  async createList(params: { list: CreateListModel }) {
-    const res = await api().lists.create({
-      title: params.list.title,
-      description: params.list.description,
-      image: params.list.image,
-      view: params.list.view,
-      fee: 0,
-    })
+  async createList({ list }: { list: CreateListModel }) {
+    await sendSubscriptionChanges()
+    // Sent again, the form would make a second list
+    if (await this.wasCreated(list)) return
+
+    const knownIds = new Set(Object.keys(get().lists))
+    const res = await api()
+      .lists.create({
+        title: list.title,
+        description: list.description,
+        image: list.image,
+        view: list.view,
+        fee: 0,
+      })
+      .catch(async (error) => {
+        if (classifyTransactionError(error) !== "retry") throw error
+        const key = getUnansweredKey(list)
+        if (!unansweredLists.has(key)) unansweredLists.set(key, knownIds)
+        // The change log hides what is younger than a second
+        if (!(await this.wasCreated(list, [0, FRESH_LIST_DELAY_MS]))) throw error
+      })
+    // Only the answer was lost
+    if (!res) return
+
+    unansweredLists.delete(getUnansweredKey(list))
     await listActions.upsertMany([apiMorph.toList(res.data)])
     await subscriptionActions.upsertMany([
       {
@@ -137,8 +166,31 @@ class ListSyncServices {
         createdAt: new Date().toISOString(),
       },
     ])
+  }
 
-    return res.data
+  /**
+   * Whether the server made a list that got no answer. The change log has it then, and brings it.
+   * It is asked after each of the delays, but not again once it cannot be fetched.
+   */
+  private async wasCreated(list: CreateListModel, delays = [0]) {
+    const key = getUnansweredKey(list)
+    const knownIds = unansweredLists.get(key)
+    if (!knownIds) return false
+
+    for (const delay of delays) {
+      if (!(await catchUpThroughEngine(delay))) return false
+      const isThere = Object.values(get().lists).some(
+        (other) =>
+          !knownIds.has(other.id) &&
+          other.ownerUserId === whoami()?.id &&
+          getUnansweredKey(other) === key,
+      )
+      if (isThere) {
+        unansweredLists.delete(key)
+        return true
+      }
+    }
+    return false
   }
 
   /** One request changes the list for everybody who follows it. Nothing changes before the answer. */

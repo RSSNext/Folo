@@ -15,6 +15,7 @@ import { storeDbMorph } from "../../morph/store-db"
 import {
   catchUpThroughEngine,
   ensureSyncedThroughEngine,
+  isSyncEngineActive,
   willSyncEngineDeliver,
 } from "../../sync/sync-status"
 import type {
@@ -659,7 +660,8 @@ class SubscriptionSyncService {
    */
   async refresh(view?: FeedViewType, options?: { afterServerChange?: boolean }) {
     const synced = options?.afterServerChange
-      ? await catchUpThroughEngine()
+      ? // If the change log cannot be fetched now, the next pull has it
+        (await catchUpThroughEngine()) || isSyncEngineActive()
       : await ensureSyncedThroughEngine()
     if (synced) return
     await this.fetch(view)
