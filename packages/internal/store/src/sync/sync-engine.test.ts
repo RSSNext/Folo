@@ -1332,6 +1332,21 @@ describe("syncEngine", () => {
     unregister()
   })
 
+  it("loads a model again that the app has lost", async () => {
+    const bootstrap = vi.fn(async () => {})
+    const stop = registerSyncModel("lost", { bootstrap, apply: () => {} })
+    seedCursor(10)
+    deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 10 }))
+    await syncEngine.pull("interval")
+    await syncEngine.pull("interval")
+    expect(bootstrap).toHaveBeenCalledTimes(1)
+
+    await syncEngine.reloadModel("lost")
+    await syncEngine.pull("interval")
+    expect(bootstrap).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
   it("loads registered models during the first bootstrap and retries a failed one", async () => {
     const bootstrap = vi
       .fn<() => Promise<void>>()

@@ -5,7 +5,13 @@ import {
   pickSpotlightPayloadFromRemoteAppearance,
   toAppearanceSpotlightPayload,
 } from "@follow/shared/spotlight"
+import {
+  getLocalDataOwner,
+  onSessionUserConfirmed,
+  verifySessionUser,
+} from "@follow/store/sync/account"
 import { registerSyncModel } from "@follow/store/sync/model-registry"
+import { reloadModelThroughEngine } from "@follow/store/sync/sync-status"
 import type { SyncAction } from "@follow/store/sync/types"
 import { whoami } from "@follow/store/user/getters"
 import { tracker } from "@follow/tracker"
@@ -24,6 +30,7 @@ import {
 } from "@/src/atoms/settings/general"
 import {
   __spotlightSettingAtom,
+  createDefaultSpotlightSettings,
   getSpotlightSettings,
   spotlightServerSyncWhiteListKeys,
 } from "@/src/atoms/settings/spotlight"
@@ -91,6 +98,28 @@ const localOnlyKeysMap: Record<LocalOnlyDomain, readonly string[]> = {
 const defaultSettingsGetterMap: Record<LocalOnlyDomain, () => object> = {
   appearance: createDefaultUISettings,
   general: createDefaultGeneralSettings,
+}
+
+const resetAtom = <T extends object>(atom: PrimitiveAtom<T>, defaults: T, keptKeys: string[]) => {
+  jotaiStore.set(atom, { ...defaults, ...pickSyncPayload(jotaiStore.get(atom), keptKeys) })
+}
+
+/**
+ * Put back the defaults of the settings that belong to an account. Those of the device stay as
+ * they are, and so do the ones that `changes` are about.
+ */
+const resetSyncedSettings = (changes: SettingSyncQueueItem[]) => {
+  const keysOf = (tab: SettingDomain) =>
+    changes.filter((item) => item.tab === tab).flatMap((item) => Object.keys(item.payload))
+  resetAtom(__uiSettingAtom, createDefaultUISettings(), [
+    ...uiLocalOnlyKeys,
+    ...keysOf("appearance"),
+  ])
+  resetAtom(__generalSettingAtom, createDefaultGeneralSettings(), [
+    ...generalLocalOnlyKeys,
+    ...keysOf("general"),
+  ])
+  resetAtom(__spotlightSettingAtom, createDefaultSpotlightSettings(), keysOf("spotlight"))
 }
 
 const omitLocalOnlyKeys = <T extends object>(domain: LocalOnlyDomain, payload: T) => {
@@ -217,6 +246,8 @@ export interface SettingSyncQueueItem<T extends SettingSyncTab = SettingSyncTab>
   tab: T
   payload: Partial<SettingMapping[T]>
   date: number
+  /** Changed while nobody was signed in, so it goes to whoever signs in next */
+  isSignedOut?: boolean
 }
 
 interface PersistedSettingSyncQueue {
@@ -238,24 +269,68 @@ declare module "@follow/utils/event-bus" {
   }
 }
 
+/** What the sync engine calls the settings */
+const SYNC_MODEL = "setting"
+/** Where the device keeps whose settings it has */
+const OWNER_KEY = "setting_sync_owner"
+/** A mark for each account whose settings were uploaded once, see `uploadLocalSettingsOnce` */
+const LOCAL_FIRST_KEY_PREFIX = "setting_sync_local_first_"
+/** The settings are of one of several accounts, and nobody can tell of which */
+const UNKNOWN_OWNER = "unknown"
+
 class SettingSyncQueue {
   queue: SettingSyncQueueItem[] = []
+  /** Whose settings the device has, and whose changes wait. Null before anybody signed in */
   private ownerUserId: string | null = null
 
   private getCurrentUserId() {
     return whoami()?.id ?? null
   }
 
-  private bindQueueOwner(currentUserId: string) {
-    if (this.ownerUserId === null) {
-      this.ownerUserId = currentUserId
-      return
+  /**
+   * The settings on the device are those of the signed-in account from now on. When they were
+   * another account's, they go back to their defaults, and what that one did not get sent is
+   * dropped: uploaded, both would replace what the new account has on all of its devices. What
+   * was changed while nobody was signed in stays, and is sent for the account that signed in.
+   */
+  private adoptAccount(currentUserId: string) {
+    this.load()
+    const hasSignedOutChanges = this.queue.some((item) => item.isSignedOut)
+    if (this.ownerUserId === currentUserId && !hasSignedOutChanges) return
+
+    if (this.ownerUserId !== null && this.ownerUserId !== currentUserId) {
+      this.queue = this.queue.filter((item) => item.isSignedOut)
+      this.pendingPromise = null
+      resetSyncedSettings(this.queue)
+      // It may have been here before, with its data still on the device
+      void reloadModelThroughEngine(SYNC_MODEL)
+      // Nothing is left that this account would have to upload once
+      kv.setSync(`${LOCAL_FIRST_KEY_PREFIX}${currentUserId}`, "1")
     }
 
-    if (this.ownerUserId !== currentUserId) {
-      this.ownerUserId = currentUserId
-      this.queue = []
-    }
+    this.queue = this.queue.map(({ isSignedOut: _, ...item }) => item)
+    this.ownerUserId = currentUserId
+    kv.setSync(OWNER_KEY, currentUserId)
+    void this.persist()
+  }
+
+  /**
+   * Whose settings the device has if that is not written down, as by versions before this one:
+   * those of the account whose data is here, also when its session has ended, or else of the one
+   * that signed out.
+   */
+  private findOwner(queueOwnerUserId: string | null | undefined) {
+    const uploadedUserIds = Array.from(kv.keys())
+      .filter((key) => key.startsWith(LOCAL_FIRST_KEY_PREFIX))
+      .map((key) => key.slice(LOCAL_FIRST_KEY_PREFIX.length))
+    // Where others have a mark, one without it has only just signed in: they are not its own yet
+    const owner = [getLocalDataOwner(), this.getCurrentUserId(), queueOwnerUserId].find(
+      (userId) => userId && (uploadedUserIds.length === 0 || uploadedUserIds.includes(userId)),
+    )
+    if (owner) return owner
+
+    const [userId = null, ...others] = uploadedUserIds
+    return others.length > 0 ? UNKNOWN_OWNER : userId
   }
 
   private reportSyncError(stage: "flush" | "syncLocal", error: unknown) {
@@ -273,15 +348,10 @@ class SettingSyncQueue {
 
   private disposers: (() => void)[] = []
   async init() {
-    this.teardown()
+    this.stopListening()
     this.load()
 
     const d1 = EventBus.subscribe("SETTING_CHANGE_EVENT", (data) => {
-      const currentUserId = this.getCurrentUserId()
-      if (!currentUserId) return
-
-      this.bindQueueOwner(currentUserId)
-
       const domain = bizSettingKeyToDomainMapping[data.key] as SettingSyncTab
       if (!domain) return
 
@@ -304,27 +374,35 @@ class SettingSyncQueue {
     this.uploadLocalSettingsOnce()
   }
 
-  teardown() {
+  private stopListening() {
     for (const disposer of this.disposers) {
       disposer()
     }
     this.disposers = []
+  }
+
+  teardown() {
+    this.stopListening()
     this.clearRetryTimer()
     this.retryAttempts = 0
+    this.isLoaded = false
     this.queue = []
     this.ownerUserId = null
   }
 
   /**
-   * The network, the API or the app came back: send what is waiting now instead of at the
-   * end of the back-off, which starts over.
+   * The network, the API or the app came back, or an account signed in: send what is waiting now
+   * instead of at the end of the back-off, which starts over.
    */
   resume() {
     this.retryAttempts = 0
     this.clearRetryTimer()
-    if (this.queue.length > 0 && this.getCurrentUserId()) {
-      this.scheduleFlush()
-    }
+    // Before the start of the app has come to this, nobody can tell whose settings it has
+    if (!this.isLoaded || !this.getCurrentUserId()) return
+
+    // Before anything can be changed on top of the settings of another account
+    this.uploadLocalSettingsOnce()
+    if (this.queue.length > 0) this.scheduleFlush()
   }
 
   private readonly storageKey = "setting_sync_queue"
@@ -341,30 +419,38 @@ class SettingSyncQueue {
     kv.set(this.storageKey, JSON.stringify(payload))
   }
 
+  private isLoaded = false
   /**
    * Take up what an earlier start of the app did not get sent. It stays in the storage until it
    * was, since the app may be ended again before. Read at once, so that nothing can be changed
-   * in between.
+   * in between, and by whoever needs it first: the sync engine is started before the queue.
    */
   private load() {
-    const stored = kv.getSync(this.storageKey)
-    if (!stored) return
-    const currentUserId = this.getCurrentUserId()
+    if (this.isLoaded) return
+    this.isLoaded = true
 
-    try {
-      const parsed = JSON.parse(stored) as
-        SettingSyncQueueItem[] | Partial<PersistedSettingSyncQueue> | null
-      // Legacy versions persisted the queue array directly, or no owner with it.
-      const { queue, ownerUserId = currentUserId } = Array.isArray(parsed)
-        ? { queue: parsed }
-        : (parsed ?? {})
-      this.queue = Array.isArray(queue) ? queue : []
-      this.ownerUserId = ownerUserId
-    } catch {
-      return
+    const { queue, ownerUserId } = this.readStoredQueue()
+    this.ownerUserId = kv.getSync(OWNER_KEY)
+    if (!this.ownerUserId) {
+      this.ownerUserId = this.findOwner(ownerUserId)
+      // Written down now, as nobody could tell any more once another account has signed in
+      if (this.ownerUserId) kv.setSync(OWNER_KEY, this.ownerUserId)
     }
+    // A queue without an owner is from a legacy version, and belongs to whoever is signed in
+    const isOfOwner = !ownerUserId || ownerUserId === this.ownerUserId
+    this.queue = queue.filter((item) => isOfOwner || item.isSignedOut)
+  }
 
-    if (currentUserId) this.bindQueueOwner(currentUserId)
+  private readStoredQueue(): { queue: SettingSyncQueueItem[]; ownerUserId?: string | null } {
+    try {
+      const stored = JSON.parse(kv.getSync(this.storageKey) ?? "null") as
+        SettingSyncQueueItem[] | Partial<PersistedSettingSyncQueue> | null
+      // Legacy versions persisted the queue array directly
+      const { queue, ownerUserId } = Array.isArray(stored) ? { queue: stored } : (stored ?? {})
+      return { queue: Array.isArray(queue) ? queue : [], ownerUserId }
+    } catch {
+      return { queue: [] }
+    }
   }
 
   private chain = Promise.resolve()
@@ -386,11 +472,7 @@ class SettingSyncQueue {
 
   async enqueue<T extends SettingSyncTab>(tab: T, payload: Partial<SettingMapping[T]>) {
     const currentUserId = this.getCurrentUserId()
-    if (!currentUserId) {
-      return
-    }
-
-    this.bindQueueOwner(currentUserId)
+    if (currentUserId) this.adoptAccount(currentUserId)
 
     const now = Date.now()
     if (isEmptyObject(payload)) {
@@ -400,9 +482,10 @@ class SettingSyncQueue {
       tab,
       payload,
       date: now,
+      ...(!currentUserId && { isSignedOut: true }),
     })
 
-    this.scheduleFlush()
+    if (currentUserId) this.scheduleFlush()
   }
 
   private scheduleFlush() {
@@ -455,7 +538,8 @@ class SettingSyncQueue {
 
   /**
    * Send the queued changes. Resolves to `false` when a request failed and the changes are
-   * still waiting, so the caller tries again later; anything else needs no retry.
+   * still waiting, so the caller tries again later; anything else needs no retry, as when they
+   * wait for their account to sign in.
    */
   private async flush(): Promise<boolean> {
     const currentUserId = this.getCurrentUserId()
@@ -463,12 +547,19 @@ class SettingSyncQueue {
       return true
     }
 
-    this.bindQueueOwner(currentUserId)
+    this.adoptAccount(currentUserId)
+    if (this.queue.length === 0) return true
 
     // React Native has no `onLine`; failed requests are retried instead.
     if (navigator.onLine === false) {
       return true
     }
+
+    // The credentials may be of another account already, which the app learns by asking whose
+    // they are. Changes of this account wait for it then, as the transaction queue has it.
+    const sessionUserId = await verifySessionUser()
+    if (sessionUserId === undefined) return false
+    if (sessionUserId !== currentUserId) return true
 
     const changedDomainsByRemoteTab = {} as Partial<Record<RemoteSettingsTab, Set<SettingDomain>>>
     const domainOverrides = {} as Partial<Record<SettingDomain, Record<string, unknown>>>
@@ -562,7 +653,7 @@ class SettingSyncQueue {
       return this.chain
     }
 
-    this.bindQueueOwner(currentUserId)
+    this.adoptAccount(currentUserId)
 
     if (!tab) {
       const groupedPayloads = {} as Partial<Record<RemoteSettingsTab, Record<string, unknown>>>
@@ -623,7 +714,7 @@ class SettingSyncQueue {
     const currentUserId = this.getCurrentUserId()
     if (!currentUserId) return
 
-    this.bindQueueOwner(currentUserId)
+    this.adoptAccount(currentUserId)
 
     let remoteSettings: Awaited<ReturnType<typeof this.fetchSettingRemote>> | null = null
     try {
@@ -639,7 +730,8 @@ class SettingSyncQueue {
       return
     }
 
-    if (!remoteSettings) return
+    // Another account may have signed in meanwhile
+    if (!remoteSettings || this.ownerUserId !== currentUserId) return
     if (__DEV__) {
       console.log("remote settings:", remoteSettings)
     }
@@ -666,7 +758,9 @@ class SettingSyncQueue {
     const currentUserId = this.getCurrentUserId()
     if (!currentUserId) return
 
-    const doneKey = `setting_sync_local_first_${currentUserId}`
+    // Another account's settings are gone from the device after this
+    this.adoptAccount(currentUserId)
+    const doneKey = `${LOCAL_FIRST_KEY_PREFIX}${currentUserId}`
     if (kv.getSync(doneKey)) return
     kv.setSync(doneKey, "1")
 
@@ -771,7 +865,12 @@ export const settingSyncQueue = new SettingSyncQueue()
 
 // Registered at module load, before the sync engine starts: once the settings were loaded in
 // full, launches no longer request them and other devices' changes arrive through the log.
-registerSyncModel("setting", {
+registerSyncModel(SYNC_MODEL, {
   bootstrap: () => settingSyncQueue.syncLocal({ rethrow: true }),
   apply: (action) => settingSyncQueue.applyRemoteChange(action),
+})
+
+// Changes that waited for their account are sent as soon as it is known to be signed in.
+onSessionUserConfirmed((userId) => {
+  if (userId) settingSyncQueue.resume()
 })

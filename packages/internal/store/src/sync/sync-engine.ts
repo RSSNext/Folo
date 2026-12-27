@@ -554,7 +554,12 @@ class SyncEngine implements Resetable {
     // registers later loads it in full instead of trusting a change log it never saw.
     if (this.unhandledModels.has(action.model)) return
     this.unhandledModels.add(action.model)
-    await SyncMetaService.delete(modelBootstrappedKey(action.model)).catch(() => {})
+    await this.reloadModel(action.model)
+  }
+
+  /** The app has lost what it had of a registered model, so the next pull loads it in full. */
+  async reloadModel(model: string) {
+    await SyncMetaService.delete(modelBootstrappedKey(model)).catch(() => {})
   }
 
   private async applySubscriptionAction(action: SyncAction, summary: PullSummary) {

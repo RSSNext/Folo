@@ -898,6 +898,7 @@ describe("unreadSyncService", () => {
     } => ({
       ensureSynced: vi.fn(async () => true),
       catchUp: vi.fn(async () => true),
+      reloadModel: vi.fn(async () => {}),
       requestUnreadCalibration: vi.fn(async () => {}),
       recordUnreadSnapshot: vi.fn(async () => {}),
     })

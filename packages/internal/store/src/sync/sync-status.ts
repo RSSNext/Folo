@@ -36,6 +36,8 @@ export const willSyncEngineDeliver = () => active || bootstrapping
 export interface SyncEngineHandle {
   ensureSynced: () => Promise<boolean>
   catchUp: (delayMs?: number) => Promise<boolean>
+  /** The app has lost what it had of a registered model, so the next pull loads it in full. */
+  reloadModel: (model: string) => Promise<void>
   requestUnreadCalibration: () => Promise<void>
   /** A full unread snapshot was taken; the counters logged up to this id are inside it. */
   recordUnreadSnapshot: (lastSyncId: number) => Promise<void>
@@ -56,6 +58,9 @@ export const ensureSyncedThroughEngine = () => engine?.ensureSynced() ?? Promise
 /** Pick up a change the server made outside the transaction queue. `false`: use a full request. */
 export const catchUpThroughEngine = (delayMs?: number) =>
   engine?.catchUp(delayMs) ?? Promise.resolve(false)
+
+export const reloadModelThroughEngine = (model: string) =>
+  engine?.reloadModel(model) ?? Promise.resolve()
 
 export const requestUnreadCalibration = () =>
   engine?.requestUnreadCalibration() ?? Promise.resolve()

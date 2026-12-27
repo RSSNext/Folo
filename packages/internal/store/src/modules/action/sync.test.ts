@@ -44,6 +44,7 @@ const conflictError = () =>
 const engine = (synced: boolean) => ({
   ensureSynced: vi.fn(async () => synced),
   catchUp: vi.fn(async () => synced),
+  reloadModel: vi.fn(async () => {}),
   requestUnreadCalibration: vi.fn(async () => {}),
   recordUnreadSnapshot: vi.fn(async () => {}),
 })

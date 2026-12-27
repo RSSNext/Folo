@@ -1,3 +1,4 @@
+import { clearAccountInSession, startSessionCheck } from "@follow/store/sync/account"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -24,6 +25,7 @@ vi.mock("@/src/lib/kv", () => ({
     delete: async (key: string) => {
       mocks.kv.delete(key)
     },
+    keys: () => [...mocks.kv.keys()],
   },
 }))
 
@@ -94,6 +96,8 @@ describe("mobile setting sync", () => {
     mocks.kv.set("setting_sync_local_first_user-1", "1")
     mocks.settingsGet.mockResolvedValue({ code: 0, settings: {}, updated: {} })
     mocks.settingsUpdate.mockReset()
+    clearAccountInSession()
+    startSessionCheck().confirm("user-1")
     await settingSyncQueue.init()
   })
 

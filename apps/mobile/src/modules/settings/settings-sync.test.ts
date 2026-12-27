@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
  * the requests, the storage and what the phone itself says are stand-ins.
  */
 
-const { requests, storage } = vi.hoisted(() => {
+const { requests, storage, database } = vi.hoisted(() => {
   // Read by the shared constants at import
   vi.stubGlobal("ELECTRON", false)
   vi.stubGlobal("__DEV__", false)
@@ -14,6 +14,8 @@ const { requests, storage } = vi.hoisted(() => {
   return {
     requests: { get: vi.fn(), update: vi.fn() },
     storage: new Map<string, string>(),
+    /** What the database has besides the data of the account. Signing out empties it. */
+    database: new Map<string, string>(),
   }
 })
 
@@ -36,11 +38,15 @@ vi.mock("@follow/tracker", () => ({
   tracker: { manager: { captureException: vi.fn() } },
 }))
 vi.mock("@follow/database/services/sync-meta", () => ({
-  SyncMetaService: { get: async () => null, set: async () => {}, delete: async () => {} },
+  SyncMetaService: {
+    get: async (key: string) => database.get(key) ?? null,
+    set: async (key: string, value: string) => void database.set(key, value),
+    delete: async (key: string) => void database.delete(key),
+  },
 }))
 
 const load = async () => {
-  const [{ settingSyncQueue }, general, ui, spotlight, { useUserStore }, account] =
+  const [{ settingSyncQueue }, general, ui, spotlight, { useUserStore }, account, syncStatus] =
     await Promise.all([
       import("./sync-queue"),
       import("@/src/atoms/settings/general"),
@@ -48,8 +54,9 @@ const load = async () => {
       import("@/src/atoms/settings/spotlight"),
       import("@follow/store/user/store"),
       import("@follow/store/sync/account"),
+      import("@follow/store/sync/sync-status"),
     ])
-  return { settingSyncQueue, general, ui, spotlight, useUserStore, account }
+  return { settingSyncQueue, general, ui, spotlight, useUserStore, account, syncStatus }
 }
 
 let app: Awaited<ReturnType<typeof load>>
@@ -61,8 +68,17 @@ const signIn = (userId: string | null) => {
   app.account.startSessionCheck().confirm(userId)
 }
 
-/** Ends the app without a warning and starts it again. `meanwhile` happens as it starts. */
-const launch = async (userId: string | null, meanwhile = () => {}) => {
+interface Launch {
+  /** The session endpoint can answer before the database was read */
+  first?: () => void
+  /** The sync engine runs before the queue is started, and can have an answer by then */
+  before?: () => Promise<unknown>
+  /** As the queue starts */
+  meanwhile?: () => void
+}
+
+/** Ends the app without a warning and starts it again. */
+const launch = async (userId: string | null, { first, before, meanwhile }: Launch = {}) => {
   // What is still waiting belongs to the app that ended
   vi.clearAllTimers()
   app?.settingSyncQueue.teardown()
@@ -72,11 +88,39 @@ const launch = async (userId: string | null, meanwhile = () => {}) => {
   app.general.initializeDefaultGeneralSettings()
   app.spotlight.initializeDefaultSpotlightSettings()
   if (userId) app.useUserStore.setState({ whoami: { id: userId } as never })
+  first?.()
+  await app.account.loadLocalDataOwner(userId)
+  await before?.()
   const started = app.settingSyncQueue.init()
-  meanwhile()
+  meanwhile?.()
   await started
   if (userId) signIn(userId)
 }
+
+/** Signing out empties the database and starts the app anew. */
+const signOut = () => {
+  database.clear()
+  return launch(null)
+}
+
+/** What the sync engine does for an account that is new on the device: it loads the settings. */
+const loadFromServer = (settings: Record<string, object>, updated = "2026-12-27T00:00:00.000Z") => {
+  requests.get.mockResolvedValue({
+    code: 0,
+    settings,
+    updated: Object.fromEntries(Object.keys(settings).map((tab) => [tab, updated])),
+  })
+  return app.settingSyncQueue.syncLocal()
+}
+
+const rule = {
+  id: "rule-1",
+  enabled: true,
+  pattern: "Folo",
+  patternType: "keyword",
+  caseSensitive: false,
+  color: "#FDE68A",
+} as const
 
 const sent = () => requests.update.mock.calls.map(([body]) => body as Record<string, unknown>)
 
@@ -89,6 +133,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.useFakeTimers({ now: Date.parse("2026-12-27T00:00:00.000Z") })
   storage.clear()
+  database.clear()
   requests.get.mockReset().mockResolvedValue({ code: 0, settings: {}, updated: {} })
   requests.update.mockReset().mockResolvedValue({ code: 0 })
   return () => {
@@ -125,7 +170,7 @@ describe("a change that was not sent yet", () => {
     await vi.advanceTimersByTimeAsync(3000)
 
     requests.update.mockReset().mockResolvedValue({ code: 0 })
-    await launch("me", () => app.general.setGeneralSetting("dimRead", true))
+    await launch("me", { meanwhile: () => app.general.setGeneralSetting("dimRead", true) })
     await vi.advanceTimersByTimeAsync(5000)
 
     expect(sent()).toEqual([{ tab: "general", unreadOnly: true, dimRead: true }])
@@ -138,5 +183,222 @@ describe("a change that was not sent yet", () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+  })
+})
+
+describe("another account", () => {
+  it("gets its own settings and the defaults, not those of the account before", async () => {
+    await launch("me")
+    app.general.setGeneralSetting("unreadOnly", true)
+    app.general.setGeneralSetting("language", "ja")
+    app.ui.setUISetting("colorScheme", "dark")
+    app.ui.setUISetting("fontScale", 1.2)
+    app.spotlight.setSpotlightSetting("spotlights", [rule])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toHaveLength(2)
+    requests.update.mockClear()
+
+    await signOut()
+    signIn("other")
+    await loadFromServer({ general: { dimRead: true } })
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(sent()).toEqual([])
+    expect(app.general.getGeneralSettings()).toMatchObject({ unreadOnly: false, dimRead: true })
+    expect(app.ui.getUISettings()).toMatchObject({ colorScheme: "system" })
+    expect(app.spotlight.getSpotlightSettings().spotlights).toEqual([])
+    // What belongs to the device stays
+    expect(app.general.getGeneralSettings().language).toBe("ja")
+    expect(app.ui.getUISettings().fontScale).toBe(1.2)
+  })
+
+  it("does not get changes of the account before that were not sent yet", async () => {
+    requests.update.mockRejectedValue(new Error("fetch failed: offline"))
+    await launch("me")
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(5000)
+    requests.update.mockReset().mockResolvedValue({ code: 0 })
+
+    // The session was replaced by one of another account, and the app has not noticed
+    app.account.invalidateSessionUser()
+    app.account.startSessionCheck().confirm("other")
+    app.settingSyncQueue.resume()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sent()).toEqual([])
+
+    await signOut()
+    signIn("other")
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sent()).toEqual([])
+    expect(app.general.getGeneralSettings().unreadOnly).toBe(false)
+  })
+
+  describe("when the settings are from an app that did not write down whose they are", () => {
+    beforeEach(() => {
+      storage.set("follow-rn-general", JSON.stringify({ unreadOnly: true, language: "ja" }))
+      storage.set("setting_sync_local_first_me", "1")
+    })
+
+    it.each([
+      { name: "was updated while they were in use", update: () => launch("me") },
+      { name: "was updated after they were", update: () => Promise.resolve() },
+    ])("gets none of them if the app $name", async ({ update }) => {
+      await update()
+      await signOut()
+      signIn("other")
+      // The app can be ended before the settings of this account are there
+      await launch("other")
+      await vi.advanceTimersByTimeAsync(60_000)
+      await loadFromServer({ general: { dimRead: true } })
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      expect(sent()).toEqual([])
+      expect(app.general.getGeneralSettings()).toMatchObject({
+        unreadOnly: false,
+        dimRead: true,
+        language: "ja",
+      })
+    })
+
+    it("gets none of them if it had just signed in when the app was updated", async () => {
+      // Its data is here, but its settings were not loaded yet
+      database.set("localDataOwner", "other")
+      await launch("other")
+      await vi.advanceTimersByTimeAsync(60_000)
+      await loadFromServer({ general: { dimRead: true } })
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      expect(sent()).toEqual([])
+      expect(app.general.getGeneralSettings()).toMatchObject({ unreadOnly: false, dimRead: true })
+    })
+
+    it("gets none of them if its session is known before the app has read whose data it has", async () => {
+      database.set("localDataOwner", "me")
+      await launch(null, { first: () => signIn("other") })
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      expect(sent()).toEqual([])
+      expect(app.general.getGeneralSettings()).toMatchObject({ unreadOnly: false, language: "ja" })
+    })
+  })
+
+  it("gets none of them when its first answers are faster than the start of the app", async () => {
+    await launch("me")
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(5000)
+    requests.update.mockClear()
+
+    await signOut()
+    signIn("other")
+    await launch("other", { before: () => loadFromServer({ general: { dimRead: true } }) })
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(sent()).toEqual([])
+    expect(app.general.getGeneralSettings()).toMatchObject({ unreadOnly: false, dimRead: true })
+  })
+})
+
+describe("an answer that was on its way when another account signed in", () => {
+  it("is not taken for one to that account", async () => {
+    await launch("me")
+    const answers: ((value: object) => void)[] = []
+    requests.get.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+    const load = (settings: Record<string, object>) => ({
+      code: 0,
+      settings,
+      updated: Object.fromEntries(
+        Object.keys(settings).map((tab) => [tab, "2026-12-27T00:00:00.000Z"]),
+      ),
+    })
+    const loadedBefore = app.settingSyncQueue.syncLocal()
+    signIn("other")
+    const loaded = app.settingSyncQueue.syncLocal()
+
+    expect(answers).toHaveLength(2)
+    answers[1]!(load({ general: { dimRead: true } }))
+    await loaded
+    answers[0]!(load({ general: { unreadOnly: true }, appearance: { spotlights: [rule] } }))
+    await loadedBefore
+    expect(app.general.getGeneralSettings()).toMatchObject({ unreadOnly: false, dimRead: true })
+    expect(app.spotlight.getSpotlightSettings().spotlights).toEqual([])
+  })
+})
+
+describe("the same account", () => {
+  it("keeps its settings when it signs in again", async () => {
+    await launch("me")
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(5000)
+    await signOut()
+    signIn("me")
+    await loadFromServer({ general: { unreadOnly: true } })
+
+    expect(app.general.getGeneralSettings().unreadOnly).toBe(true)
+  })
+
+  it.each([
+    { name: "while it was signed in", update: () => launch("me") },
+    { name: "after its session had ended", update: () => Promise.resolve() },
+  ])("keeps its settings when the app was updated $name", async ({ update }) => {
+    // Two accounts were here, with an app that did not write down whose settings it has
+    storage.set("follow-rn-general", JSON.stringify({ unreadOnly: true }))
+    storage.set("setting_sync_local_first_other", "1")
+    storage.set("setting_sync_local_first_me", "1")
+    database.set("localDataOwner", "me")
+
+    await update()
+    // Its session has ended, which leaves the database as it is, so nothing is loaded anew
+    await launch(null)
+    signIn("me")
+    app.general.setGeneralSetting("dimRead", true)
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(app.general.getGeneralSettings()).toMatchObject({ unreadOnly: true, dimRead: true })
+    expect(sent()).toEqual([{ tab: "general", dimRead: true }])
+  })
+
+  it("has its settings loaded anew when nobody can tell whose were here", async () => {
+    storage.set("follow-rn-general", JSON.stringify({ unreadOnly: true }))
+    storage.set("setting_sync_local_first_other", "1")
+    storage.set("setting_sync_local_first_me", "1")
+    // Its session has ended, which leaves the database as it is. It does not say whose it is
+    await launch(null)
+    const reloadModel = vi.fn(async () => {})
+    app.syncStatus.registerSyncEngine({ reloadModel } as never)
+    signIn("me")
+
+    expect(app.general.getGeneralSettings().unreadOnly).toBe(false)
+    expect(reloadModel).toHaveBeenCalledExactlyOnceWith("setting")
+  })
+
+  it("sends what was changed while nobody was signed in", async () => {
+    await launch("me")
+    await signOut()
+    app.general.setGeneralSetting("unreadOnly", true)
+    app.general.setGeneralSetting("language", "ja")
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sent()).toEqual([])
+
+    signIn("me")
+    await loadFromServer({ general: { unreadOnly: false } })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(app.general.getGeneralSettings().unreadOnly).toBe(true)
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+  })
+})
+
+describe("whoever signs in first", () => {
+  it("gets what was set before, and all else from the account", async () => {
+    await launch(null)
+    app.general.setGeneralSetting("unreadOnly", true)
+    // The app may be ended in between
+    await launch(null)
+
+    signIn("me")
+    await loadFromServer({ general: { unreadOnly: false, dimRead: true } })
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+    expect(app.general.getGeneralSettings().unreadOnly).toBe(true)
   })
 })
