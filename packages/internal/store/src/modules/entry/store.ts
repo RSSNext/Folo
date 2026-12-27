@@ -18,11 +18,7 @@ import { clearAllFeedUnreadDirty, clearFeedUnreadDirty } from "../feed/hooks"
 import { feedActions } from "../feed/store"
 import { getSubscriptionById } from "../subscription/getter"
 import { getDefaultCategory } from "../subscription/utils"
-import type {
-  FeedIdOrInboxHandle,
-  InsertedBeforeTimeRangeFilter,
-  PublishAtTimeRangeFilter,
-} from "../unread/types"
+import type { EntryTimeRange, FeedIdOrInboxHandle } from "../unread/types"
 import { userActions } from "../user/store"
 import { getEntry } from "./getter"
 import type { EntryModel, FetchEntriesProps, FetchEntriesPropsSettings } from "./types"
@@ -366,18 +362,15 @@ class EntryActions implements Hydratable, Resetable {
     entryIds?: EntryId[]
     ids?: FeedIdOrInboxHandle[]
     read: boolean
-    time?: PublishAtTimeRangeFilter | InsertedBeforeTimeRangeFilter
+    time?: EntryTimeRange
   }): EntryId[] {
     const state = get()
+    const { startTime, endTime, insertedBefore } = time ?? {}
     const matchesTime = (entry: EntryModel) => {
-      if (time && "startTime" in time) {
-        const publishedAt = +new Date(entry.publishedAt)
-        if (publishedAt < time.startTime || publishedAt > time.endTime) return false
-      }
-      if (time && "insertedBefore" in time && +new Date(entry.insertedAt) >= time.insertedBefore) {
-        return false
-      }
-      return true
+      const publishedAt = +new Date(entry.publishedAt)
+      if (startTime !== undefined && publishedAt < startTime) return false
+      if (endTime !== undefined && publishedAt > endTime) return false
+      return insertedBefore === undefined || +new Date(entry.insertedAt) < insertedBefore
     }
 
     const affected = new Set<EntryId>()
@@ -413,7 +406,7 @@ class EntryActions implements Hydratable, Resetable {
     entryIds?: EntryId[]
     ids?: FeedIdOrInboxHandle[]
     read: boolean
-    time?: PublishAtTimeRangeFilter | InsertedBeforeTimeRangeFilter
+    time?: EntryTimeRange
   }) {
     const affectedEntryIds = this.collectEntryIdsToMarkInSession({ entryIds, ids, read, time })
     if (affectedEntryIds.length === 0) return affectedEntryIds

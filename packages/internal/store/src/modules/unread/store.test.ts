@@ -268,6 +268,110 @@ describe("unreadSyncService", () => {
       ])
     })
 
+    describe("above or below an entry", () => {
+      const at = (time: string) => Date.parse(`2026-01-01T${time}:00.000Z`)
+      const fetchedTime = at("12:00")
+      const isRead = () =>
+        Object.values(useEntryStore.getState().data)
+          .filter((entry) => entry.read)
+          .map((entry) => entry.id)
+
+      beforeEach(() => {
+        // Newest first. "late" came to the server only after the list was loaded
+        const entries = Object.fromEntries(
+          [
+            ["newest", "11:00", "11:30"],
+            ["late", "10:00", "12:30"],
+            ["middle", "09:00", "09:30"],
+            ["oldest", "08:00", "08:30"],
+          ].map(([id, publishedAt, insertedAt]) => [
+            id,
+            {
+              ...createEntry(id!, "feed1", false, new Date(at(publishedAt!))),
+              insertedAt: new Date(at(insertedAt!)),
+            },
+          ]),
+        )
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: entries,
+          entryIdSet: new Set(Object.keys(entries)),
+        }))
+      })
+
+      it.each([
+        ["desc", "above", { startTime: at("09:00") + 1 }, ["newest"]],
+        ["desc", "below", { endTime: at("09:00") - 1 }, ["oldest"]],
+        ["asc", "above", { endTime: at("09:00") - 1 }, ["oldest"]],
+        ["asc", "below", { startTime: at("09:00") + 1 }, ["newest"]],
+      ] as const)(
+        "leaves unread what came after a %s list was loaded and is %s",
+        async (sortOrder, position, range, read) => {
+          const entryIds = ["newest", "middle", "oldest"]
+          await unreadSyncService.markSeenAsRead({
+            ...list,
+            entryIds: sortOrder === "asc" ? entryIds.toReversed() : entryIds,
+            fetchedTime,
+            side: { entryId: "middle", position, sortOrder },
+          })
+          expect(isRead()).toEqual(read)
+          await flushQueue()
+
+          expect(markAllAsReadMock.mock.calls).toEqual([
+            [
+              {
+                view: FeedViewType.Articles,
+                feedId: "feed1",
+                excludePrivate: false,
+                ...range,
+                insertedBefore: fetchedTime,
+              },
+            ],
+          ])
+          expect(entryPatchManyMock).toHaveBeenCalledWith({
+            feedIds: ["feed1"],
+            entry: { read: true },
+            time: { ...range, insertedBefore: fetchedTime },
+          })
+        },
+      )
+
+      it("marks what is shown above while the list has nothing from the server", async () => {
+        await unreadSyncService.markSeenAsRead({
+          ...list,
+          entryIds: ["newest", "middle", "oldest"],
+          side: { entryId: "oldest", position: "above", sortOrder: "desc" },
+        })
+        await flushQueue()
+
+        expect(markAllAsReadMock).not.toHaveBeenCalled()
+        expect(markAsReadMock.mock.calls).toEqual([
+          [{ entryIds: ["newest", "middle"], isInbox: false, readHistories: [] }],
+        ])
+      })
+
+      it("marks what is below up to the newest that is stored, as not all of it is", async () => {
+        await unreadSyncService.markSeenAsRead({
+          ...list,
+          entryIds: ["newest", "middle"],
+          side: { entryId: "newest", position: "below", sortOrder: "desc" },
+        })
+        await flushQueue()
+
+        expect(markAllAsReadMock.mock.calls).toEqual([
+          [
+            {
+              view: FeedViewType.Articles,
+              feedId: "feed1",
+              excludePrivate: false,
+              endTime: at("11:00") - 1,
+              insertedBefore: at("11:30") + 1,
+            },
+          ],
+        ])
+      })
+    })
+
     it("marks starred entries one by one, as the server cannot mark all of them", async () => {
       await unreadSyncService.markSeenAsRead({
         ...list,

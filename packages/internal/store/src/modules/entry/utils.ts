@@ -1,6 +1,7 @@
 import { FeedViewType } from "@follow/constants"
 
 import { FEED_COLLECTION_LIST, ROUTE_FEED_PENDING } from "../../constants/app"
+import type { EntryTimeRange } from "../unread/types"
 import type { EntrySortOrder, UseEntriesReturn } from "./types"
 
 export function isTimelineEntriesSource({
@@ -27,6 +28,7 @@ export function getEffectiveEntrySortOrder({
   return unreadOnly && isTimelineSource ? (sortOrder ?? "desc") : "desc"
 }
 
+/** What is above or below an entry in a list, without the entry itself, by the time of publication. */
 export function getMarkReadTimeRange({
   publishedAt,
   position,
@@ -35,20 +37,12 @@ export function getMarkReadTimeRange({
   publishedAt: Date | string
   position: "above" | "below"
   sortOrder: EntrySortOrder
-}) {
+}): EntryTimeRange {
   const publishedAtTime = new Date(publishedAt).getTime()
   const targetsOlderEntries =
     (position === "above" && sortOrder === "asc") || (position === "below" && sortOrder === "desc")
 
-  return targetsOlderEntries
-    ? {
-        startTime: 1,
-        endTime: publishedAtTime - 1,
-      }
-    : {
-        startTime: publishedAtTime + 1,
-        endTime: Date.now(),
-      }
+  return targetsOlderEntries ? { endTime: publishedAtTime - 1 } : { startTime: publishedAtTime + 1 }
 }
 
 export function getEntriesParams({

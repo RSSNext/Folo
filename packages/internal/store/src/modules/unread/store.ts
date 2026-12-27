@@ -17,13 +17,14 @@ import {
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
 import { getEntry } from "../entry/getter"
 import { entryActions } from "../entry/store"
+import type { EntrySortOrder } from "../entry/types"
+import { getMarkReadTimeRange } from "../entry/utils"
 import { setFeedUnreadDirty } from "../feed/hooks"
 import { getListFeedIds } from "../list/getters"
 import { getSubscribedFeedIdAndInboxHandlesByView } from "../subscription/getter"
 import type {
+  EntryTimeRange,
   FeedIdOrInboxHandle,
-  InsertedBeforeTimeRangeFilter,
-  PublishAtTimeRangeFilter,
   UnreadState,
   UnreadStoreModel,
   UnreadUpdateOptions,
@@ -43,7 +44,22 @@ type ReadEntryTarget = {
   isInbox: boolean
 }
 
-type TimeRangeFilter = PublishAtTimeRangeFilter | InsertedBeforeTimeRangeFilter
+/** The part of a list above or below an entry, which is not in it itself. */
+export interface ListSide {
+  entryId: string
+  position: "above" | "below"
+  sortOrder: EntrySortOrder
+}
+
+const getEntryIdsOnSide = (entryIds: string[], { entryId, position }: ListSide) => {
+  const index = entryIds.indexOf(entryId)
+  if (index === -1) return []
+  return position === "above" ? entryIds.slice(0, index) : entryIds.slice(index + 1)
+}
+
+/** The newest time at which the server got an entry that is stored on the device. */
+const getNewestInsertedAt = (entryIds: string[]) =>
+  Math.max(0, ...entryIds.map((entryId) => +new Date(getEntry(entryId)?.insertedAt ?? 0)))
 
 const countEntriesById = (entryIds: string[]): UnreadStoreModel => {
   const countById: UnreadStoreModel = {}
@@ -101,7 +117,7 @@ interface MarkAllReadPayload {
   /** Local entries that were unread when the intent was recorded. */
   entryIds: string[]
   args: MarkAllAsReadRequest
-  time?: TimeRangeFilter
+  time?: EntryTimeRange
   /** Optimistic decrement per id. Equals the full count when no time filter is given. */
   unreadCountById: UnreadStoreModel
   /** Counts before the optimistic decrement, used to settle time-filtered requests. */
@@ -338,7 +354,7 @@ class UnreadSyncService {
     args,
   }: {
     ids: FeedIdOrInboxHandle[]
-    time?: TimeRangeFilter
+    time?: EntryTimeRange
     args: MarkAllAsReadRequest
   }) {
     if (!ids || ids.length === 0) return
@@ -378,7 +394,7 @@ class UnreadSyncService {
       isCollection?: boolean
       insertedBefore?: number
     } | null
-    time?: TimeRangeFilter
+    time?: EntryTimeRange
     excludePrivate: boolean
   }) {
     const args: MarkAllAsReadRequest = {
@@ -414,24 +430,42 @@ class UnreadSyncService {
 
   /**
    * Mark a list as read as far as it was on the screen: what the server had when the list was
-   * asked for. A list that only has what is stored on the device has no such time. What it
-   * shows is marked then, as the server may have more of which nobody has seen anything. So are
-   * the starred entries, which the server cannot mark as a whole.
+   * asked for, or the `side` of an entry of that.
+   *
+   * A list that only has what is stored on the device has no such time, and the server may have
+   * more of which nobody has seen anything. What the list shows is marked then. Below an entry
+   * the device may not have everything, so what is newer than the newest it knows is left out
+   * instead. The starred entries, which the server cannot mark as a whole, are marked as shown.
    */
   async markSeenAsRead({
     entryIds,
     fetchedTime,
+    side,
     ...scope
   }: Omit<Parameters<UnreadSyncService["markBatchAsRead"]>[0], "time"> & {
-    /** The entries of the list */
+    /** The entries of the list in its order */
     entryIds: string[]
     fetchedTime?: number
+    side?: ListSide
   }) {
-    if (fetchedTime === undefined || scope.filter?.isCollection) {
-      await this.markEntriesAsRead(entryIds, { isPassedBy: true })
+    const entry = side && getEntry(side.entryId)
+    if (side && !entry) return
+
+    const insertedBefore =
+      fetchedTime ?? (side?.position === "below" ? getNewestInsertedAt(entryIds) + 1 : undefined)
+    if (insertedBefore === undefined || scope.filter?.isCollection) {
+      const seenIds = side ? getEntryIdsOnSide(entryIds, side) : entryIds
+      await this.markEntriesAsRead(seenIds, { isPassedBy: true })
       return
     }
-    await this.markBatchAsRead({ ...scope, time: { insertedBefore: fetchedTime } })
+
+    await this.markBatchAsRead({
+      ...scope,
+      time: {
+        ...(side && getMarkReadTimeRange({ ...side, publishedAt: entry!.publishedAt })),
+        insertedBefore,
+      },
+    })
   }
 
   async markViewAsRead(view: FeedViewType, excludePrivate: boolean) {
@@ -441,7 +475,7 @@ class UnreadSyncService {
     })
   }
 
-  async markFeedAsRead(feedId: string | string[], time?: PublishAtTimeRangeFilter) {
+  async markFeedAsRead(feedId: string | string[], time?: EntryTimeRange) {
     const feedIds = Array.isArray(feedId) ? feedId : [feedId]
 
     await this.markBatchAsRead({
@@ -454,7 +488,7 @@ class UnreadSyncService {
     })
   }
 
-  async markListAsRead(listId: string, time?: PublishAtTimeRangeFilter) {
+  async markListAsRead(listId: string, time?: EntryTimeRange) {
     await this.markBatchAsRead({
       view: undefined,
       excludePrivate: false,

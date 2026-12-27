@@ -64,4 +64,16 @@ describe("markSeenByRoute", () => {
       ],
     ])
   })
+
+  test("marks only what is above an entry of the list", async () => {
+    await show(["entry-1", "entry-2"], 1000)
+    const side = { entryId: "entry-2", position: "above", sortOrder: "desc" } as const
+    await markSeenByRoute({ view: FeedViewType.Articles, feedId: "news" }, side)
+
+    expect(markSeenAsRead.mock.calls[0]![0]).toMatchObject({
+      entryIds: ["entry-1", "entry-2"],
+      fetchedTime: 1000,
+      side,
+    })
+  })
 })

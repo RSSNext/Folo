@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from "vitest"
+import { describe, expect, test } from "vitest"
 
 import {
   getEffectiveEntrySortOrder,
@@ -54,26 +54,15 @@ describe("isTimelineEntriesSource", () => {
 })
 
 describe("getMarkReadTimeRange", () => {
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
   test.each([
-    ["desc", "above", { startTime: 101, endTime: 1_000 }],
-    ["desc", "below", { startTime: 1, endTime: 99 }],
-    ["asc", "above", { startTime: 1, endTime: 99 }],
-    ["asc", "below", { startTime: 101, endTime: 1_000 }],
+    ["desc", "above", { startTime: 101 }],
+    ["desc", "below", { endTime: 99 }],
+    ["asc", "above", { endTime: 99 }],
+    ["asc", "below", { startTime: 101 }],
   ] as const)("uses the %s sort range for entries visually %s", (sortOrder, position, expected) => {
-    vi.useFakeTimers()
-    vi.setSystemTime(1_000)
-
-    expect(
-      getMarkReadTimeRange({
-        publishedAt: new Date(100),
-        position,
-        sortOrder,
-      }),
-    ).toEqual(expected)
+    expect(getMarkReadTimeRange({ publishedAt: new Date(100), position, sortOrder })).toEqual(
+      expected,
+    )
   })
 })
 

@@ -1,19 +1,11 @@
 import type { FeedViewType } from "@follow/constants"
 import { getCategoryFeedIds } from "@follow/store/subscription/getter"
+import type { ListSide } from "@follow/store/unread/store"
 import { unreadSyncService } from "@follow/store/unread/store"
 
 import { getGeneralSettings } from "~/atoms/settings/general"
 
 import { getEntryListSnap } from "./useEntryIdListSnap"
-
-export type MarkAllFilter =
-  | {
-      startTime: number
-      endTime: number
-    }
-  | {
-      insertedBefore: number
-    }
 
 interface MarkRoute {
   feedId?: string | undefined
@@ -41,15 +33,18 @@ const getMarkScope = ({ feedId, view, inboxId, listId, isAllFeeds }: MarkRoute) 
   }
 }
 
-export const markAllByRoute = async (route: MarkRoute, time?: MarkAllFilter) => {
+export const markAllByRoute = async (route: MarkRoute) => {
   const scope = getMarkScope(route)
   if (!scope) return
-  void unreadSyncService.markBatchAsRead({ ...scope, time })
+  void unreadSyncService.markBatchAsRead(scope)
 }
 
-/** Marks the list on the screen as read, without what arrived after it was loaded */
-export const markSeenByRoute = async (route: MarkRoute) => {
+/**
+ * Marks the list on the screen as read, or what is above or below an entry of it, without what
+ * arrived after the list was loaded
+ */
+export const markSeenByRoute = async (route: MarkRoute, side?: ListSide) => {
   const scope = getMarkScope(route)
   if (!scope) return
-  void unreadSyncService.markSeenAsRead({ ...scope, ...getEntryListSnap() })
+  void unreadSyncService.markSeenAsRead({ ...scope, ...getEntryListSnap(), side })
 }

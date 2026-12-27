@@ -22,7 +22,7 @@ export const EntryListFooter = () => {
       <ItemSeparator />
       <Pressable
         className="flex-row items-center justify-center gap-1.5 py-6 pl-6"
-        onPress={markSeenAsRead}
+        onPress={() => markSeenAsRead()}
       >
         <CheckCircleCuteReIcon height={16} width={16} color={labelColor} />
         <Text className="ml-2 font-bold text-label">
@@ -42,7 +42,7 @@ export const GridEntryListFooter = () => {
     <>
       <Pressable
         className="flex-row items-center justify-center gap-1.5 py-6"
-        onPress={markSeenAsRead}
+        onPress={() => markSeenAsRead()}
       >
         <CheckCircleCuteReIcon height={16} width={16} />
         <Text className="font-bold text-label">
