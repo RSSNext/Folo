@@ -23,7 +23,7 @@ import { invalidateEntriesQuery } from "../entry/hooks"
 import { getFeedById, getFeedServerId } from "../feed/getter"
 import { feedActions } from "../feed/store"
 import { inboxActions } from "../inbox/store"
-import { getListById } from "../list/getters"
+import { getListById, getListFeedIds } from "../list/getters"
 import { listActions } from "../list/store"
 import { unreadActions } from "../unread/store"
 import { whoami } from "../user/getters"
@@ -139,26 +139,27 @@ const get = useSubscriptionStore.getState
 
 const immerSet = createImmerSetter(useSubscriptionStore)
 
-// Feeds followed only through an unfollowed list no longer count as unread
-const clearUnreadOfFeedsOnlyInLists = (unfollowedLists: SubscriptionModel[]) => {
-  if (unfollowedLists.length === 0) return
-  const stillFollowed = new Set<string>()
-  for (const subscription of Object.values(get().data)) {
-    if (subscription.feedId) stillFollowed.add(subscription.feedId)
-    if (subscription.listId) {
-      for (const feedId of getListById(subscription.listId)?.feedIds ?? []) {
-        stillFollowed.add(feedId)
-      }
-    }
-  }
-  for (const list of unfollowedLists) {
-    if (!list.listId) continue
-    for (const feedId of getListById(list.listId)?.feedIds ?? []) {
-      if (!stillFollowed.has(feedId)) {
-        unreadActions.updateById(feedId, 0)
-      }
-    }
-  }
+/** What is followed: a feed itself, or the feeds of a list */
+type FollowedIds = Pick<SubscriptionModel, "feedId" | "listId">
+
+const getFeedIds = ({ feedId, listId }: FollowedIds) =>
+  feedId ? [feedId] : listId ? (getListFeedIds(listId) ?? []) : []
+
+/**
+ * The feeds of what was unfollowed no longer count as unread, but for those that a followed list
+ * has as well, or that are followed besides the list: the server goes on counting them.
+ *
+ * Returns whether that is all. Some entries of a feed that is still followed may have come with
+ * the ended subscription alone, and are gone with it. Only a recount can tell.
+ */
+export const clearUnreadOfUnfollowed = async (unfollowed: FollowedIds[]) => {
+  const followedIds = new Set(Object.values(get().data).flatMap(getFeedIds))
+  const feedIds = unfollowed.flatMap(getFeedIds)
+  const endedIds = feedIds.filter((feedId) => !followedIds.has(feedId))
+  await Promise.all(endedIds.map((feedId) => unreadActions.updateById(feedId, 0)))
+
+  const areFeedsKnown = unfollowed.every(({ listId }) => !listId || getListById(listId))
+  return areFeedsKnown && endedIds.length === feedIds.length
 }
 
 /**
@@ -707,10 +708,7 @@ class SubscriptionSyncService {
       await SubscriptionService.delete(unfollowed.map((i) => buildSubscriptionDbId(i)))
       invalidateViews(...unfollowed.map((i) => i.view))
 
-      for (const subscription of unfollowed) {
-        if (subscription.type === "feed") unreadActions.updateById(subscription.feedId, 0)
-      }
-      clearUnreadOfFeedsOnlyInLists(unfollowed.filter((i) => i.type === "list"))
+      await clearUnreadOfUnfollowed(unfollowed)
     }
 
     if (failed) throw requestError

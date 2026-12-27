@@ -529,6 +529,57 @@ describe("syncEngine", () => {
     expect(invalidateEntriesQueryMock).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps the count of a feed unfollowed on another device that a followed list has as well", async () => {
+    seedCursor(10)
+    const { subscriptionActions } = await import("../modules/subscription/store")
+    const { listActions } = await import("../modules/list/store")
+    const subscription = {
+      feedId: null,
+      listId: null,
+      inboxId: null,
+      userId: "user-1",
+      view: FeedViewType.Articles,
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: null,
+      category: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    }
+    subscriptionActions.upsertManyInSession([
+      { ...subscription, feedId: "feed-1", type: "feed" },
+      { ...subscription, feedId: "feed-2", type: "feed" },
+      { ...subscription, listId: "list-1", type: "list" },
+    ])
+    listActions.upsertManyInSession([{ id: "list-1", feedIds: ["feed-1"] } as never])
+    unreadActions.upsertManyInSession([
+      { id: "feed-1", count: 3 },
+      { id: "feed-2", count: 5 },
+    ])
+    deltaMock.mockResolvedValueOnce(
+      deltaResponse([
+        createAction({ id: 11, model: "subscription", modelId: "feed-2", action: "D" }),
+      ]),
+    )
+    await syncEngine.pull("interval")
+    expect(useUnreadStore.getState().data).toMatchObject({ "feed-1": 3, "feed-2": 0 })
+    expect(readsGetMock).not.toHaveBeenCalled()
+
+    // The entries are gone that only the subscription had brought
+    readsGetMock.mockImplementation(async () => {
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+      return { data: { "feed-1": 2 } }
+    })
+    deltaMock.mockResolvedValueOnce(
+      deltaResponse([
+        createAction({ id: 12, model: "subscription", modelId: "feed-1", action: "D" }),
+      ]),
+    )
+    await syncEngine.pull("interval")
+    expect(useSubscriptionStore.getState().data["feed-1"]).toBeUndefined()
+    expect(readsGetMock).toHaveBeenCalledTimes(1)
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(2)
+  })
+
   it("keeps an unfollow and its undo against older rows that the delta still returns", async () => {
     seedCursor(10)
     deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 10 }))

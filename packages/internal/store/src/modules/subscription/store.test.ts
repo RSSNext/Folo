@@ -474,6 +474,28 @@ describe("subscriptionSyncService", () => {
     expect(useUnreadStore.getState().data.direct).toBe(3)
   })
 
+  test("keeps the unread count of an unfollowed feed that a followed list has as well", async () => {
+    const list: SubscriptionModel = {
+      ...createSubscription("", FeedViewType.Articles, null),
+      feedId: null,
+      listId: "list1",
+      type: "list",
+    }
+    seed([
+      createSubscription("inList", FeedViewType.Articles, null),
+      createSubscription("alone", FeedViewType.Articles, null),
+    ])
+    useSubscriptionStore.setState((state) => ({ data: { ...state.data, list1: list } }))
+    useListStore.setState({
+      lists: { list1: { id: "list1", feedIds: ["inList"] } as ListModel },
+    })
+    useUnreadStore.setState({ data: { inList: 3, alone: 5 } })
+
+    await subscriptionSyncService.unsubscribe(["inList", "alone"])
+    await vi.waitFor(() => expect(useUnreadStore.getState().data.alone).toBe(0))
+    expect(useUnreadStore.getState().data.inList).toBe(3)
+  })
+
   test("unfollows the selected feeds and lists in one request", async () => {
     const createList = (listId: string): SubscriptionModel => ({
       ...createSubscription("", FeedViewType.Articles, null),

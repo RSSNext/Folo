@@ -18,6 +18,7 @@ import { getListById } from "../modules/list/getters"
 import { listActions } from "../modules/list/store"
 import { getSubscriptionById } from "../modules/subscription/getter"
 import {
+  clearUnreadOfUnfollowed,
   getConfirmedSubscriptionChange,
   subscriptionActions,
   subscriptionSyncService,
@@ -591,6 +592,20 @@ class SyncEngine implements Resetable {
     }
 
     const current = getSubscriptionById(action.modelId)
+    if (action.action === "D") {
+      if (current) {
+        subscriptionActions.removeManyInSession([getSubscriptionStoreId(current)])
+        await SubscriptionService.delete([getSubscriptionDBId(current)])
+        addView(summary.invalidateViews, current.view)
+      }
+      // Also when it was unfollowed here, which kept the count of a feed that a list has as well
+      const isList = action.model === "list_subscription"
+      const isCountKnown = await clearUnreadOfUnfollowed([
+        { feedId: isList ? null : action.modelId, listId: isList ? action.modelId : null },
+      ])
+      if (!isCountKnown) summary.refreshUnread = true
+      return
+    }
     if (!current) return
 
     if (action.action === "U") {
@@ -609,20 +624,6 @@ class SyncEngine implements Resetable {
           addView(summary.invalidateViews, next.view)
         }
       }
-      return
-    }
-
-    if (action.action === "D") {
-      subscriptionActions.removeManyInSession([getSubscriptionStoreId(current)])
-      await SubscriptionService.delete([getSubscriptionDBId(current)])
-      if (current.feedId) {
-        await unreadActions.updateById(current.feedId, 0)
-      }
-      // The list's feeds may no longer be followed, which only a recount can tell
-      if (current.listId) {
-        summary.refreshUnread = true
-      }
-      addView(summary.invalidateViews, current.view)
     }
   }
 
