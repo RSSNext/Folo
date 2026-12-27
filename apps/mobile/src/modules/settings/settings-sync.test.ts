@@ -180,6 +180,23 @@ describe("a change that was not sent yet", () => {
     expect(sent()).toHaveLength(1)
   })
 
+  it("is not sent again after a restart once it was answered, whatever else is on its way", async () => {
+    await launch("me")
+    requests.update.mockImplementation(({ tab }: { tab: string }) =>
+      tab === "general" ? Promise.resolve({ code: 0 }) : new Promise(() => {}),
+    )
+    app.general.setGeneralSetting("unreadOnly", true)
+    app.ui.setUISetting("colorScheme", "dark")
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(sent()).toHaveLength(2)
+
+    // Another device may have changed it since
+    requests.update.mockReset().mockResolvedValue({ code: 0 })
+    await launch("me")
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([{ tab: "appearance", colorScheme: "dark" }])
+  })
+
   it("is sent together with one that is made while the app starts", async () => {
     requests.update.mockRejectedValue(new Error("fetch failed: offline"))
     await launch("me")

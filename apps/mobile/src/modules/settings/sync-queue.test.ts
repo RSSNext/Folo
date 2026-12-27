@@ -22,7 +22,7 @@ vi.mock("@/src/lib/kv", () => ({
     setSync: (key: string, value: string) => {
       mocks.kv.set(key, value)
     },
-    delete: async (key: string) => {
+    deleteSync: (key: string) => {
       mocks.kv.delete(key)
     },
     keys: () => [...mocks.kv.keys()],

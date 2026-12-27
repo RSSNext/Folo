@@ -21,6 +21,10 @@ class KV {
     return Storage.removeItem(key)
   }
 
+  deleteSync(key: string) {
+    Storage.removeItemSync(key)
+  }
+
   clear() {
     return Storage.clear()
   }

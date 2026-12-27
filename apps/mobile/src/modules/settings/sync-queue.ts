@@ -263,7 +263,7 @@ class SettingSyncQueue {
     for (const item of this.queue) delete item.isSignedOut
     this.ownerUserId = currentUserId
     kv.setSync(OWNER_KEY, currentUserId)
-    void this.persist()
+    this.persist()
   }
 
   /**
@@ -308,7 +308,7 @@ class SettingSyncQueue {
       if (isEmptyObject(nextPayload)) return
       this.enqueue(domain, nextPayload)
 
-      void this.persist()
+      this.persist()
     })
 
     this.disposers.push(d1)
@@ -359,9 +359,9 @@ class SettingSyncQueue {
   }
 
   private readonly storageKey = "setting_sync_queue"
-  private async persist() {
+  private persist() {
     if (this.queue.length === 0) {
-      kv.delete(this.storageKey)
+      kv.deleteSync(this.storageKey)
       return
     }
 
@@ -369,7 +369,7 @@ class SettingSyncQueue {
       ownerUserId: this.ownerUserId,
       queue: this.queue,
     }
-    kv.set(this.storageKey, JSON.stringify(payload))
+    kv.setSync(this.storageKey, JSON.stringify(payload))
   }
 
   private isLoaded = false
@@ -452,9 +452,6 @@ class SettingSyncQueue {
           sent = await this.flush()
         } finally {
           this.flushScheduled = false
-          // The queue is persisted on every change; drop the sent items from storage too, or the
-          // next launch restores them and treats their tabs as still waiting to be sent
-          void this.persist()
           // A change may have been made while the flush awaited the server, or the session of a
           // refused one confirmed
           const isWaiting = this.queue.length > 0
@@ -567,6 +564,8 @@ class SettingSyncQueue {
 
   private removeFromQueue(items: SettingSyncQueueItem[]) {
     this.queue = this.queue.filter((item) => !items.includes(item))
+    // At once: sent again by the next launch, they would undo what others have changed since
+    this.persist()
   }
 
   private acknowledge(change: AcknowledgedChange) {
@@ -660,7 +659,7 @@ class SettingSyncQueue {
       }
     }
     if (enqueued) {
-      void this.persist()
+      this.persist()
     }
   }
 
