@@ -502,6 +502,36 @@ describe("desktop spotlight setting sync", () => {
     expect(settingSyncQueue.queue).toEqual([])
   })
 
+  test("an older row of the log does not undo an answered change after a restart", async () => {
+    vi.useFakeTimers({ now: Date.parse("2030-04-14T12:00:00.000Z") })
+    const handler = getSyncModelHandler("setting")!
+    const rules = [createRule(), { ...createRule(), id: "rule-2", pattern: "beta" }]
+    await settingSyncQueue.init()
+    setGeneralSetting("actionLanguage", "ja")
+    setSpotlightSetting("spotlights", rules)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(settingSyncQueue.queue).toEqual([])
+    // What tells which one is older is kept with the settings, so the next start has it as well
+    for (const key of ["general", "spotlight"]) {
+      expect(JSON.parse(localStorage.getItem(getStorageNS(key))!)).toMatchObject({
+        updated: Date.parse("2030-04-14T12:00:00.000Z"),
+      })
+    }
+    settingSyncQueue.teardown()
+    await settingSyncQueue.init()
+
+    const updatedAt = "2030-04-14T11:59:59.000Z"
+    await handler.apply(settingAction("general", { payload: { actionLanguage: "en" }, updatedAt }))
+    await handler.apply(
+      settingAction("appearance", {
+        payload: { spotlights: rules.slice(0, 1), spotlightsUpdated: Date.parse(updatedAt) },
+        updatedAt,
+      }),
+    )
+    expect(getGeneralSettings().actionLanguage).toBe("ja")
+    expect(getSpotlightSettings().spotlights).toEqual(rules)
+  })
+
   test("newer settings from the account replace the local ones except the device-local ones", () => {
     setGeneralSetting("actionLanguage", "ja")
     setGeneralSetting("language", "ja")
