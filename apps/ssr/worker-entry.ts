@@ -4,17 +4,19 @@ import "./global"
 import { env } from "@follow/shared/env.ssr"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import { Hono } from "hono"
+import type { ContentfulStatusCode } from "hono/utils/http-status"
 import { minify } from "html-minifier-terser"
 import { parseHTML } from "linkedom"
 import { FetchError } from "ofetch"
 import xss from "xss"
 
-// @ts-expect-error - WASM import handled by Wrangler
+// Wrangler, and tsdown.server.config.ts for a server, make this the compiled module
 import resvgWasm from "./resvg.wasm"
 // OG image rendering
 import { createFollowClient } from "./src/lib/api-client"
 import { injectHydrationScript } from "./src/lib/hydration-script"
 import { NotFoundError } from "./src/lib/not-found"
+import type { FontsBucket } from "./src/lib/og/fonts.worker"
 import { setFontsBucket } from "./src/lib/og/fonts.worker"
 import { setWasmModule } from "./src/lib/og/resvg-wasm-shim"
 import { buildSeoMetaTags } from "./src/lib/seo"
@@ -35,9 +37,9 @@ Object.assign(globalThis, {
 // Initialize WASM module
 setWasmModule(resvgWasm)
 
-interface Env {
-  FONTS_BUCKET: R2Bucket
-  ASSETS: Fetcher
+export interface Env {
+  FONTS_BUCKET: FontsBucket
+  ASSETS: { fetch: (request: Request) => Promise<Response> }
   VITE_API_URL: string
   VITE_WEB_URL: string
   VITE_SENTRY_DSN: string
@@ -126,7 +128,7 @@ app.get("/og/:type/:id", async (c) => {
     }
   } catch (e: any) {
     if (typeof e === "number") {
-      return c.text(e === 404 ? "Not found" : "Internal server error", e)
+      return c.text(e === 404 ? "Not found" : "Internal server error", e as ContentfulStatusCode)
     }
     console.error("OG render error:", e)
     return c.text("Internal server error", 500)
@@ -136,7 +138,7 @@ app.get("/og/:type/:id", async (c) => {
     return c.text("Not found", 404)
   }
 
-  return new Response(imageRes.image, {
+  return new Response(imageRes.image as Uint8Array<ArrayBuffer>, {
     headers: {
       "Content-Type": imageRes.contentType,
       "Cache-Control": "max-age=3600, s-maxage=3600, stale-while-revalidate=600",
