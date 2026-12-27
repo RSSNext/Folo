@@ -24,20 +24,23 @@ beforeEach(() => {
 })
 
 describe("unregisterPushToken", () => {
-  it("asks the server to forget this platform's token, without waiting long", async () => {
+  it("asks the server to forget the token of this device alone, without waiting long", async () => {
     kvStore.set(PUSH_TOKEN_STORAGE_KEY, "device-token")
     deleteToken.mockResolvedValue({ code: 0 })
 
     await unregisterPushToken()
 
-    expect(deleteToken).toHaveBeenCalledWith({ channel: "ios" }, { timeout: 5000 })
+    // Without the token the server forgets every device of the account on this platform
+    expect(deleteToken).toHaveBeenCalledWith(
+      { channel: "ios", token: "device-token" },
+      { timeout: 5000 },
+    )
     expect(kvStore.has(PUSH_TOKEN_STORAGE_KEY)).toBe(false)
   })
 
-  it("leaves the account's token alone when this device never registered one", async () => {
+  it("leaves the account's other devices alone when this one never registered", async () => {
     await unregisterPushToken()
 
-    // The server keeps one token per platform, which would be another device's
     expect(deleteToken).not.toHaveBeenCalled()
   })
 
