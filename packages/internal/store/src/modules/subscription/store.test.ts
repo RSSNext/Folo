@@ -13,7 +13,7 @@ import type { FollowAPI } from "../../types"
 import { useEntryStore } from "../entry/store"
 import type { EntryModel } from "../entry/types"
 import { getFeedByIdOrUrl } from "../feed/getter"
-import { feedSyncServices, useFeedStore } from "../feed/store"
+import { feedActions, feedSyncServices, useFeedStore } from "../feed/store"
 import type { FeedModel } from "../feed/types"
 import { useListStore } from "../list/store"
 import type { ListModel } from "../list/types"
@@ -973,6 +973,74 @@ describe("subscriptionSyncService", () => {
       expect(mocks.create).toHaveBeenCalledTimes(1)
       expect(getShown().a).toEqual([Articles, "News", null])
       expect(useUnreadStore.getState().data.a).toBe(4)
+    })
+
+    describe("to a follow", () => {
+      const catchUp = vi.fn<SyncEngineHandle["catchUp"]>()
+      /** The server has it, and the change log brings it. */
+      const bring = (followed: SubscriptionModel, url: string) => async () => {
+        feedActions.upsertManyInSession([{ type: "feed", id: followed.feedId!, url } as FeedModel])
+        await subscriptionActions.upsertMany([followed])
+        return true
+      }
+
+      beforeEach(() => {
+        seed([])
+        mocks.create.mockReset().mockRejectedValue(offline)
+        catchUp.mockReset().mockResolvedValue(true)
+        registerSyncEngine({
+          catchUp,
+          whenApplied: async () => {},
+        } as unknown as SyncEngineHandle)
+        return () => registerSyncEngine(null)
+      })
+
+      test("closes the form if the change log has the feed, at once or a moment later", async () => {
+        const bringIt = bring(createSubscription("a", Articles, "News"), form.url!)
+        for (const askedBefore of [0, 1]) {
+          await subscriptionActions.reset()
+          catchUp.mockReset().mockResolvedValue(true)
+          if (askedBefore > 0) catchUp.mockResolvedValueOnce(true)
+          catchUp.mockImplementationOnce(bringIt)
+          await subscriptionSyncService.subscribe(form)
+          expect(catchUp.mock.calls).toEqual([[0], [1500]].slice(0, askedBefore + 1))
+        }
+        expect(mocks.create).toHaveBeenCalledTimes(2)
+        expect(getShown().a).toEqual([Articles, "News", null])
+      })
+
+      test("finds a feed by its address if the server had not stored it before", async () => {
+        const url = "rsshub://test/new"
+        catchUp.mockImplementation(bring(createSubscription("b", Articles, null), url))
+        await subscriptionSyncService.subscribe({ ...form, feedId: undefined, url })
+        expect(getShown().b).toEqual([Articles, null, null])
+      })
+
+      test("finds a list as well", async () => {
+        catchUp.mockImplementation(async () => {
+          await subscriptionActions.upsertMany([createListSubscription("list")])
+          return true
+        })
+        const followed = { ...form, feedId: undefined, url: undefined, listId: "list" }
+        await expect(subscriptionSyncService.subscribe(followed)).resolves.toBeUndefined()
+      })
+
+      test("says that it failed if the change log does not have it", async () => {
+        catchUp.mockImplementation(bring(createSubscription("other", Articles, null), "https://o"))
+        await expect(subscriptionSyncService.subscribe(form)).rejects.toBe(offline)
+        expect(catchUp).toHaveBeenCalledTimes(2)
+      })
+
+      test("says so at once without a connection, or if the server refused it", async () => {
+        catchUp.mockResolvedValue(false)
+        await expect(subscriptionSyncService.subscribe(form)).rejects.toBe(offline)
+        expect(catchUp.mock.calls).toEqual([[0]])
+
+        const refused = new FollowAPIError("Feed subscription limit exceeded", 402)
+        mocks.create.mockRejectedValue(refused)
+        await expect(subscriptionSyncService.subscribe(form)).rejects.toBe(refused)
+        expect(catchUp).toHaveBeenCalledTimes(1)
+      })
     })
 
     test("leaves it to the next pull if an import cannot be asked for", async () => {

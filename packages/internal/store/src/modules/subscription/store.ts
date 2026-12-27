@@ -16,6 +16,7 @@ import { findEach } from "../../sync/find-each"
 import {
   catchUpThroughEngine,
   ensureSyncedThroughEngine,
+  isInChangeLog,
   isSyncEngineActive,
   willSyncEngineDeliver,
 } from "../../sync/sync-status"
@@ -26,7 +27,11 @@ import type {
   TransactionPersistContext,
   TransactionRecord,
 } from "../../sync/transaction-queue"
-import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
+import {
+  classifyTransactionError,
+  defineTransactionKind,
+  transactionQueue,
+} from "../../sync/transaction-queue"
 import type { SyncAction } from "../../sync/types"
 import { invalidateEntriesQuery } from "../entry/hooks"
 import { getFeedById, getFeedServerId } from "../feed/getter"
@@ -424,6 +429,14 @@ const toFollowed = (
   inboxId: null,
   userId: whoami()?.id ?? "",
 })
+
+/** A feed that the server had not stored yet has another id by now. */
+const isFollowed = ({ feedId, listId, url }: SubscriptionForm) =>
+  Object.values(get().data).some((row) =>
+    row.feedId
+      ? row.feedId === feedId || (!!url && getFeedById(row.feedId)?.url === url)
+      : !!row.listId && row.listId === listId,
+  )
 
 const showFollowed = (followed: SubscriptionModel, rows: SubscriptionRows) => {
   const id = getSubscriptionStoreId(followed)
@@ -877,7 +890,12 @@ class SubscriptionSyncService {
 
   async subscribe(subscription: SubscriptionForm) {
     await sendSubscriptionChanges()
-    const data = await sendFollow(subscription)
+    const data = await sendFollow(subscription).catch(async (error) => {
+      if (classifyTransactionError(error) !== "retry") throw error
+      if (!(await isInChangeLog(() => isFollowed(subscription)))) throw error
+    })
+    // Only the answer was lost, and the change log has brought the rest
+    if (!data) return
 
     // Insert to subscription
     const followed = toFollowed(subscription, { feedId: data.feed?.id, listId: data.list?.id })

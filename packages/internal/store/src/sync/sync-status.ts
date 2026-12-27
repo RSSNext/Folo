@@ -78,3 +78,19 @@ export const recordUnreadSnapshotThroughEngine = (lastSyncId: number) =>
 export const whenChangeLogPageApplied = () => engine?.whenPageApplied() ?? Promise.resolve()
 
 export const whenChangeLogApplied = () => engine?.whenApplied() ?? Promise.resolve()
+
+/** The change log hides what is younger than a second. */
+const FRESH_ROW_DELAY_MS = 1500
+
+/**
+ * Whether something is there that a form asked for and got no answer to. If the server has done
+ * it, the change log brings it. That is asked after each of the delays, but not again once it
+ * cannot be fetched.
+ */
+export const isInChangeLog = async (isThere: () => boolean, delays = [0, FRESH_ROW_DELAY_MS]) => {
+  for (const delay of delays) {
+    if (!(await catchUpThroughEngine(delay))) return false
+    if (isThere()) return true
+  }
+  return false
+}
