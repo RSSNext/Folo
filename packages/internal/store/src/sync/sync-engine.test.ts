@@ -1522,6 +1522,47 @@ describe("syncEngine", () => {
     expect(readsGetMock).not.toHaveBeenCalled()
   })
 
+  it("counts anew after a start if the app was ended while it applied changes", async () => {
+    seedCursor(80)
+    unreadActions.upsertManyInSession([{ id: "feed-1", count: 1 }])
+    const page = deltaResponse([
+      createAction({
+        id: 81,
+        modelId: "feed-1",
+        action: "N",
+        data: { feedId: "feed-1", count: 2, unread: 2, from: ["feed"] },
+      }),
+    ])
+    // What the database has once the counts are stored, but not the cursor
+    let stored = new Map<string, string>()
+    unreadUpsertManyMock.mockImplementationOnce(async () => {
+      stored = new Map(syncMetaStore)
+    })
+    deltaMock.mockResolvedValueOnce(page)
+    await syncEngine.pull("interval")
+    expect(stored.get("lastSyncId")).toBe("80")
+
+    // An ordinary start after that needs no recount
+    const restart = async (database: Map<string, string>) => {
+      syncEngine.clearInSession()
+      transactionQueue.clearInSession()
+      syncMetaStore.clear()
+      for (const [key, value] of database) syncMetaStore.set(key, value)
+      await syncEngine.pull("launch")
+    }
+    deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 81 }))
+    await restart(new Map(syncMetaStore))
+    expect(readsGetMock).not.toHaveBeenCalled()
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+
+    // Ended in between, the same page comes again
+    readsGetMock.mockResolvedValue({ data: { "feed-1": 3 } })
+    deltaMock.mockResolvedValueOnce(page)
+    await restart(stored)
+    expect(readsGetMock).toHaveBeenCalledTimes(1)
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+  })
+
   it("writes the counters of consecutive new-entry actions once, in order with other actions", async () => {
     seedCursor(80)
     unreadActions.upsertManyInSession([

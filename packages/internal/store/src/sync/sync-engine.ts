@@ -59,6 +59,7 @@ const UNREAD_CALIBRATED_AT_KEY = "unreadCalibratedAt"
 /** The sync id the last unread snapshot reflects; counters logged up to it are not applied again. */
 const UNREAD_SNAPSHOT_SYNC_ID_KEY = "unreadSnapshotSyncId"
 const SUBSCRIPTIONS_CALIBRATED_AT_KEY = "subscriptionsCalibratedAt"
+type CalibrationKey = typeof UNREAD_CALIBRATED_AT_KEY | typeof SUBSCRIPTIONS_CALIBRATED_AT_KEY
 /** Set once a registered model was loaded in full, so later launches rely on the change log. */
 const modelBootstrappedKey = (model: string) => `bootstrapped:${model}`
 const PULL_INTERVAL_MS = 60_000
@@ -393,16 +394,18 @@ class SyncEngine implements Resetable {
     })
   }
 
-  private async markCalibrated(
-    key: typeof UNREAD_CALIBRATED_AT_KEY | typeof SUBSCRIPTIONS_CALIBRATED_AT_KEY,
-  ) {
+  private async markCalibrated(key: CalibrationKey) {
     const now = Date.now()
     if (key === UNREAD_CALIBRATED_AT_KEY) {
       this.unreadCalibratedAt = now
     } else {
       this.subscriptionsCalibratedAt = now
     }
-    await SyncMetaService.set(key, String(now)).catch((error) => {
+    await this.storeCalibrationTime(key, now)
+  }
+
+  private async storeCalibrationTime(key: CalibrationKey, time: number) {
+    await SyncMetaService.set(key, String(time)).catch((error) => {
       console.error("[sync-engine] failed to persist the calibration time", error)
     })
   }
@@ -500,12 +503,22 @@ class SyncEngine implements Resetable {
     await Promise.allSettled([this.applyingPage, this.bootstrapping])
   }
 
+  /**
+   * What a page changes and the cursor are not stored in one transaction. If the app is ended in
+   * between, the page comes again after the start, and moves the counts a second time. Until all
+   * is stored, the database says that they were never calibrated, so they are counted anew then.
+   */
   private async applyPage(data: SyncDeltaResponse["data"], summary: PullSummary) {
-    if (data.actions.length > 0) {
+    const hasActions = data.actions.length > 0
+    if (hasActions) {
+      await this.storeCalibrationTime(UNREAD_CALIBRATED_AT_KEY, 0)
       await this.applyActions(data.actions, summary)
     }
     if (this.lastSyncId !== null && data.lastSyncId > this.lastSyncId) {
       await this.setLastSyncId(data.lastSyncId)
+    }
+    if (hasActions) {
+      await this.storeCalibrationTime(UNREAD_CALIBRATED_AT_KEY, this.unreadCalibratedAt)
     }
   }
 
