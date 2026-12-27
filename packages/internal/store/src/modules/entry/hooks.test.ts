@@ -8,10 +8,11 @@ import { entrySyncServices } from "./store"
 
 vi.mock("@follow/database/services/entry", () => ({ EntryService: {} }))
 
-const page = (...ids: string[]) =>
-  ({ data: ids.map((id) => ({ entries: { id } })), requestedAt: 1 }) as unknown as Awaited<
+const pageOf = (requestedAt: number, ...ids: string[]) =>
+  ({ data: ids.map((id) => ({ entries: { id } })), requestedAt }) as unknown as Awaited<
     ReturnType<typeof entrySyncServices.fetchEntries>
   >
+const page = (...ids: string[]) => pageOf(1, ...ids)
 
 describe("refreshEntriesHead", () => {
   const client = new QueryClient()
@@ -57,5 +58,61 @@ describe("refreshEntriesHead", () => {
     expect(getIds(Videos)).toEqual([`new-${Videos}`, `${Videos}`])
     expect(getIds(Pictures)).toEqual([`${Pictures}`])
     expect(fetchEntries).toHaveBeenCalledTimes(2)
+  })
+
+  describe("goes by when the server was asked for the edge of a list", () => {
+    const MINUTE = 60_000
+    const since = Date.parse("2026-12-27T10:00:00.000Z")
+
+    it("and leaves one alone that has the new entries", async () => {
+      client.setQueryData(getKey(Articles), {
+        pages: [pageOf(since + 6 * MINUTE, `${Articles}`)],
+        pageParams: [undefined],
+      })
+      await refreshEntriesHead({ views: [Articles], since })
+      expect(fetchEntries).not.toHaveBeenCalled()
+    })
+
+    // The cache notes when a list has changed, by the clock of the device
+    it.each([
+      { name: "with a clock that is ahead", at: since + 60 * MINUTE },
+      { name: "though one has scrolled down since", at: since + 6 * MINUTE, further: "older" },
+    ])("and fetches one that does not have them, $name", async ({ at, further }) => {
+      const pages = [pageOf(since - MINUTE, `${Articles}`)]
+      if (further) pages.push(pageOf(at, further))
+      client.setQueryData(
+        getKey(Articles),
+        { pages, pageParams: Array.from({ length: pages.length }) },
+        { updatedAt: at },
+      )
+      await refreshEntriesHead({ views: [Articles], since })
+      expect(getIds(Articles)?.slice(0, 2)).toEqual([`new-${Articles}`, `${Articles}`])
+    })
+
+    it("which is the end of a list with the oldest first", async () => {
+      const queryKey = [...getKey(Articles), ...Array.from({ length: 5 }), "asc"]
+      const queryFn = vi.fn(async () => page("new"))
+      const load = (lastRequestedAt: number) =>
+        client.setQueryData(queryKey, {
+          pages: [pageOf(since - 60 * MINUTE, "old"), pageOf(lastRequestedAt)],
+          pageParams: [undefined, "old"],
+        })
+      load(since + 6 * MINUTE)
+      const stop = new InfiniteQueryObserver(client, {
+        queryKey,
+        queryFn,
+        initialPageParam: undefined as string | undefined,
+        getNextPageParam: () => "old",
+        staleTime: Number.POSITIVE_INFINITY,
+      }).subscribe(() => {})
+
+      await refreshEntriesHead({ views: [Articles], since })
+      expect(queryFn).not.toHaveBeenCalled()
+
+      load(since - MINUTE)
+      await refreshEntriesHead({ views: [Articles], since })
+      expect(queryFn).toHaveBeenCalledTimes(1)
+      stop()
+    })
   })
 })
