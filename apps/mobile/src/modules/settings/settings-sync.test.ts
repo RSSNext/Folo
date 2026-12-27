@@ -259,6 +259,43 @@ describe("a refused session", () => {
   })
 })
 
+describe("a change that the server refuses", () => {
+  const refused = () => new FollowAPIError("No", 422, "3")
+
+  it("stays here, is not sent again and holds nothing up", async () => {
+    await launch("me")
+    requests.update.mockRejectedValue(refused())
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(sent()).toHaveLength(1)
+    expect(app.general.getGeneralSettings().unreadOnly).toBe(true)
+
+    requests.update.mockReset().mockResolvedValue({ code: 0 })
+    app.general.setGeneralSetting("dimRead", true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([{ tab: "general", dimRead: true }])
+  })
+
+  it("does not take the others along that were sent with it", async () => {
+    await launch("me")
+    requests.update.mockImplementation(async (body: Record<string, unknown>) => {
+      if ("actionLanguage" in body) throw refused()
+      return { code: 0 }
+    })
+    app.general.setGeneralSetting("unreadOnly", true)
+    app.general.setGeneralSetting("actionLanguage", "")
+    app.general.setGeneralSetting("dimRead", true)
+    await vi.advanceTimersByTimeAsync(120_000)
+
+    expect(sent()).toEqual([
+      { tab: "general", unreadOnly: true, actionLanguage: "", dimRead: true },
+      { tab: "general", unreadOnly: true },
+      { tab: "general", actionLanguage: "" },
+      { tab: "general", dimRead: true },
+    ])
+  })
+})
+
 describe("another account", () => {
   it("gets its own settings and the defaults, not those of the account before", async () => {
     await launch("me")

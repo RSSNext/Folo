@@ -560,22 +560,40 @@ class SettingSyncQueue {
   }
 
   /** Send the changes of a tab. Resolves to `false` when that has to be tried again later. */
-  private async sendTab(remoteTab: RemoteSettingsTab, items: SettingSyncQueueItem[]) {
+  private async sendTab(
+    remoteTab: RemoteSettingsTab,
+    items: SettingSyncQueueItem[],
+  ): Promise<boolean> {
     try {
       const payload = await this.buildRemotePayload(remoteTab, items)
       if (!isEmptyObject(payload)) {
         await followClient.api.settings.update({ tab: remoteTab as SettingsTab, ...payload })
       }
-      this.queue = this.queue.filter((item) => !items.includes(item))
+      this.removeFromQueue(items)
       return true
     } catch (error) {
+      const decision = classifyTransactionError(error)
       // The app asks whose session it is then. The change goes out again once that is known, or
       // when the app comes back.
-      if (classifyTransactionError(error) === "pause") return true
+      if (decision === "pause") return true
 
       this.reportSyncError("flush", error)
-      return false
+      if (decision === "retry") return false
+
+      // The server refuses one of them for good, which must not hold up the others. It stays in
+      // effect here: taking it back without a word would look like a mistake.
+      if (items.length === 1) {
+        this.removeFromQueue(items)
+        return true
+      }
+      let isAnswered = true
+      for (const item of items) isAnswered = (await this.sendTab(remoteTab, [item])) && isAnswered
+      return isAnswered
     }
+  }
+
+  private removeFromQueue(items: SettingSyncQueueItem[]) {
+    this.queue = this.queue.filter((item) => !items.includes(item))
   }
 
   private async buildRemotePayload(remoteTab: RemoteSettingsTab, items: SettingSyncQueueItem[]) {
