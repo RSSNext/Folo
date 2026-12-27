@@ -1,0 +1,3 @@
+/feed/:id /share/feeds/:id 301
+/list/:id /share/lists/:id 301
+/profile/* /share/users/:splat 301
