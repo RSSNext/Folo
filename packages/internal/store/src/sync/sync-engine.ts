@@ -7,6 +7,7 @@ import { FollowAPIError } from "@follow-app/client-sdk"
 
 import { syncApi } from "../context"
 import type { Resetable } from "../lib/base"
+import { isEntryStarred } from "../modules/collection/getter"
 import { collectionActions } from "../modules/collection/store"
 import { invalidateEntriesQuery, refreshEntriesHead } from "../modules/entry/hooks"
 import { entryActions } from "../modules/entry/store"
@@ -90,6 +91,8 @@ interface PullSummary {
   refreshUnread: boolean
   /** Views whose timelines changed structurally: a subscription or list membership moved. */
   invalidateViews: Set<FeedViewType>
+  /** Another device starred an entry or took a star away. */
+  invalidateCollections: boolean
   /** Views that received new entries; only the head of their lists needs fetching. */
   newEntryViews: Set<FeedViewType>
   /** When the newest of those entries was logged, to skip lists fetched after it. */
@@ -106,6 +109,7 @@ interface PullSummary {
 const createPullSummary = (): PullSummary => ({
   refreshUnread: false,
   invalidateViews: new Set(),
+  invalidateCollections: false,
   newEntryViews: new Set(),
   newestEntryAt: 0,
   pendingUnreadDeltas: {},
@@ -551,6 +555,9 @@ class SyncEngine implements Resetable {
         this.pendingNewEntryViews.delete(view)
       }
     }
+    if (summary.invalidateCollections) {
+      invalidateEntriesQuery({ collection: true })
+    }
 
     for (const view of summary.newEntryViews) {
       if (!summary.invalidateViews.has(view)) this.pendingNewEntryViews.add(view)
@@ -621,7 +628,7 @@ class SyncEngine implements Resetable {
         return
       }
       case "collection": {
-        await this.applyCollectionAction(action)
+        await this.applyCollectionAction(action, summary)
         return
       }
       case "timeline": {
@@ -711,9 +718,12 @@ class SyncEngine implements Resetable {
     }
   }
 
-  private async applyCollectionAction(action: SyncAction) {
+  private async applyCollectionAction(action: SyncAction, summary: PullSummary) {
     if (!action.modelId) return
 
+    // The log has this device's own stars too, and those it took away. They must not refresh the
+    // starred list, which keeps an entry whose star was taken away in it.
+    const wasStarred = isEntryStarred(action.modelId)
     if (action.action === "I") {
       if (!isRecord(action.data)) return
       const data = action.data as unknown as CollectionActionData
@@ -724,12 +734,10 @@ class SyncEngine implements Resetable {
         view: data.view as FeedViewType,
         createdAt: data.createdAt,
       })
-      return
-    }
-
-    if (action.action === "D") {
+    } else if (action.action === "D") {
       await collectionActions.applyConfirmedStar(action.modelId, null)
     }
+    summary.invalidateCollections ||= isEntryStarred(action.modelId) !== wasStarred
   }
 
   private async applyTimelineAction(action: SyncAction, summary: PullSummary) {

@@ -1,0 +1,114 @@
+name: 📡 Build OTA Image
+
+# Builds the update service on Node (apps/ota/Dockerfile) for linux/amd64, tests it and pushes it to
+# ghcr.io/rssnext/folo-ota, tagged with the full commit hash. A server of one's own runs it (see
+# "Running on Node" in apps/ota/README.md).
+#
+# The deployment to Cloudflare does not use this image.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/ota/**
+      - .github/workflows/build-ota-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Build, Test & Push
+    # A fork has nowhere to push it to.
+    if: github.repository == 'RSSNext/Folo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter "@follow/ota..."
+
+      - name: Run test
+        run: pnpm --filter @follow/ota run test
+
+      - name: Build the file that the image runs
+        run: pnpm --filter @follow/ota run build:node
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: apps/ota
+          platforms: linux/amd64
+          load: true
+          tags: folo-ota:ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Smoke test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Without its settings, or with a key that cannot sign, it does not start, and says why.
+          if said=$(docker run --rm folo-ota:ci 2>&1); then exit 1; fi
+          grep -q 'without GITHUB_TOKEN, OTA_SYNC_TOKEN, OTA_CODE_SIGNING_PRIVATE_KEY' <<< "$said"
+          if said=$(docker run --rm -e GITHUB_TOKEN -e OTA_SYNC_TOKEN=smoke-token -e OTA_CODE_SIGNING_PRIVATE_KEY=broken folo-ota:ci 2>&1); then exit 1; fi
+          grep -q 'OTA_CODE_SIGNING_PRIVATE_KEY is no' <<< "$said"
+          # It begins with an empty volume, gets all releases from GitHub, and answers nothing before they are there.
+          docker run -d --name smoke --init --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --memory 192m -v smoke:/data -p 127.0.0.1:3000:3000 -e GITHUB_TOKEN -e OTA_SYNC_TOKEN=smoke-token \
+            -e OTA_CODE_SIGNING_PRIVATE_KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)" \
+            folo-ota:ci
+          for _ in $(seq 1 60); do curl -fsS http://127.0.0.1:3000/health && break; sleep 3; done
+          curl -fsS http://127.0.0.1:3000/versions | jq -e '.github.mobile.version and .github.desktop.version'
+          curl -fsS http://127.0.0.1:3000/internal/health | jq -e '.lastSuccessAt'
+          docker stop -t 10 smoke
+          test "$(docker inspect -f '{{.State.ExitCode}}' smoke)" = 0
+
+      - name: Container logs
+        if: failure()
+        run: docker logs smoke 2>&1 | tail -n 100 || true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/folo-ota"
+          docker tag folo-ota:ci "$image:$GITHUB_SHA"
+          docker push "$image:$GITHUB_SHA"
+          digest=$(docker inspect -f '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")
+          {
+            echo "### Image"
+            echo
+            echo "\`$image:$GITHUB_SHA\`"
+            echo
+            echo "\`$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
