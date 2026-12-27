@@ -60,7 +60,7 @@ export function VideoPlayer({
   )
 
   return (
-    <View className="flex flex-1">
+    <View>
       <VideoView
         ref={videoViewRef}
         style={videoStyle}
