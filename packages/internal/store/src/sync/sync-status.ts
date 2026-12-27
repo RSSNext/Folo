@@ -43,6 +43,8 @@ export interface SyncEngineHandle {
   recordUnreadSnapshot: (lastSyncId: number) => Promise<void>
   /** Resolves when no page of the change log is applied in part. */
   whenPageApplied: () => Promise<void>
+  /** The same, also if everything is being loaded anew. */
+  whenApplied: () => Promise<void>
 }
 
 let engine: SyncEngineHandle | null = null
@@ -71,3 +73,5 @@ export const recordUnreadSnapshotThroughEngine = (lastSyncId: number) =>
   engine?.recordUnreadSnapshot(lastSyncId) ?? Promise.resolve()
 
 export const whenChangeLogPageApplied = () => engine?.whenPageApplied() ?? Promise.resolve()
+
+export const whenChangeLogApplied = () => engine?.whenApplied() ?? Promise.resolve()

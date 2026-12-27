@@ -2,7 +2,6 @@ import { FeedViewType } from "@follow/constants"
 import { EntryService } from "@follow/database/services/entry"
 import { InboxService } from "@follow/database/services/inbox"
 import { ListService } from "@follow/database/services/list"
-import { SubscriptionService } from "@follow/database/services/subscription"
 import { SyncMetaService } from "@follow/database/services/sync-meta"
 import { FollowAPIError } from "@follow-app/client-sdk"
 
@@ -19,16 +18,11 @@ import { listActions } from "../modules/list/store"
 import { getSubscriptionById } from "../modules/subscription/getter"
 import {
   clearUnreadOfUnfollowed,
-  getConfirmedSubscriptionChange,
   subscriptionActions,
   subscriptionSyncService,
 } from "../modules/subscription/store"
 import type { SubscriptionModel } from "../modules/subscription/types"
-import {
-  getInboxStoreId,
-  getSubscriptionDBId,
-  getSubscriptionStoreId,
-} from "../modules/subscription/utils"
+import { getInboxStoreId } from "../modules/subscription/utils"
 import { unreadActions, unreadSyncService } from "../modules/unread/store"
 import { whoami } from "../modules/user/getters"
 import { useUserStore } from "../modules/user/store"
@@ -124,18 +118,6 @@ const addView = (views: Set<FeedViewType>, view: FeedViewType | undefined) => {
 const isCountRecord = (value: unknown): value is Record<string, number> =>
   isRecord(value) && Object.values(value).every((count) => typeof count === "number")
 
-/**
- * The row was logged before a follow or unfollow of the same feed or list that the server
- * already confirmed to this device. The delta lags behind such a response, so applying the row
- * would bring back the state before it, such as an unfollowed list.
- */
-const isOlderThanConfirmedChange = (action: SyncAction) => {
-  if (!action.modelId) return false
-  const change = getConfirmedSubscriptionChange(action.modelId)
-  if (!change) return false
-  return change.syncId === undefined || action.id < change.syncId
-}
-
 class SyncEngine implements Resetable {
   private lastSyncId: number | null = null
   private loaded = false
@@ -154,6 +136,7 @@ class SyncEngine implements Resetable {
   private pendingNewestEntryAt = 0
   private pulling: Promise<void> | null = null
   private applyingPage: Promise<void> | null = null
+  private bootstrapping: Promise<void> | null = null
   private pullTimer: ReturnType<typeof setTimeout> | null = null
   private intervalTimer: ReturnType<typeof setInterval> | null = null
   private listenersAttached = false
@@ -191,6 +174,7 @@ class SyncEngine implements Resetable {
       this.unreadSnapshotSyncId = Number(unreadSnapshotSyncId) || 0
       this.subscriptionsCalibratedAt = Number(subscriptionsCalibratedAt) || 0
       setSyncEngineActive(this.lastSyncId !== null)
+      if (this.lastSyncId !== null) transactionQueue.markSynced(this.lastSyncId)
     } catch (error) {
       console.error("[sync-engine] failed to load the sync cursor", error)
     }
@@ -219,6 +203,7 @@ class SyncEngine implements Resetable {
     this.pulling = this.runPull(reason)
       .catch((error) => {
         console.error("[sync-engine] pull failed", error)
+        return transactionQueue.forgetServerErrors()
       })
       .finally(() => {
         this.pulling = null
@@ -267,7 +252,12 @@ class SyncEngine implements Resetable {
   }
 
   /** Take the server's current id, then load full snapshots. Later pulls are incremental. */
-  async bootstrap() {
+  bootstrap() {
+    this.bootstrapping = this.loadSnapshots()
+    return this.bootstrapping
+  }
+
+  private async loadSnapshots() {
     let lastSyncId: number
     try {
       const response = await syncApi().state()
@@ -444,6 +434,11 @@ class SyncEngine implements Resetable {
     await this.applyingPage?.catch(() => {})
   }
 
+  /** Resolves when everything is what the server says up to the cursor. */
+  async whenApplied() {
+    await Promise.allSettled([this.applyingPage, this.bootstrapping])
+  }
+
   private async applyPage(data: SyncDeltaResponse["data"], summary: PullSummary) {
     if (data.actions.length > 0) {
       await this.applyActions(data.actions, summary)
@@ -573,8 +568,13 @@ class SyncEngine implements Resetable {
     await SyncMetaService.delete(modelBootstrappedKey(model)).catch(() => {})
   }
 
+  /**
+   * What is shown can differ from what a row says, as a change of this device that the log has
+   * not reached is on top of it. Only what is shown has lists to load and entries to count.
+   */
   private async applySubscriptionAction(action: SyncAction, summary: PullSummary) {
-    if (!action.modelId || isOlderThanConfirmedChange(action)) return
+    const id = action.modelId
+    if (!id) return
 
     if (action.action === "I") {
       if (!isRecord(action.data) || !("feeds" in action.data || "lists" in action.data)) return
@@ -584,46 +584,33 @@ class SyncEngine implements Resetable {
       await feedActions.upsertMany(collections.feeds)
       await listActions.upsertMany(collections.lists)
       await subscriptionActions.upsertMany(subscriptions)
-      for (const subscription of subscriptions) {
-        addView(summary.invalidateViews, subscription.view)
-      }
+      // Also if an unfollow of this device still hides it, which is over with this page
       summary.refreshUnread = true
+      addView(summary.invalidateViews, getSubscriptionById(id)?.view)
       return
     }
 
-    const current = getSubscriptionById(action.modelId)
+    const previousView = getSubscriptionById(id)?.view
+    if (action.action === "U" && isRecord(action.data)) {
+      await subscriptionActions.patch(id, action.data as Partial<SubscriptionModel>)
+    }
     if (action.action === "D") {
-      if (current) {
-        subscriptionActions.removeManyInSession([getSubscriptionStoreId(current)])
-        await SubscriptionService.delete([getSubscriptionDBId(current)])
-        addView(summary.invalidateViews, current.view)
-      }
+      await subscriptionActions.removeMany([id])
+    }
+    const view = getSubscriptionById(id)?.view
+    if (view !== previousView) {
+      addView(summary.invalidateViews, previousView)
+      addView(summary.invalidateViews, view)
+    }
+
+    if (action.action === "D" && !getSubscriptionById(id)) {
       // Also when it was unfollowed here, which kept the count of a feed that a list has as well
       const isList = action.model === "list_subscription"
-      const isCountKnown = await clearUnreadOfUnfollowed([
-        { feedId: isList ? null : action.modelId, listId: isList ? action.modelId : null },
+      const haveAllEnded = await clearUnreadOfUnfollowed([
+        { feedId: isList ? null : id, listId: isList ? id : null },
       ])
-      if (!isCountKnown) summary.refreshUnread = true
-      return
-    }
-    if (!current) return
-
-    if (action.action === "U") {
-      if (!isRecord(action.data)) return
-      const patch = action.data as Partial<SubscriptionModel>
-      const previousView = current.view
-      subscriptionActions.patchInSession(getSubscriptionStoreId(current), patch)
-      const next = getSubscriptionById(action.modelId)
-      if (next) {
-        await SubscriptionService.patch({
-          id: getSubscriptionDBId(next),
-          ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-        })
-        if (next.view !== previousView) {
-          addView(summary.invalidateViews, previousView)
-          addView(summary.invalidateViews, next.view)
-        }
-      }
+      // The feeds of a list may be other ones by now than those that are known here
+      if (isList || !haveAllEnded) summary.refreshUnread = true
     }
   }
 
@@ -725,12 +712,8 @@ class SyncEngine implements Resetable {
     }
 
     if (action.action === "D") {
-      const subscription = getSubscriptionById(listId)
-      if (subscription?.listId) {
-        subscriptionActions.removeManyInSession([getSubscriptionStoreId(subscription)])
-        await SubscriptionService.delete([getSubscriptionDBId(subscription)])
-        addView(summary.invalidateViews, subscription.view)
-      }
+      addView(summary.invalidateViews, getSubscriptionById(listId)?.view)
+      await subscriptionActions.removeMany([listId])
       listActions.removeInSession(listId)
       await ListService.deleteList(listId)
       // The server removed the timeline rows the list brought, which only a recount can tell
@@ -759,20 +742,12 @@ class SyncEngine implements Resetable {
       const title = typeof action.data.title === "string" ? action.data.title : null
       await inboxActions.upsertMany([{ id: current.id, secret: current.secret, title }])
 
-      const subscription = getSubscriptionById(getInboxStoreId(inboxId))
-      if (subscription) {
-        subscriptionActions.patchInSession(getSubscriptionStoreId(subscription), { title })
-        await SubscriptionService.patch({ id: getSubscriptionDBId(subscription), title })
-      }
+      await subscriptionActions.patch(getInboxStoreId(inboxId), { title })
       return
     }
 
     if (action.action === "D") {
-      const subscription = getSubscriptionById(getInboxStoreId(inboxId))
-      if (subscription) {
-        subscriptionActions.removeManyInSession([getSubscriptionStoreId(subscription)])
-        await SubscriptionService.delete([getSubscriptionDBId(subscription)])
-      }
+      await subscriptionActions.removeMany([getInboxStoreId(inboxId)])
       inboxActions.deleteById(inboxId)
       await InboxService.deleteById(inboxId)
       await unreadActions.updateById(inboxId, 0)
