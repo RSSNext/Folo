@@ -44,12 +44,18 @@ export class Navigation {
     this.emit("screenChange", { screenId: route.id, type: "appear", route })
   }
 
+  private resolveViewId<T>(view: NavigationControllerView<T>, props?: T) {
+    if (view.getId && props) return view.getId(props)
+    return view.id ?? view.name ?? `view-${this.viewIdCounter++}`
+  }
+
   private resolveScreenOptions<T>(
     view: NavigationControllerView<T>,
+    props?: T,
   ): Required<NavigationControllerViewExtraProps> {
     return {
       transparent: view.transparent ?? false,
-      id: view.id ?? view.name ?? `view-${this.viewIdCounter++}`,
+      id: this.resolveViewId(view, props),
       title: view.title ?? "",
       // Form Sheet
       sheetAllowedDetents: view.sheetAllowedDetents ?? "fitToContents",
@@ -68,7 +74,7 @@ export class Navigation {
   }
 
   pushControllerView<T>(view: NavigationControllerView<T>, props?: T) {
-    const screenOptions = this.resolveScreenOptions(view)
+    const screenOptions = this.resolveScreenOptions(view, props)
     this.__push({
       id: screenOptions.id,
       type: "push",
@@ -83,7 +89,7 @@ export class Navigation {
     props?: T,
     extractScreenOptions?: NavigationControllerViewExtraProps,
   ) {
-    const screenOptions = this.resolveScreenOptions(view)
+    const screenOptions = this.resolveScreenOptions(view, props)
     this.__replace({
       id: screenOptions.id,
       type: "push",
@@ -101,7 +107,7 @@ export class Navigation {
     props?: T,
     type: Exclude<NavigationControllerViewType, "push"> = "modal",
   ) {
-    const screenOptions = this.resolveScreenOptions(view)
+    const screenOptions = this.resolveScreenOptions(view, props)
     this.__push({
       id: screenOptions.id,
       type,

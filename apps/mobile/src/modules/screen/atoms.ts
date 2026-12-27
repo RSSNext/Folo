@@ -53,7 +53,8 @@ export type SelectedTimeline = {
   viewId: FeedViewType
 }
 
-export type SelectedFeed =
+/** What a feed screen shows, and what its buttons mark as read */
+export type FeedSource =
   | {
       type: "feed"
       feedId: string
@@ -70,19 +71,20 @@ export type SelectedFeed =
       type: "inbox"
       inboxId: string
     }
-  | null
+
+export type SelectedFeed = FeedSource | null
 
 const selectedTimelineAtom = atom<SelectedTimeline>({
   type: "view",
   viewId: FeedViewType.Articles,
 })
 
-const selectedFeedAtom = atom<SelectedFeed>(null)
-
 export const EntryListContext = createContext<{
   type: "timeline" | "feed" | "subscriptions"
   isPreview?: boolean
-  // The view of the subscription a feed screen shows, which wins over the view selected on Home
+  // What a feed screen was opened for. Each has its own, so one under others stays as it is
+  source?: FeedSource
+  // The view of a feed screen, which wins over the view selected on Home
   view?: FeedViewType
 }>({ type: "timeline" })
 export const useEntryListContext = () => {
@@ -115,9 +117,10 @@ export function useSelectedFeed<T>(
     useMemo(
       () =>
         atom((get) => {
-          const selectedTimeline = get(selectedTimelineAtom)
-          const selectedFeed = get(selectedFeedAtom)
-          const result = entryListContext.type === "feed" ? selectedFeed : selectedTimeline
+          const result =
+            entryListContext.type === "feed"
+              ? (entryListContext.source ?? null)
+              : get(selectedTimelineAtom)
           if (stableSelector) {
             return stableSelector(result)
           }
@@ -474,10 +477,6 @@ export const selectTimeline = (state: SelectedTimeline, target?: string) => {
     view: state,
     target,
   })
-}
-
-export const selectFeed = (state: SelectedFeed) => {
-  jotaiStore.set(selectedFeedAtom, state)
 }
 
 export const useViewDefinition = (view?: FeedViewType) => {

@@ -50,7 +50,6 @@ import type { NavigationControllerView } from "@/src/lib/navigation/types"
 import { isAndroid } from "@/src/lib/platform"
 import { createLinkShareContent } from "@/src/lib/share"
 import { UrlBuilder } from "@/src/lib/url-builder"
-import { selectFeed } from "@/src/modules/screen/atoms"
 import { BannerStatusBar } from "@/src/modules/settings/BannerStatusBar"
 import { useShareSubscription } from "@/src/modules/settings/hooks/useShareSubscription"
 import { isUserHeaderGradientLight } from "@/src/modules/settings/layout"
@@ -337,10 +336,8 @@ const renderListItems = ({ item }: { item: PickedListModel }) => (
     }}
     onPress={() => {
       if (getSubscriptionById(item.id)) {
-        // FeedScreen shows the selected list, not the one it is pushed with
-        selectFeed({ type: "list", listId: item.id })
         Navigation.rootNavigation.pushControllerView(FeedScreen, {
-          feedId: item.id,
+          source: { type: "list", listId: item.id },
         })
       } else {
         Navigation.rootNavigation.pushControllerView(FollowScreen, {
@@ -383,9 +380,8 @@ const renderFeedItems = ({ item }: { item: PickedFeedModel }) => (
       }}
       onPress={() => {
         if (getSubscriptionById(item.id)) {
-          selectFeed({ type: "feed", feedId: item.id })
           Navigation.rootNavigation.pushControllerView(FeedScreen, {
-            feedId: item.id,
+            source: { type: "feed", feedId: item.id },
           })
         } else {
           Navigation.rootNavigation.pushControllerView(FollowScreen, {
