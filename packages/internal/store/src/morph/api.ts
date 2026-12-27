@@ -174,7 +174,9 @@ class APIMorph {
     const entryIdsNotInCollections: string[] = []
     for (const item of data) {
       if (!("collections" in item)) {
-        entryIdsNotInCollections.push((item as EntryWithFeed).entries.id)
+        // One that is not in the timeline has no `from`, and the server never says whether it is
+        // starred: what is older, and all that is of a feed one does not follow
+        if ("from" in item) entryIdsNotInCollections.push((item as EntryWithFeed).entries.id)
         continue
       }
       if (item.collections)

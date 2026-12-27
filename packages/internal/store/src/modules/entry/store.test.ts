@@ -155,6 +155,25 @@ describe("entrySyncServices.fetchEntries", () => {
     expect(useCollectionStore.getState().collections["entry-1"]).toBeDefined()
   })
 
+  it("takes stars away only from entries of the timeline that have none at the server", async () => {
+    const star = { feedId: "feed-1", view: FeedViewType.Articles, createdAt: "" }
+    useCollectionStore.setState({
+      collections: Object.fromEntries(
+        ["entry-1", "entry-2"].map((entryId) => [entryId, { ...star, entryId }]),
+      ),
+    })
+    const [first, second] = [1, 2].map((index) => {
+      const { collections: _, ...item } = createCollectionResponseItem(index)
+      return item
+    })
+    listEntriesMock.mockResolvedValue({ data: [{ ...first, from: ["feed"] }, second] })
+
+    await entrySyncServices.fetchEntries({ feedId: "feed-1", view: FeedViewType.Articles })
+
+    expect(Object.keys(useCollectionStore.getState().collections)).toEqual(["entry-2"])
+    expect(collectionDeleteManyMock).toHaveBeenCalledExactlyOnceWith(["entry-1"])
+  })
+
   it("says when a page was asked for, not when it came", async () => {
     vi.useFakeTimers({ now: 1000 })
     listEntriesMock.mockImplementation(async () => {
