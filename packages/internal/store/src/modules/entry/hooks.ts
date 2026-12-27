@@ -132,9 +132,9 @@ const refreshEntriesTail = async (query: Query) => {
 const CLOCK_SKEW_MARGIN_MS = 5 * 60 * 1000
 
 /**
- * New entries arrived for these views. Fetch the edge of the entry lists that are on screen
- * where they arrive, the first page of a newest-first list, and merge it into what is loaded,
- * instead of refetching every loaded page.
+ * New entries arrived for these views, or perhaps for any. Fetch the edge of the entry lists that
+ * are on screen where they arrive, the first page of a newest-first list, and merge it into what
+ * is loaded, instead of refetching every loaded page.
  *
  * Lists that are not mounted are left alone: they are fetched again when they are opened.
  */
@@ -142,7 +142,7 @@ export const refreshEntriesHead = async ({
   views,
   since,
 }: {
-  views: FeedViewType[]
+  views?: FeedViewType[]
   /** Lists fetched after this moment already contain the new entries. */
   since?: number
 }) => {
@@ -153,7 +153,7 @@ export const refreshEntriesHead = async ({
       return (
         Array.isArray(queryKey) &&
         queryKey[0] === "entries" &&
-        views.includes(queryKey[4] as FeedViewType)
+        (!views || views.includes(queryKey[4] as FeedViewType))
       )
     },
   })

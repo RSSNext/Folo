@@ -2150,6 +2150,67 @@ describe("syncEngine", () => {
       expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
     })
 
+    describe("that the server did not log, as nobody asked for changes", () => {
+      const HOUR = 60 * 60_000
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"], now: Date.now() })
+        return () => {
+          vi.useRealTimers()
+        }
+      })
+      const passTime = (milliseconds: number) => vi.setSystemTime(Date.now() + milliseconds)
+      const unreachable = () => deltaMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+
+      it("are asked for in all lists on a return after more than an hour", async () => {
+        await syncEngine.pull("interval")
+        passTime(50 * 60_000)
+        await syncEngine.pull("resume")
+        expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+        // The requests of this time got no answer
+        for (let i = 0; i < 3; i++) {
+          passTime(HOUR)
+          unreachable()
+          await syncEngine.pull("interval")
+        }
+        await syncEngine.pull("resume")
+        expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith({})
+
+        await syncEngine.pull("resume")
+        expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+      })
+
+      it("wait for the next return if the app asks by itself after that time", async () => {
+        await syncEngine.pull("interval")
+        passTime(2 * HOUR)
+        // As in the background
+        await syncEngine.pull("interval")
+        expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+        passTime(60_000)
+        await syncEngine.pull("resume")
+        expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith({})
+      })
+
+      it("are not asked for at a start, which loads the lists by itself", async () => {
+        await syncEngine.pull("launch")
+        expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+      })
+    })
+
+    it("are asked for once more on the next return if that failed", async () => {
+      log(newEntries(151))
+      refreshEntriesHeadMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(2)
+      expect(refreshEntriesHeadMock).toHaveBeenLastCalledWith(refreshOfArticles)
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(2)
+    })
+
     it("are asked for on a return right after the app asked for changes", async () => {
       log(newEntries(151))
       await syncEngine.pull("interval")

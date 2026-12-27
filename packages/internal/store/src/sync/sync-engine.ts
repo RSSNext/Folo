@@ -71,6 +71,11 @@ const FRESH_PULL_WINDOW_MS = 5000
 /** The server hides actions younger than one second; wait a bit longer after an ack. */
 const ACK_PULL_DELAY_MS = 1500
 const MAX_PAGES_PER_PULL = 20
+/**
+ * The server logs new entries only for accounts that asked for changes within the last hour and a
+ * half to two hours. After this time the log does not tell whether something came meanwhile.
+ */
+const UNLOGGED_ENTRIES_AFTER_MS = 60 * 60_000
 
 export type SyncPullReason = "launch" | "resume" | "interval" | "ack" | "manual"
 
@@ -138,6 +143,10 @@ class SyncEngine implements Resetable {
    */
   private pendingNewEntryViews = new Set<FeedViewType>()
   private pendingNewestEntryAt = 0
+  /** Any list can have new entries that were not logged, as nobody asked for changes for long. */
+  private hasUnloggedEntries = false
+  /** When the change log was fetched last in this session */
+  private lastFetchedAt = 0
   private pulling: Promise<void> | null = null
   private applyingPage: Promise<void> | null = null
   private bootstrapping: Promise<void> | null = null
@@ -425,6 +434,8 @@ class SyncEngine implements Resetable {
     this.unhandledModels.clear()
     this.pendingNewEntryViews.clear()
     this.pendingNewestEntryAt = 0
+    this.hasUnloggedEntries = false
+    this.lastFetchedAt = 0
     setSyncEngineActive(false)
     setSyncEngineBootstrapping(false)
   }
@@ -436,6 +447,7 @@ class SyncEngine implements Resetable {
 
     if (this.lastSyncId === null) {
       await this.bootstrap()
+      this.noteFetch()
       return true
     }
 
@@ -450,6 +462,7 @@ class SyncEngine implements Resetable {
         if (this.markUnavailableIfMissing(error)) return false
         throw error
       }
+      this.noteFetch()
 
       const { data } = response
       if (data.reset) {
@@ -468,6 +481,13 @@ class SyncEngine implements Resetable {
     await this.bootstrapRegisteredModels()
     await this.finishPull(summary)
     return true
+  }
+
+  private noteFetch() {
+    const now = Date.now()
+    this.hasUnloggedEntries ||=
+      this.lastFetchedAt > 0 && now - this.lastFetchedAt > UNLOGGED_ENTRIES_AFTER_MS
+    this.lastFetchedAt = now
   }
 
   /** Resolves when the counters are what the change log says up to the cursor. */
@@ -512,19 +532,26 @@ class SyncEngine implements Resetable {
   }
 
   /**
-   * Bring the new entries into the lists on the screen that the pulls have named so far. They
-   * never rearrange what is already loaded, so only the edge of the lists is fetched.
+   * Bring the new entries into the lists on the screen that the pulls have named so far, or into
+   * all of them if some may not have been named. They never rearrange what is already loaded, so
+   * only the edge of the lists is fetched.
    */
   private async refreshLists() {
     const views = Array.from(this.pendingNewEntryViews)
     const since = this.pendingNewestEntryAt
+    const areAllDue = this.hasUnloggedEntries
     this.pendingNewEntryViews.clear()
     this.pendingNewestEntryAt = 0
-    if (views.length > 0) {
-      await refreshEntriesHead({ views, since }).catch((error) => {
-        console.error("[sync-engine] failed to fetch new entries", error)
-      })
-    }
+    this.hasUnloggedEntries = false
+    if (views.length === 0 && !areAllDue) return
+
+    await refreshEntriesHead(areAllDue ? {} : { views, since }).catch((error) => {
+      console.error("[sync-engine] failed to fetch new entries", error)
+      // The next return tries again
+      for (const view of views) this.pendingNewEntryViews.add(view)
+      this.pendingNewestEntryAt = Math.max(this.pendingNewestEntryAt, since)
+      this.hasUnloggedEntries ||= areAllDue
+    })
   }
 
   private async applyActions(actions: SyncAction[], summary: PullSummary) {
