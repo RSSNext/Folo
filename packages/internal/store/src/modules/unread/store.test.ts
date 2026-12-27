@@ -372,6 +372,71 @@ describe("unreadSyncService", () => {
       })
     })
 
+    describe("in an inbox", () => {
+      const at = (time: string) => Date.parse(`2026-01-01T${time}:00.000Z`)
+      const fetchedTime = at("12:00")
+      const inbox = {
+        ...list,
+        filter: { inboxId: "inbox1" },
+        entryIds: ["mail2", "mail1"],
+        fetchedTime,
+      }
+      const sentRanges = () =>
+        markAllAsReadMock.mock.calls.map(([{ view: _, inboxId, excludePrivate: __, ...range }]) => {
+          expect(inboxId).toBe("inbox1")
+          return range
+        })
+
+      beforeEach(() => {
+        // "mail3" arrived after the list was loaded
+        const mails = Object.fromEntries(
+          [
+            ["mail1", "10:00"],
+            ["mail2", "11:00"],
+            ["mail3", "13:00"],
+          ].map(([id, publishedAt]) => [
+            id,
+            {
+              ...createEntry(id!, "feed1", false, new Date(at(publishedAt!))),
+              feedId: null,
+              inboxHandle: "inbox1",
+            },
+          ]),
+        )
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: mails,
+          entryIdSet: new Set(Object.keys(mails)),
+        }))
+        seedUnread({ inbox1: 3 })
+      })
+
+      // The server knows no `insertedBefore` for an inbox, and would mark all of it
+      it("leaves later mails unread by their date", async () => {
+        await unreadSyncService.markSeenAsRead(inbox)
+        expect(useUnreadStore.getState().data.inbox1).toBe(1)
+        expect(useEntryStore.getState().data.mail3?.read).toBe(false)
+        await flushQueue()
+
+        expect(sentRanges()).toEqual([{ endTime: fetchedTime }])
+      })
+
+      it.each([
+        ["above", "mail1", { startTime: at("10:00") + 1, endTime: fetchedTime }],
+        ["below", "mail2", { endTime: at("11:00") - 1 }],
+        // Nothing can be newer than this one and older than the list
+        ["above", "mail3", undefined],
+      ] as const)("does so %s %s", async (position, entryId, range) => {
+        await unreadSyncService.markSeenAsRead({
+          ...inbox,
+          side: { entryId, position, sortOrder: "desc" },
+        })
+        await flushQueue()
+
+        expect(sentRanges()).toEqual(range ? [range] : [])
+      })
+    })
+
     it("marks starred entries one by one, as the server cannot mark all of them", async () => {
       await unreadSyncService.markSeenAsRead({
         ...list,

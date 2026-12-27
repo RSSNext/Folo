@@ -57,6 +57,19 @@ const getEntryIdsOnSide = (entryIds: string[], { entryId, position }: ListSide) 
   return position === "above" ? entryIds.slice(0, index) : entryIds.slice(index + 1)
 }
 
+/**
+ * What of a list, or of the side of an entry in it, the server had at a time. For an inbox it
+ * knows only when mails were sent, so the time is the end of the range there.
+ */
+const getSeenTimeRange = (
+  range: EntryTimeRange,
+  insertedBefore: number,
+  isInbox: boolean,
+): EntryTimeRange =>
+  isInbox
+    ? { ...range, endTime: Math.min(range.endTime ?? insertedBefore, insertedBefore) }
+    : { ...range, insertedBefore }
+
 /** The newest time at which the server got an entry that is stored on the device. */
 const getNewestInsertedAt = (entryIds: string[]) =>
   Math.max(0, ...entryIds.map((entryId) => +new Date(getEntry(entryId)?.insertedAt ?? 0)))
@@ -459,13 +472,13 @@ class UnreadSyncService {
       return
     }
 
-    await this.markBatchAsRead({
-      ...scope,
-      time: {
-        ...(side && getMarkReadTimeRange({ ...side, publishedAt: entry!.publishedAt })),
-        insertedBefore,
-      },
-    })
+    const time = getSeenTimeRange(
+      side ? getMarkReadTimeRange({ ...side, publishedAt: entry!.publishedAt }) : {},
+      insertedBefore,
+      !!scope.filter?.inboxId,
+    )
+    if ((time.startTime ?? 0) > (time.endTime ?? Infinity)) return
+    await this.markBatchAsRead({ ...scope, time })
   }
 
   async markViewAsRead(view: FeedViewType, excludePrivate: boolean) {
