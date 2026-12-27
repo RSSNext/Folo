@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => {
     resetQueries: vi.fn(async () => {}),
     reloadApp: vi.fn(async (_reason: string) => {}),
     invalidateSessionUser: vi.fn(),
+    scheduleLocalDataReset: vi.fn(),
+    onAnotherAccount: null as (() => void) | null,
   }
 })
 
@@ -41,9 +43,10 @@ vi.mock("better-auth/react", () => ({
 vi.mock("@follow/shared/auth", () => ({ baseAuthPlugins: [] }))
 vi.mock("@follow/store/sync/account", () => ({
   invalidateSessionUser: mocks.invalidateSessionUser,
-  onLocalDataOfAnotherAccount: vi.fn(),
+  onLocalDataOfAnotherAccount: (listener: () => void) => (mocks.onAnotherAccount = listener),
 }))
 vi.mock("@follow/store/user/constants", () => ({ isNewUserQueryKey: ["is-new-user"] }))
+vi.mock("@follow/store/user/getters", () => ({ whoami: () => ({ id: "user-b" }) }))
 vi.mock("@follow/store/user/hooks", () => ({ whoamiQueryKey: ["whoami"] }))
 vi.mock("@follow/store/user/store", () => ({
   userActions: { removeCurrentUser: vi.fn(async () => {}) },
@@ -58,7 +61,7 @@ vi.mock("react-native-device-info", () => ({
   default: { getInstallerPackageName: async () => "" },
 }))
 vi.mock("./client-session", () => ({ getClientId: () => "client", getSessionId: () => "session" }))
-vi.mock("./local-data-reset", () => ({ scheduleLocalDataReset: vi.fn() }))
+vi.mock("./local-data-reset", () => ({ scheduleLocalDataReset: mocks.scheduleLocalDataReset }))
 vi.mock("./native/user-agent", () => ({ getUserAgent: async () => "Folo" }))
 vi.mock("./navigation/Navigation", () => ({
   Navigation: { rootNavigation: { popToRoot: vi.fn() } },
@@ -110,6 +113,7 @@ describe("signOut", () => {
     mocks.resetQueries.mockClear()
     mocks.reloadApp.mockReset().mockResolvedValue(undefined)
     mocks.invalidateSessionUser.mockClear()
+    mocks.scheduleLocalDataReset.mockClear()
   })
 
   it("reloads without loading the signed-out session's queries again", async () => {
@@ -121,6 +125,7 @@ describe("signOut", () => {
     expect(mocks.resetQueries).not.toHaveBeenCalled()
     expect(mocks.invalidateQueries).not.toHaveBeenCalled()
     expect(mocks.reloadApp).toHaveBeenCalledWith("User sign out")
+    expect(mocks.scheduleLocalDataReset).toHaveBeenCalledExactlyOnceWith(undefined)
   })
 
   it("loads the queries again for a session that changes otherwise", async () => {
@@ -141,6 +146,19 @@ describe("signOut", () => {
     mocks.resetQueries.mockClear()
     await storeSessionCookie("next-session-token")
     expect(mocks.resetQueries).toHaveBeenCalledWith({ queryKey: ["entries"] })
+  })
+})
+
+describe("a session of another account than the one whose data is here", () => {
+  it("starts over once, and hands on who that is", async () => {
+    mocks.scheduleLocalDataReset.mockClear()
+    mocks.reloadApp.mockReset().mockResolvedValue(undefined)
+
+    mocks.onAnotherAccount!()
+    mocks.onAnotherAccount!()
+
+    await vi.waitFor(() => expect(mocks.reloadApp).toHaveBeenCalledTimes(1))
+    expect(mocks.scheduleLocalDataReset).toHaveBeenCalledExactlyOnceWith({ id: "user-b" })
   })
 })
 

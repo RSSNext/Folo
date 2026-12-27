@@ -343,6 +343,17 @@ class UserActions implements Hydratable, Resetable {
     await tx.run()
   }
 
+  /**
+   * The data of another account was deleted, as somebody else has signed in. The server has said
+   * who before that. The app does not have to ask again: without an answer, somebody would be
+   * signed in whom it does not know.
+   */
+  async claimEmptyDatabase(user: MeModel) {
+    const users = await UserService.getUserAll()
+    if (users.length > 0) return
+    await UserService.upsertMany([{ ...(user as unknown as UserModel), isMe: true }])
+  }
+
   async removeCurrentUser() {
     const tx = createTransaction()
     tx.store(() => {

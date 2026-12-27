@@ -1,8 +1,12 @@
+import type { MeModel } from "@follow/store/user/store"
+import { useUserStore } from "@follow/store/user/store"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   clearLocalDataOfAnotherAccount,
   clearLocalPersistStoreData,
+  forgetSignedInAfterClear,
+  getSignedInAfterClear,
   reloadWhenAnotherTabClearsLocalData,
 } from "./clear"
 
@@ -60,6 +64,18 @@ describe("clearLocalDataOfAnotherAccount", () => {
     expect(localStorage.getItem("follow:general")).toBeNull()
     expect(localStorage.getItem("follow:auth_session_token")).toBeNull()
     expect(mocks.reloadAtAppRoot).toHaveBeenCalledTimes(1)
+  })
+
+  it("hands on who has signed in, as the server has said so already", async () => {
+    expect(getSignedInAfterClear()).toBeNull()
+    const user = { id: "user-b", name: "B" } as MeModel
+    useUserStore.setState({ whoami: user })
+
+    await clearLocalDataOfAnotherAccount()
+
+    expect(getSignedInAfterClear()).toEqual(user)
+    forgetSignedInAfterClear()
+    expect(getSignedInAfterClear()).toBeNull()
   })
 })
 
