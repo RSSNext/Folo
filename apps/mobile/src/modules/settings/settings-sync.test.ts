@@ -226,6 +226,41 @@ describe("a change that was not sent yet", () => {
     expect(app.general.getGeneralSettings()).toMatchObject({ unreadOnly: true, dimRead: true })
   })
 
+  it("is all that is kept of the ones before it of the same setting", async () => {
+    // Every letter of a rule changes the whole list, also while nobody is signed in
+    await launch(null)
+    app.general.setGeneralSetting("dimRead", true)
+    for (const pattern of ["b", "ba", "bakery"]) {
+      app.spotlight.setSpotlightSetting("spotlights", [{ ...rule, pattern }])
+    }
+    app.general.setGeneralSetting("unreadOnly", true)
+    app.general.setGeneralSetting("unreadOnly", false)
+
+    const { queue } = JSON.parse(storage.get("setting_sync_queue")!)
+    expect(queue.map(({ payload }: { payload: object }) => payload)).toEqual([
+      { dimRead: true },
+      { spotlights: [{ ...rule, pattern: "bakery" }] },
+      { unreadOnly: false },
+    ])
+  })
+
+  it("is sent as well when it is made while the one before it is on its way", async () => {
+    await launch("me")
+    const answers: ((value: object) => void)[] = []
+    requests.update.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(1500)
+    app.general.setGeneralSetting("unreadOnly", false)
+    answers[0]!({ code: 0, lastSyncId: 101 })
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sent()).toEqual([
+      { tab: "general", unreadOnly: true },
+      { tab: "general", unreadOnly: false },
+    ])
+    expect(app.general.getGeneralSettings().unreadOnly).toBe(false)
+  })
+
   it("does not get in the way when it cannot be read", async () => {
     storage.set("setting_sync_queue", "{")
     await launch("me")

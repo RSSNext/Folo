@@ -424,6 +424,10 @@ class SettingSyncQueue {
     if (isEmptyObject(payload)) {
       return
     }
+    // Every letter of a Spotlight rule is a change, so what this one overrides is not kept
+    const isOverridden = (item: SettingSyncQueueItem) =>
+      item.tab === tab && Object.keys(item.payload).every((key) => key in payload)
+    this.queue = this.queue.filter((item) => !isOverridden(item))
     this.queue.push({
       tab,
       payload,
