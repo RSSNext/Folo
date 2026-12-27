@@ -208,6 +208,8 @@ export const markEntryUnreadTransaction = defineTransactionKind<
       read: false,
     })
     if (affected.length > 0) {
+      // An entry that is not in the timeline, or not any more, is read for good at the server
+      heldReads.notePrevious(payload.entryId, true)
       unreadActions.changeBatchInSession({ [payload.id]: 1 }, "increment")
     }
   },

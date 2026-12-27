@@ -23,6 +23,9 @@ export const setSyncEngineBootstrapping = (next: boolean) => {
   bootstrapping = next
 }
 
+/** The snapshots replace what the change log would have said up to the new cursor. */
+export const isSyncEngineBootstrapping = () => bootstrapping
+
 /**
  * Whether the change log will report what a batch the server numbered really changed: the
  * engine is running, or bootstrapping from a cursor taken before the batch was acknowledged.

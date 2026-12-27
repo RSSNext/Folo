@@ -1,4 +1,5 @@
 import { FeedViewType } from "@follow/constants"
+import { SyncTransactionService } from "@follow/database/services/sync-transaction"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -928,6 +929,110 @@ describe("syncEngine", () => {
         await request.refuse()
 
         expect(isRead()).toBe(true)
+      })
+    })
+
+    describe("a mark that something is unread", () => {
+      const request = createRequest()
+      const row = (id: number, entryId: string, read = false) =>
+        createAction({ id, data: { entryIds: [entryId], read, isInbox: false, feeds: {} } })
+      const isRead = () => useEntryStore.getState().data.entry1?.read
+      const mark = async () => {
+        apiContext.provide({
+          subscriptions: { get: subscriptionsGetMock },
+          reads: { get: readsGetMock, markAsUnread: request.send },
+        } as never)
+        await unreadSyncService.markEntryAsUnread("entry1")
+        void transactionQueue.flush()
+      }
+
+      beforeEach(async () => {
+        vi.useFakeTimers()
+        seedCursor(20)
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: { entry1: { ...createEntry("entry1", "feed-1"), read: true } },
+          entryIdSet: new Set(["entry1"]),
+        }))
+        await pull()
+        await mark()
+        return async () => {
+          await request.end()
+          vi.useRealTimers()
+        }
+      })
+      const expectStored = (read: boolean) =>
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read },
+          entryIds: ["entry1"],
+        })
+
+      it("is over if the server had nothing to change, as with what is not in the timeline", async () => {
+        // The answer names the newest id then
+        await request.answer(22)
+        expect(isRead()).toBe(false)
+        await pull(row(21, "entry2"), row(22, "entry2", true))
+        expect(isRead()).toBe(true)
+        expectStored(true)
+        expect(useUnreadStore.getState().data["feed-1"] ?? 0).toBe(0)
+
+        // Nothing is left to wait for if this device has it already
+        await mark()
+        expect(isRead()).toBe(false)
+        await request.answer(22)
+        expect(isRead()).toBe(true)
+        expectStored(true)
+      })
+
+      it("stays if the change log has it, also from an earlier try", async () => {
+        await pull(row(21, "entry1"))
+        await request.answer(21)
+        expect(isRead()).toBe(false)
+        expectStored(false)
+      })
+
+      it("stays if the log had it from an earlier try before the app was started again", async () => {
+        await request.end()
+        await unreadActions.reset()
+        // The database has it as it is on the server
+        useEntryStore.setState((state) => ({
+          data: { entry1: { ...state.data.entry1!, read: false } },
+        }))
+        const payload = { entryId: "entry1", isInbox: false, id: "feed-1" }
+        vi.mocked(SyncTransactionService.getAll).mockResolvedValueOnce([
+          {
+            id: "left",
+            kind: "reads.mark-entry-unread",
+            payload,
+            createdAt: new Date(),
+            userId: "user-1",
+          },
+        ])
+        await transactionQueue.restore()
+        void transactionQueue.flush()
+        await vi.advanceTimersByTimeAsync(0)
+        await request.answer(20)
+        expect(isRead()).toBe(false)
+      })
+
+      it("stays as long as the change log cannot be fetched", async () => {
+        await request.answer(21)
+        deltaMock.mockRejectedValue(new TypeError("Failed to fetch"))
+        await vi.advanceTimersByTimeAsync(10 * 60_000)
+        transactionQueue.getOverlays()
+        expect(isRead()).toBe(false)
+
+        await pull(row(21, "entry1"))
+        expect(isRead()).toBe(false)
+      })
+
+      it("stays if everything is loaded anew, as the log says nothing of it then", async () => {
+        await request.answer(21)
+        deltaMock.mockResolvedValueOnce(deltaResponse([], { reset: true }))
+        stateMock.mockResolvedValue({ code: 0, data: { lastSyncId: 50 } })
+        await syncEngine.pull("interval")
+        expect(syncEngine.getLastSyncId()).toBe(50)
+        expect(isRead()).toBe(false)
       })
     })
 

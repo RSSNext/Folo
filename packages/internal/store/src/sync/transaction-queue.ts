@@ -4,7 +4,11 @@ import { FollowAPIError } from "@follow-app/client-sdk"
 
 import type { SubscriptionRows } from "../modules/subscription/types"
 import { getLocalDataOwner, onSessionUserConfirmed, verifySessionUser } from "./account"
-import { whenChangeLogApplied, willSyncEngineDeliver } from "./sync-status"
+import {
+  isSyncEngineBootstrapping,
+  whenChangeLogApplied,
+  willSyncEngineDeliver,
+} from "./sync-status"
 
 /**
  * A Linear-style transaction queue.
@@ -120,6 +124,8 @@ export type TransactionAcknowledgedListener = (event: TransactionAcknowledgedEve
 
 export interface TransactionSettledEvent {
   records: TransactionRecord[]
+  /** Those that the change log has reached. What it did not say of them did not happen. */
+  loggedRecords: TransactionRecord[]
 }
 
 /** Called when acknowledged transactions stop overriding server data. */
@@ -824,14 +830,15 @@ class TransactionQueue {
     const now = Date.now()
     const next: AcknowledgedTransaction[] = []
     const settled: AcknowledgedRecord[] = []
+    const logged: AcknowledgedRecord[] = []
     for (const item of this.acknowledged) {
-      const pending =
-        item.expiresAt > now && (item.syncId === undefined || item.syncId > this.syncedThrough)
-      if (pending) {
+      const isReached = item.syncId !== undefined && item.syncId <= this.syncedThrough
+      if (item.expiresAt > now && !isReached) {
         next.push(item)
-      } else {
-        settled.push(item.record)
+        continue
       }
+      settled.push(item.record)
+      if (isReached && item.awaitsSync && !isSyncEngineBootstrapping()) logged.push(item.record)
     }
     if (settled.length === 0) return
 
@@ -839,7 +846,7 @@ class TransactionQueue {
     this.touch()
     for (const listener of this.settledListeners) {
       try {
-        listener({ records: settled })
+        listener({ records: settled, loggedRecords: logged })
       } catch (listenerError) {
         console.error("[transaction-queue] settled listener threw", listenerError)
       }

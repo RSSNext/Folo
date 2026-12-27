@@ -746,7 +746,10 @@ describe("transactionQueue", () => {
     transactionQueue.markSynced(42)
     expect(transactionQueue.getOverlays().get("confirmed:a")).toBeUndefined()
     expect(settled).toHaveBeenCalledTimes(1)
-    expect(settled).toHaveBeenLastCalledWith({ records: [expect.anything()] })
+    expect(settled).toHaveBeenLastCalledWith({
+      records: [expect.anything()],
+      loggedRecords: [expect.anything()],
+    })
 
     // A change the engine already applied is settled at once.
     transactionQueue.trackAcknowledged(kind, { key: "b", delta: 1 }, 40)
@@ -757,6 +760,8 @@ describe("transactionQueue", () => {
     expect(transactionQueue.getOverlays().get("confirmed:c")).toBe("c")
     await vi.advanceTimersByTimeAsync(1001)
     expect(transactionQueue.getOverlays().get("confirmed:c")).toBeUndefined()
+    // Nobody knows what came of it then
+    expect(settled).toHaveBeenLastCalledWith({ records: [expect.anything()], loggedRecords: [] })
 
     stopAcknowledged()
     stopSettled()
