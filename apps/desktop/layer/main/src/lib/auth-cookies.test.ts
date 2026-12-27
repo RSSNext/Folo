@@ -1,4 +1,5 @@
-import type { Session } from "electron"
+import { BETTER_AUTH_SECURE_SESSION_TOKEN_COOKIE_NAME } from "@follow/shared/auth-cookie"
+import type { Cookie, CookiesSetDetails, Session } from "electron"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
@@ -8,6 +9,57 @@ import {
   getManagedAuthCookieNames,
   persistManagedAuthCookiesFromSetCookieHeader,
 } from "./auth-cookies"
+
+/** Keeps cookies as Electron does, and remembers which values it held after every step */
+const createCookieJar = (initial: Pick<Cookie, "domain" | "hostOnly" | "value">[]) => {
+  let cookies = initial.map((cookie) => ({
+    ...cookie,
+    name: BETTER_AUTH_SECURE_SESSION_TOKEN_COOKIE_NAME,
+    path: "/",
+    secure: true,
+  }))
+  const values = () => cookies.map((cookie) => cookie.value)
+  const history = [values()]
+  const isSentTo = (cookie: Pick<Cookie, "domain" | "hostOnly">, host: string) => {
+    const domain = cookie.domain!.replace(/^\./, "")
+    return host === domain || (!cookie.hostOnly && host.endsWith(`.${domain}`))
+  }
+
+  const session = {
+    cookies: {
+      get: async () => [...cookies],
+      set: async (details: CookiesSetDetails) => {
+        const hostOnly = !details.domain
+        const domain = details.domain ?? new URL(details.url).hostname
+        cookies = cookies.filter(
+          (cookie) =>
+            cookie.name !== details.name ||
+            cookie.hostOnly !== hostOnly ||
+            cookie.domain!.replace(/^\./, "") !== domain.replace(/^\./, ""),
+        )
+        cookies.push({
+          name: details.name!,
+          value: details.value!,
+          domain: hostOnly ? domain : `.${domain.replace(/^\./, "")}`,
+          hostOnly,
+          path: "/",
+          secure: true,
+        })
+        history.push(values())
+      },
+      remove: async (url: string, name: string) => {
+        const { hostname } = new URL(url)
+        cookies = cookies.filter((cookie) => cookie.name !== name || !isSentTo(cookie, hostname))
+        history.push(values())
+      },
+    },
+  } as unknown as Session
+
+  return { history, session, values }
+}
+
+const setSessionCookie = (value: string, attributes = "") =>
+  `${BETTER_AUTH_SECURE_SESSION_TOKEN_COOKIE_NAME}=${value}; Max-Age=2592000; Path=/;${attributes} HttpOnly; Secure; SameSite=None`
 
 describe("auth cookies", () => {
   beforeEach(() => {
@@ -153,6 +205,49 @@ describe("auth cookies", () => {
         expirationDate: expect.any(Number),
       }),
     )
+  })
+
+  it("never leaves a moment without the session while its cookie is replaced", async () => {
+    const jar = createCookieJar([{ value: "old", domain: "api.folo.is", hostOnly: true }])
+
+    await persistManagedAuthCookiesFromSetCookieHeader({
+      apiURL: "https://api.folo.is",
+      session: jar.session,
+      setCookieHeader: setSessionCookie("new"),
+    })
+
+    expect(jar.values()).toEqual(["new"])
+    expect(jar.history).not.toContainEqual([])
+  })
+
+  it("takes away another cookie of the same name, and none that is needed meanwhile", async () => {
+    const jar = createCookieJar([
+      { value: "stale", domain: ".api.folo.is", hostOnly: false },
+      { value: "old", domain: "api.folo.is", hostOnly: true },
+    ])
+
+    await persistManagedAuthCookiesFromSetCookieHeader({
+      apiURL: "https://api.folo.is",
+      session: jar.session,
+      setCookieHeader: setSessionCookie("new"),
+    })
+
+    expect(jar.values()).toEqual(["new"])
+    for (const values of jar.history) {
+      expect(values.includes("old") || values.includes("new")).toBe(true)
+    }
+  })
+
+  it("keeps the new cookie when the old one was for this host alone", async () => {
+    const jar = createCookieJar([{ value: "stale", domain: "api.folo.is", hostOnly: true }])
+
+    await persistManagedAuthCookiesFromSetCookieHeader({
+      apiURL: "https://api.folo.is",
+      session: jar.session,
+      setCookieHeader: setSessionCookie("new", " Domain=api.folo.is;"),
+    })
+
+    expect(jar.values()).toEqual(["new"])
   })
 
   it("removes stale duplicate session token cookies while keeping the secure host-only cookie", async () => {
