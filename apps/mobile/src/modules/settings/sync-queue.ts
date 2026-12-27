@@ -1,6 +1,7 @@
 import type { GeneralSettings, UISettings } from "@follow/shared/settings/interface"
-import type { SpotlightSettings } from "@follow/shared/spotlight"
+import type { SpotlightRule, SpotlightSettings } from "@follow/shared/spotlight"
 import {
+  fromAppearanceSpotlightPayload,
   pickSpotlightPayloadFromRemoteAppearance,
   toAppearanceSpotlightPayload,
 } from "@follow/shared/spotlight"
@@ -18,7 +19,7 @@ import { tracker } from "@follow/tracker"
 import { isEmptyObject, jotaiStore, sleep } from "@follow/utils"
 import { EventBus } from "@follow/utils/event-bus"
 import type { SettingsTab } from "@follow-app/client-sdk"
-import { isEqual } from "es-toolkit"
+import { isEqual, omit } from "es-toolkit"
 import type { PrimitiveAtom } from "jotai"
 
 import {
@@ -30,6 +31,7 @@ import {
 import {
   __spotlightSettingAtom,
   createDefaultSpotlightSettings,
+  getSpotlightSettings,
   spotlightServerSyncWhiteListKeys,
 } from "@/src/atoms/settings/spotlight"
 import {
@@ -116,8 +118,11 @@ const resetSyncedSettings = (changes: SettingSyncQueueItem[]) => {
     ...generalLocalOnlyKeys,
     ...keysOf("general"),
   ])
-  resetAtom(__spotlightSettingAtom, createDefaultSpotlightSettings(), keysOf("spotlight"))
+  resetAtom(__spotlightSettingAtom, createDefaultSpotlightSettings(), [])
 }
+
+const isSameRule = (rule: SpotlightRule, other: SpotlightRule) =>
+  rule.id === other.id || isEqual(omit(rule, ["id"]), omit(other, ["id"]))
 
 const omitLocalOnlyKeys = <T extends object>(domain: LocalOnlyDomain, payload: T) => {
   const localOnlyKeys = new Set(localOnlyKeysMap[domain])
@@ -149,9 +154,18 @@ const bizSettingKeyToDomainMapping = {
  * the changed keys are sent: others may be newer there. Older apps go by `spotlightsUpdated` to
  * tell which Spotlight rules are newer.
  */
-const payloadForRemote = ({ tab, payload, date }: SettingSyncQueueItem): Record<string, unknown> =>
+const payloadForRemote = ({
+  tab,
+  payload,
+  date,
+  isAdded,
+}: SettingSyncQueueItem): Record<string, unknown> =>
   tab === "spotlight"
-    ? toAppearanceSpotlightPayload(payload as SpotlightSettings, date)
+    ? toAppearanceSpotlightPayload(
+        // Those of the account are in front of the added ones on the device already
+        isAdded ? getSpotlightSettings() : (payload as SpotlightSettings),
+        date,
+      )
     : omitLocalOnlyKeys(tab, payload as Record<string, unknown>)
 
 const payloadFromRemote = (
@@ -183,6 +197,8 @@ export interface SettingSyncQueueItem<T extends SettingSyncTab = SettingSyncTab>
   date: number
   /** Changed while nobody was signed in, so it goes to whoever signs in next */
   isSignedOut?: boolean
+  /** Spotlight rules that go behind those of the account, whatever these are by then */
+  isAdded?: boolean
 }
 
 interface PersistedSettingSyncQueue {
@@ -221,6 +237,8 @@ declare module "@follow/utils/event-bus" {
 const SYNC_MODEL = "setting"
 /** Where the device keeps whose settings it has */
 const OWNER_KEY = "setting_sync_owner"
+/** Where it keeps whose Spotlight rules were loaded here. Empty for nobody's */
+const RULES_OWNER_KEY = "setting_sync_rules_owner"
 /** A mark for each account whose settings were uploaded once, see `uploadLocalSettingsOnce` */
 const LOCAL_FIRST_KEY_PREFIX = "setting_sync_local_first_"
 /** The settings are of one of several accounts, and nobody can tell of which */
@@ -230,6 +248,11 @@ class SettingSyncQueue {
   queue: SettingSyncQueueItem[] = []
   /** Whose settings the device has, and whose changes wait. Null before anybody signed in */
   private ownerUserId: string | null = null
+  /**
+   * Whose Spotlight rules were loaded here. Not the owner's yet when it has just signed in, and
+   * undefined after an app from before, which did not note it.
+   */
+  private rulesOwnerUserId: string | null | undefined
   /** What the change log did not bring yet: older rows of the log must not undo it */
   private acknowledged: AcknowledgedChange[] = []
   /** The last row of the change log about each tab, for when it was newer than an own change */
@@ -243,15 +266,17 @@ class SettingSyncQueue {
    * The settings on the device are those of the signed-in account from now on. When they were
    * another account's, they go back to their defaults, and what that one did not get sent is
    * dropped: uploaded, both would replace what the new account has on all of its devices. What
-   * was changed while nobody was signed in stays, and is sent for the account that signed in.
+   * was changed while nobody was signed in stays, and is sent for the account that signed in. Only
+   * Spotlight rules do not: they are one list, with those of the other account in it.
    */
   private adoptAccount(currentUserId: string) {
     this.load()
     const hasSignedOutChanges = this.queue.some((item) => item.isSignedOut)
     if (this.ownerUserId === currentUserId && !hasSignedOutChanges) return
 
+    if (this.ownerUserId !== currentUserId) this.setRulesOwner(null)
     if (this.ownerUserId !== null && this.ownerUserId !== currentUserId) {
-      this.queue = this.queue.filter((item) => item.isSignedOut)
+      this.queue = this.queue.filter((item) => item.isSignedOut && item.tab !== "spotlight")
       this.forgetServerState()
       resetSyncedSettings(this.queue)
       // It may have been here before, with its data still on the device
@@ -264,6 +289,16 @@ class SettingSyncQueue {
     this.ownerUserId = currentUserId
     kv.setSync(OWNER_KEY, currentUserId)
     this.persist()
+  }
+
+  private setRulesOwner(userId: string | null) {
+    this.rulesOwnerUserId = userId
+    kv.setSync(RULES_OWNER_KEY, userId ?? "")
+  }
+
+  /** The Spotlight rules of the account are not here yet, or may not be, see `joinSpotlightRules` */
+  private get areRulesMissing() {
+    return this.rulesOwnerUserId !== this.ownerUserId
   }
 
   /**
@@ -334,6 +369,7 @@ class SettingSyncQueue {
     this.isLoaded = false
     this.queue = []
     this.ownerUserId = null
+    this.rulesOwnerUserId = undefined
     this.forgetServerState()
   }
 
@@ -388,6 +424,12 @@ class SettingSyncQueue {
       this.ownerUserId = this.findOwner(ownerUserId)
       // Written down now, as nobody could tell any more once another account has signed in
       if (this.ownerUserId) kv.setSync(OWNER_KEY, this.ownerUserId)
+    }
+    const rulesOwnerUserId = kv.getSync(RULES_OWNER_KEY)
+    this.rulesOwnerUserId = rulesOwnerUserId === null ? undefined : rulesOwnerUserId || null
+    if (this.ownerUserId && this.rulesOwnerUserId === undefined) {
+      // They may never have been loaded, and nothing else would do that any more
+      void reloadModelThroughEngine(SYNC_MODEL)
     }
     // A queue without an owner is from a legacy version, and belongs to whoever is signed in
     const isOfOwner = !ownerUserId || ownerUserId === this.ownerUserId
@@ -508,8 +550,11 @@ class SettingSyncQueue {
     if (sessionUserId === undefined) return false
     if (sessionUserId !== currentUserId) return true
 
+    const isToBeAdded = (item: SettingSyncQueueItem) =>
+      item.tab === "spotlight" && (item.isAdded || this.areRulesMissing)
     const itemsByRemoteTab = new Map<RemoteSettingsTab, SettingSyncQueueItem[]>()
     for (const item of this.queue) {
+      if (isToBeAdded(item)) continue
       const remoteTab = remoteTabMap[item.tab]
       itemsByRemoteTab.set(remoteTab, [...(itemsByRemoteTab.get(remoteTab) ?? []), item])
     }
@@ -517,9 +562,24 @@ class SettingSyncQueue {
     const answered = await Promise.all(
       Array.from(itemsByRemoteTab, ([remoteTab, items]) => this.sendTab(remoteTab, items)),
     )
+    if (this.queue.some(isToBeAdded)) answered.push(await this.sendAddedRules())
     if (answered.includes(false)) return false
     this.retryAttempts = 0
     return true
+  }
+
+  /**
+   * Send the Spotlight rules of the device behind those that the account has at this moment, as
+   * others may have changed these since. Resolves to `false` when that has to be tried again later.
+   */
+  private async sendAddedRules(): Promise<boolean> {
+    try {
+      await this.syncLocal({ rethrow: true })
+    } catch (error) {
+      return classifyTransactionError(error) !== "retry"
+    }
+    const item = this.queue.find(({ isAdded }) => isAdded)
+    return !item || this.sendTab("appearance", [item])
   }
 
   /** Send the changes of a tab. Resolves to `false` when that has to be tried again later. */
@@ -609,7 +669,10 @@ class SettingSyncQueue {
    */
   async syncLocal(options?: { rethrow?: boolean }) {
     const currentUserId = this.getCurrentUserId()
-    if (!currentUserId) return
+    if (!currentUserId) {
+      if (options?.rethrow) throw new Error("Nobody is signed in any more")
+      return
+    }
 
     this.adoptAccount(currentUserId)
 
@@ -622,8 +685,11 @@ class SettingSyncQueue {
       return
     }
 
-    // Another account may have signed in meanwhile
-    if (!remoteSettings || this.ownerUserId !== currentUserId) return
+    if (!remoteSettings) return
+    if (this.ownerUserId !== currentUserId) {
+      if (options?.rethrow) throw new Error("Another account has signed in meanwhile")
+      return
+    }
     if (__DEV__) {
       console.log("remote settings:", remoteSettings)
     }
@@ -667,12 +733,67 @@ class SettingSyncQueue {
     }
   }
 
+  /**
+   * The Spotlight rules of the device that the account does not have yet: all of them until its own
+   * are here, then those that it lacked.
+   */
+  private getRulesToAdd() {
+    if (this.areRulesMissing) return getSpotlightSettings().spotlights
+    const item = this.queue.find(({ isAdded }) => isAdded)
+    return item && (item.payload as SpotlightSettings).spotlights
+  }
+
+  /**
+   * Whether the app had loaded the Spotlight rules of the account, if it did not note that. If it
+   * has a change of them that was not sent yet, the two have a rule in common then. Otherwise it
+   * went by their dates: it had them, or would take them now, unless those of the device are newer.
+   */
+  private hadLoadedRules({ payload, updated }: RemoteTabState) {
+    if (!("spotlights" in payload)) return false
+    const remote = pickSpotlightPayloadFromRemoteAppearance(payload, updated)
+    const local = getSpotlightSettings() as SpotlightSettings & { updated?: number }
+    return this.queue.some(({ tab }) => tab === "spotlight")
+      ? local.spotlights.some(({ id }) => remote.spotlights.some((rule) => rule.id === id))
+      : remote.updated >= (local.updated ?? 0)
+  }
+
+  /**
+   * It is known now which Spotlight rules the account has. They are one list, and a change replaces
+   * it on all of its devices. So those that were on the device before go behind them, each of them
+   * once, and that again whenever the list has changed until the server has them.
+   */
+  private joinSpotlightRules({ payload, updated }: RemoteTabState) {
+    const rulesToAdd = this.getRulesToAdd()
+    if (!rulesToAdd) return
+
+    const { spotlights: rules } = fromAppearanceSpotlightPayload(payload)
+    const { areRulesMissing } = this
+    if (this.rulesOwnerUserId !== undefined || !this.hadLoadedRules({ payload, updated })) {
+      const added = rulesToAdd.filter((rule) => !rules.some((other) => isSameRule(rule, other)))
+      this.queue = this.queue.filter((item) => item.tab !== "spotlight")
+      if (added.length > 0) {
+        localSettingSetterMap.spotlight({ spotlights: [...rules, ...added] })
+        const payload = { spotlights: added }
+        this.queue.push({ tab: "spotlight", payload, date: Date.now(), isAdded: true })
+      }
+      this.persist()
+    }
+    if (!areRulesMissing) return
+
+    // After the queue: if the app is ended in between, they are joined again
+    this.setRulesOwner(this.ownerUserId)
+    // The server has just answered, so what waited need not wait for the next try
+    this.resume()
+  }
+
   /** Take over all settings as the server has them, but for what was changed here since. */
   applyRemoteSettings(remoteSettings: {
     settings: Record<string, any>
     updated: Record<string, string>
   }) {
     this.uploadLocalSettingsOnce()
+    // An account without this tab has no rules either
+    if (!remoteSettings.settings?.appearance) this.joinSpotlightRules({ payload: {}, updated: 0 })
 
     for (const [tab, payload] of Object.entries(remoteSettings.settings ?? {})) {
       const updated = remoteSettings.updated[tab]
@@ -690,6 +811,8 @@ class SettingSyncQueue {
    * the change log to say: the clock of the device may be wrong.
    */
   private applyRemoteTab(tab: RemoteSettingsTab, { payload, updated }: RemoteTabState) {
+    if (tab === "appearance") this.joinSpotlightRules({ payload, updated })
+
     const ownKeys = new Set([
       ...this.queue
         .filter((item) => remoteTabMap[item.tab] === tab)

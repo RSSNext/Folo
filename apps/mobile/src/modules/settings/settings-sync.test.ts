@@ -1,3 +1,4 @@
+import type { SpotlightRule } from "@follow/shared/spotlight"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -104,13 +105,17 @@ const signOut = () => {
   return launch(null)
 }
 
-/** What the sync engine does for an account that is new on the device: it loads the settings. */
-const loadFromServer = (settings: Record<string, object>, updated = "2026-12-27T00:00:00.000Z") => {
-  requests.get.mockResolvedValue({
+/** What the server has from now on, for whoever asks. */
+const answerWith = (settings: Record<string, object>, updated = "2026-12-27T00:00:00.000Z") =>
+  requests.get.mockReset().mockResolvedValue({
     code: 0,
     settings,
     updated: Object.fromEntries(Object.keys(settings).map((tab) => [tab, updated])),
   })
+
+/** What the sync engine does for an account that is new on the device: it loads the settings. */
+const loadFromServer = (settings: Record<string, object>) => {
+  answerWith(settings)
   return app.settingSyncQueue.syncLocal()
 }
 
@@ -330,6 +335,24 @@ describe("a refused session", () => {
     expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
   })
 
+  it("does not count as having loaded the settings of an account that is not signed in any more", async () => {
+    const load = () => app.settingSyncQueue.syncLocal({ rethrow: true })
+    await launch("me")
+    let answer: (value: object) => void = () => {}
+    requests.get.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    const loaded = load()
+    signIn("other")
+    answer({ code: 0, settings: {}, updated: {} })
+    await expect(loaded).rejects.toThrow()
+
+    signIn(null)
+    await expect(load()).rejects.toThrow()
+  })
+
   it("keeps a change when the settings cannot be loaded, which counts as not loaded", async () => {
     await launch("me")
     requests.update.mockRejectedValue(unauthorized())
@@ -462,6 +485,7 @@ describe("changes from other devices", () => {
 
   it("bring Spotlight rules, and leave them alone when they say nothing of them", async () => {
     await launch("me")
+    await loadFromServer({})
     const rules = () => app.spotlight.getSpotlightSettings().spotlights
     app.spotlight.setSpotlightSetting("spotlights", [rule])
     const changedAt = Date.now()
@@ -481,6 +505,7 @@ describe("changes from other devices", () => {
 describe("another account", () => {
   it("gets its own settings and the defaults, not those of the account before", async () => {
     await launch("me")
+    await loadFromServer({})
     app.general.setGeneralSetting("unreadOnly", true)
     app.general.setGeneralSetting("language", "ja")
     app.ui.setUISetting("colorScheme", "dark")
@@ -565,6 +590,8 @@ describe("another account", () => {
     })
 
     it("gets none of them if its session is known before the app has read whose data it has", async () => {
+      // It was here before as well
+      storage.set("setting_sync_local_first_other", "1")
       database.set("localDataOwner", "me")
       await launch(null, { first: () => signIn("other") })
       await vi.advanceTimersByTimeAsync(60_000)
@@ -613,6 +640,330 @@ describe("an answer that was on its way when another account signed in", () => {
     await loadedBefore
     expect(app.general.getGeneralSettings()).toMatchObject({ unreadOnly: false, dimRead: true })
     expect(app.spotlight.getSpotlightSettings().spotlights).toEqual([])
+  })
+})
+
+/** They are one list, and a change replaces all of it on all devices of the account. */
+describe("Spotlight rules, when somebody signs in", () => {
+  const ruleOf = (id: string, pattern: string): SpotlightRule => ({ ...rule, id, pattern })
+  const one = ruleOf("one", "library")
+  const two = ruleOf("two", "bridge")
+  const added = ruleOf("added", "bakery")
+  const setRules = (...spotlights: SpotlightRule[]) =>
+    app.spotlight.setSpotlightSetting("spotlights", spotlights)
+  const rules = () => app.spotlight.getSpotlightSettings().spotlights
+  const notAnswered = () => requests.get.mockRejectedValue(new Error("fetch failed: offline"))
+
+  describe("where nobody was signed in before", () => {
+    it("go behind those of the account, without those that it has", async () => {
+      await launch(null)
+      setRules(ruleOf("like-two", "bridge"), { ...one, color: "#A3E635" }, added)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(sent()).toEqual([])
+
+      signIn("me")
+      await loadFromServer({ appearance: { spotlights: [one, two], colorScheme: "dark" } })
+      const joinedAt = Date.now()
+      expect(rules()).toEqual([one, two, added])
+      expect(app.ui.getUISettings().colorScheme).toBe("dark")
+      await vi.advanceTimersByTimeAsync(60_000)
+      // A second later, after another look at what the account has
+      expect(sent()).toEqual([
+        { tab: "appearance", spotlights: [one, two, added], spotlightsUpdated: joinedAt + 1000 },
+      ])
+    })
+
+    it("go behind what the account has when they are sent, not when they were joined", async () => {
+      await launch(null)
+      setRules(added)
+      requests.update.mockRejectedValue(new Error("fetch failed: offline"))
+      signIn("me")
+      await loadFromServer({ appearance: { spotlights: [one] } })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(rules()).toEqual([one, added])
+
+      // Others change the list meanwhile, which the log brings, also after a restart
+      await log(101, "appearance", { spotlights: [one, two] })
+      expect(rules()).toEqual([one, two, added])
+      await launch("me")
+      await log(102, "appearance", { spotlights: [two] })
+      expect(rules()).toEqual([two, added])
+
+      // … or not yet
+      const three = ruleOf("three", "harbor")
+      requests.update.mockReset().mockResolvedValue({ code: 0, lastSyncId: 104 })
+      answerWith({ appearance: { spotlights: [two, three] } })
+      app.settingSyncQueue.resume()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(rules()).toEqual([two, three, added])
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [two, three, added] })])
+    })
+
+    it("are not sent again if the server has them, though the answer was lost", async () => {
+      await launch(null)
+      setRules(added)
+      signIn("me")
+      requests.update.mockRejectedValueOnce(new Error("fetch failed: connection lost"))
+      await loadFromServer({ appearance: { spotlights: [one] } })
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(sent()).toHaveLength(1)
+
+      answerWith({ appearance: { spotlights: [one, added] } })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(sent()).toHaveLength(1)
+      expect(app.settingSyncQueue.queue).toEqual([])
+      expect(rules()).toEqual([one, added])
+    })
+
+    it("are sent as they are if the account has none", async () => {
+      await launch(null)
+      setRules(added)
+      signIn("me")
+      await loadFromServer({})
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      expect(rules()).toEqual([added])
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [added] })])
+    })
+
+    it("are not sent if the account has all of them", async () => {
+      await launch(null)
+      setRules(ruleOf("like-two", "bridge"))
+      signIn("me")
+      await loadFromServer({ appearance: { spotlights: [one, two] } })
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      expect(rules()).toEqual([one, two])
+      expect(sent()).toEqual([])
+    })
+
+    it("wait until those of the account are loaded, with what is changed meanwhile", async () => {
+      await launch(null)
+      setRules(added)
+      app.general.setGeneralSetting("unreadOnly", true)
+      notAnswered()
+      signIn("me")
+      await vi.advanceTimersByTimeAsync(5000)
+      setRules(added, ruleOf("later", "river"))
+      await launch("me")
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(rules()).toEqual([added, ruleOf("later", "river")])
+      // They hold up nothing
+      expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+      requests.update.mockClear()
+
+      await loadFromServer({ appearance: { spotlights: [one, two] } })
+      await vi.advanceTimersByTimeAsync(5000)
+      const all = [one, two, added, ruleOf("later", "river")]
+      expect(rules()).toEqual(all)
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: all })])
+    })
+
+    it("have those of the account loaded if nobody else does", async () => {
+      await launch(null)
+      setRules(added)
+      notAnswered()
+      signIn("me")
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(sent()).toEqual([])
+
+      answerWith({ appearance: { spotlights: [one] } })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(rules()).toEqual([one, added])
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [one, added] })])
+    })
+
+    it("wait as well in an app that was installed anew while its session was kept", async () => {
+      notAnswered()
+      await launch("me")
+      setRules(added)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(sent()).toEqual([])
+
+      await loadFromServer({ appearance: { spotlights: [one] } })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(rules()).toEqual([one, added])
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [one, added] })])
+    })
+
+    it("do not ask again and again whether the account has any after a refused session", async () => {
+      await launch(null)
+      setRules(added)
+      requests.get.mockRejectedValue(new FollowAPIError("Unauthorized", 401))
+      signIn("me")
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(requests.get).toHaveBeenCalledTimes(1)
+
+      // The app asks whose session it is after such an answer. It is still this account's
+      answerWith({ appearance: { spotlights: [one] } })
+      signIn("me")
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(rules()).toEqual([one, added])
+      expect(sent()).toHaveLength(1)
+    })
+
+    it("go there as well if they are from an app before this one", async () => {
+      storage.set("follow-rn-spotlight", JSON.stringify({ spotlights: [added], updated: 1 }))
+      await launch(null)
+      signIn("me")
+      await loadFromServer({ appearance: { spotlights: [one] } })
+      await vi.advanceTimersByTimeAsync(5000)
+
+      expect(rules()).toEqual([one, added])
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [one, added] })])
+    })
+  })
+
+  describe("where an app from before did not note whether it had those of the account", () => {
+    const reloadModel = vi.fn(async () => {})
+    /** The app is updated with these rules on the device, which it dated, and what was not sent. */
+    const update = async (spotlights: SpotlightRule[], updated: number, isUnsent = false) => {
+      storage.set("follow-rn-spotlight", JSON.stringify({ spotlights, updated }))
+      storage.set("setting_sync_local_first_me", "1")
+      database.set("localDataOwner", "me")
+      if (isUnsent) {
+        const queue = [{ tab: "spotlight", payload: { spotlights }, date: updated }]
+        storage.set("setting_sync_queue", JSON.stringify({ ownerUserId: "me", queue }))
+      }
+      reloadModel.mockClear()
+      const before = async () => app.syncStatus.registerSyncEngine({ reloadModel } as never)
+      await launch("me", { before })
+      // Its settings were loaded long ago, so nothing else would have that done
+      expect(reloadModel).toHaveBeenCalledWith("setting")
+    }
+    /** What the account has, and when somebody changed it last. */
+    const ofAccount = (spotlights: SpotlightRule[], spotlightsUpdated: number) => ({
+      appearance: { spotlights, spotlightsUpdated },
+    })
+
+    it("go behind them if it had none of them", async () => {
+      // Made while nobody was signed in: they hid the older ones of the account then
+      await update([added], 200)
+      await loadFromServer(ofAccount([one, two], 100))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(rules()).toEqual([one, two, added])
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [one, two, added] })])
+
+      // Only once
+      reloadModel.mockClear()
+      await launch("me")
+      expect(reloadModel).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { name: "all of them", device: [one], account: [] },
+      { name: "one of them", device: [one, two], account: [one] },
+      { name: "them for another one", device: [one, two], account: [added] },
+      { name: "nothing", device: [one, two], account: [one, two], updated: 100 },
+    ])(
+      "are not there again when somebody has given up $name elsewhere",
+      async ({ device, account, updated = 200 }) => {
+        await update(device, 100)
+        await log(101, "appearance", ofAccount(account, updated).appearance)
+        expect(rules()).toEqual(account)
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(rules()).toEqual(account)
+        expect(sent()).toEqual([])
+      },
+    )
+
+    it("are sent if the account never had any, however new its appearance is", async () => {
+      await update([added], 100)
+      await loadFromServer({ appearance: { colorScheme: "dark" } })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(rules()).toEqual([added])
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [added] })])
+    })
+
+    it("go there as well if they were added to them while nobody was signed in", async () => {
+      await update([one, added], 200)
+      await loadFromServer(ofAccount([one, two], 100))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(rules()).toEqual([one, two, added])
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [one, two, added] })])
+    })
+
+    it("are sent as they are if they are a change of them that was not sent yet", async () => {
+      const changed = [{ ...one, pattern: "libraries" }, added]
+      await update(changed, 200, true)
+      answerWith(ofAccount([one, two], 100))
+      await vi.advanceTimersByTimeAsync(5000)
+
+      expect(rules()).toEqual(changed)
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: changed })])
+    })
+
+    it("go behind them if they were not sent yet and have nothing in common with them", async () => {
+      await update([added], 200, true)
+      answerWith(ofAccount([one, two], 100))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(rules()).toEqual([one, two, added])
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [one, two, added] })])
+    })
+  })
+
+  it("are sent as they are now if they are those of the same account", async () => {
+    await launch("me")
+    setRules(one, two)
+    await vi.advanceTimersByTimeAsync(5000)
+    requests.update.mockClear()
+    await signOut()
+    setRules(two, added)
+    signIn("me")
+    // Put behind these, the one that was deleted would be there again
+    await loadFromServer({ appearance: { spotlights: [one, two] } })
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(rules()).toEqual([two, added])
+    expect(sent()).toEqual([expect.objectContaining({ spotlights: [two, added] })])
+  })
+
+  it("are deleted if they are those of another account, with what was added since", async () => {
+    await launch("me")
+    setRules(one)
+    await vi.advanceTimersByTimeAsync(5000)
+    requests.update.mockClear()
+    await signOut()
+    setRules(one, added)
+    app.general.setGeneralSetting("unreadOnly", true)
+
+    // At once: whatever is changed before its own are here must not have them
+    signIn("other")
+    expect(rules()).toEqual([])
+    expect(app.settingSyncQueue.queue.map(({ tab }) => tab)).toEqual(["general"])
+    notAnswered()
+    setRules(...rules(), ruleOf("later", "river"))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+    requests.update.mockClear()
+
+    await loadFromServer({ appearance: { spotlights: [two] } })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(rules()).toEqual([two, ruleOf("later", "river")])
+    expect(sent()).toEqual([
+      expect.objectContaining({ spotlights: [two, ruleOf("later", "river")] }),
+    ])
+  })
+
+  it("are not taken for those of an account that was here before somebody else", async () => {
+    await launch("me")
+    setRules(one)
+    await vi.advanceTimersByTimeAsync(5000)
+    requests.update.mockClear()
+    notAnswered()
+    await signOut()
+    signIn("other")
+    await vi.advanceTimersByTimeAsync(5000)
+    await signOut()
+    signIn("me")
+    setRules(added)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sent()).toEqual([])
+
+    await loadFromServer({ appearance: { spotlights: [one] } })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(rules()).toEqual([one, added])
+    expect(sent()).toEqual([expect.objectContaining({ spotlights: [one, added] })])
   })
 })
 
