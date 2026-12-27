@@ -1,4 +1,5 @@
 import type { SpotlightRule } from "@follow/shared/spotlight"
+import type { SyncAction, SyncAPI } from "@follow/store/sync/types"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -48,17 +49,38 @@ vi.mock("@follow/database/services/sync-meta", () => ({
 }))
 
 const load = async () => {
-  const [{ settingSyncQueue }, general, ui, spotlight, { useUserStore }, account, syncStatus] =
-    await Promise.all([
-      import("./sync-queue"),
-      import("@/src/atoms/settings/general"),
-      import("@/src/atoms/settings/ui"),
-      import("@/src/atoms/settings/spotlight"),
-      import("@follow/store/user/store"),
-      import("@follow/store/sync/account"),
-      import("@follow/store/sync/sync-status"),
-    ])
-  return { settingSyncQueue, general, ui, spotlight, useUserStore, account, syncStatus }
+  const [
+    { settingSyncQueue },
+    general,
+    ui,
+    spotlight,
+    { useUserStore },
+    account,
+    syncStatus,
+    { transactionQueue },
+    { syncApiContext },
+  ] = await Promise.all([
+    import("./sync-queue"),
+    import("@/src/atoms/settings/general"),
+    import("@/src/atoms/settings/ui"),
+    import("@/src/atoms/settings/spotlight"),
+    import("@follow/store/user/store"),
+    import("@follow/store/sync/account"),
+    import("@follow/store/sync/sync-status"),
+    import("@follow/store/sync/transaction-queue"),
+    import("@follow/store/context"),
+  ])
+  return {
+    settingSyncQueue,
+    general,
+    ui,
+    spotlight,
+    useUserStore,
+    account,
+    syncStatus,
+    transactionQueue,
+    syncApiContext,
+  }
 }
 
 let app: Awaited<ReturnType<typeof load>>
@@ -68,6 +90,25 @@ const signIn = (userId: string | null) => {
   app.account.invalidateSessionUser()
   app.useUserStore.setState({ whoami: userId ? ({ id: userId } as never) : null })
   app.account.startSessionCheck().confirm(userId)
+}
+
+/** The change log of the server, and how far the app is in it. */
+let serverLog: SyncAction[] = []
+let cursor = 0
+const askLog = vi.fn<SyncAPI["delta"]>()
+const answerLog: SyncAPI["delta"] = async ({ lastSyncId }) => {
+  const actions = serverLog.filter(({ id }) => id > lastSyncId)
+  const data = { actions, lastSyncId: actions.at(-1)?.id ?? lastSyncId, hasMore: false }
+  return { code: 0, data: { ...data, reset: false } }
+}
+/** Stands in for the sync engine. */
+const catchUp = async () => {
+  for (const action of serverLog.filter(({ id }) => id > cursor)) {
+    await app.settingSyncQueue.applyRemoteChange(action)
+    cursor = action.id
+  }
+  app.transactionQueue.markSynced(cursor)
+  return true
 }
 
 interface Launch {
@@ -86,6 +127,13 @@ const launch = async (userId: string | null, { first, before, meanwhile }: Launc
   app?.settingSyncQueue.teardown()
   vi.resetModules()
   app = await load()
+  app.syncApiContext.provide({ delta: askLog, state: vi.fn() })
+  app.syncStatus.registerSyncEngine({
+    catchUp,
+    whenApplied: async () => {},
+    reloadModel: async () => {},
+  } as never)
+  app.transactionQueue.markSynced(cursor)
   app.ui.initializeDefaultUISettings()
   app.general.initializeDefaultGeneralSettings()
   app.spotlight.initializeDefaultSpotlightSettings()
@@ -120,20 +168,21 @@ const loadFromServer = (settings: Record<string, object>) => {
 }
 
 /** A row of the change log: the tab as the server has it since then, by the server's clock. */
-const log = (
+const createRow = (
   id: number,
   tab: string,
   payload: Record<string, unknown>,
   updatedAt = "2026-12-26T12:00:00.000Z",
-) =>
-  app.settingSyncQueue.applyRemoteChange({
-    id,
-    model: "setting",
-    modelId: tab,
-    action: "U",
-    data: { payload, updatedAt },
-    createdAt: updatedAt,
-  })
+): SyncAction => ({
+  id,
+  model: "setting",
+  modelId: tab,
+  action: "U",
+  data: { payload, updatedAt },
+  createdAt: updatedAt,
+})
+const log = (...row: Parameters<typeof createRow>) =>
+  app.settingSyncQueue.applyRemoteChange(createRow(...row))
 
 const rule = {
   id: "rule-1",
@@ -158,6 +207,9 @@ beforeEach(async () => {
   database.clear()
   requests.get.mockReset().mockResolvedValue({ code: 0, settings: {}, updated: {} })
   requests.update.mockReset().mockResolvedValue({ code: 0 })
+  serverLog = []
+  cursor = 100
+  askLog.mockReset().mockImplementation(answerLog)
   return () => {
     vi.clearAllTimers()
     vi.useRealTimers()
@@ -654,6 +706,302 @@ describe("a change that the server has and the log did not bring yet", () => {
     expect(general().unreadOnly).toBe(true)
     await log(101, "general", { unreadOnly: false })
     expect(general().unreadOnly).toBe(false)
+  })
+})
+
+describe("a change whose answer was lost", () => {
+  const general = () => app.general.getGeneralSettings()
+  const rules = () => app.spotlight.getSpotlightSettings().spotlights
+  const otherRule = { ...rule, id: "rule-2", pattern: "RSS" }
+  const lose = () => requests.update.mockRejectedValue(new Error("fetch failed: offline"))
+  /** Makes a change that gets no answer, and says how it is in the log. */
+  const change = async (make: () => void, ...rows: SyncAction[]) => {
+    lose()
+    make()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(sent()).toHaveLength(1)
+    serverLog = rows
+  }
+  /** From now on requests are answered. The tries before that do not matter. */
+  const answer = (lastSyncId = 200) =>
+    requests.update.mockReset().mockResolvedValue({ code: 0, lastSyncId })
+  const setUnreadOnly = (value = true) => app.general.setGeneralSetting("unreadOnly", value)
+
+  it("is sent again within a minute without asking anybody", async () => {
+    await launch("me")
+    await change(setUnreadOnly)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(sent().length).toBeGreaterThan(2)
+    expect(askLog).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: "after more than a minute", wait: () => vi.advanceTimersByTimeAsync(59_000) },
+    { name: "after a restart", wait: () => launch("me") },
+    {
+      name: "after a restart, if the app had all of the log before",
+      wait: async () => {
+        await catchUp()
+        await launch("me")
+      },
+    },
+  ])("does not undo what others have set since: $name", async ({ wait }) => {
+    await launch("me")
+    await change(
+      setUnreadOnly,
+      createRow(101, "general", { unreadOnly: true }),
+      createRow(102, "general", { unreadOnly: false, dimRead: true }),
+    )
+    await wait()
+    answer()
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(sent()).toEqual([])
+    expect(general()).toMatchObject({ unreadOnly: false, dimRead: true })
+    expect(storage.has("setting_sync_queue")).toBe(false)
+  })
+
+  it("is only sent again as far as the log does not have it", async () => {
+    await launch("me")
+    await change(
+      // As one change, like what an update uploads once
+      () => void app.settingSyncQueue.enqueue("general", { unreadOnly: true, dimRead: true }),
+      createRow(101, "general", { unreadOnly: true }),
+      createRow(102, "general", { unreadOnly: false }),
+    )
+    await launch("me")
+    answer()
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sent()).toEqual([{ tab: "general", dimRead: true }])
+    expect(general().unreadOnly).toBe(false)
+  })
+
+  it("is found as well if a later one was sent when the log had gone on", async () => {
+    await launch("me")
+    await change(setUnreadOnly, createRow(101, "general", { unreadOnly: true }))
+    await catchUp()
+    app.general.setGeneralSetting("dimRead", true)
+    app.settingSyncQueue.resume()
+    await vi.advanceTimersByTimeAsync(1500)
+    await launch("me")
+    answer()
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sent()).toEqual([{ tab: "general", dimRead: true }])
+  })
+
+  it("is sent again if the log has other values of the same settings", async () => {
+    await launch("me")
+    await change(setUnreadOnly, createRow(101, "general", { unreadOnly: false, dimRead: true }))
+    await launch("me")
+    answer()
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+    expect(general()).toMatchObject({ unreadOnly: true, dimRead: true })
+  })
+
+  it.each([
+    { name: "right after it", wait: async () => {} },
+    { name: "after a restart", wait: () => launch("me") },
+  ])("is not taken for an earlier one that was answered, $name", async ({ wait }) => {
+    await launch("me")
+    // Both are in the log, but the app does not have them yet
+    for (const [index, value] of [true, false].entries()) {
+      requests.update.mockResolvedValue({ code: 0, lastSyncId: 101 + index })
+      setUnreadOnly(value)
+      await vi.advanceTimersByTimeAsync(5000)
+    }
+    requests.update.mockClear()
+    await wait()
+    await change(
+      setUnreadOnly,
+      createRow(101, "general", { unreadOnly: true }),
+      createRow(102, "general", { unreadOnly: false }),
+    )
+    await launch("me")
+    answer()
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+  })
+
+  it("goes by the clock of the server where that is known", async () => {
+    await launch("me")
+    const { trackServerTime } = await import("@follow/store/sync/server-clock")
+    trackServerTime({
+      addResponseInterceptor: (interceptor) => {
+        const date = "Mon, 28 Dec 2026 12:00:00 GMT"
+        interceptor({ response: new Response(null, { headers: { date } }) })
+      },
+    })
+    await change(
+      setUnreadOnly,
+      createRow(101, "general", { unreadOnly: true }, "2026-12-28T11:00:00.000Z"),
+      createRow(102, "general", { unreadOnly: false }, "2026-12-28T11:30:00.000Z"),
+    )
+    await launch("me")
+    answer()
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+  })
+
+  it("lets a later one of the same setting go out", async () => {
+    await launch("me")
+    await change(setUnreadOnly, createRow(101, "general", { unreadOnly: true }))
+    app.general.setGeneralSetting("dimRead", true)
+    setUnreadOnly(false)
+    await launch("me")
+    answer()
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: false, dimRead: true }])
+    expect(general()).toMatchObject({ unreadOnly: false, dimRead: true })
+  })
+
+  it("waits as long as the log does not answer, as without a connection", async () => {
+    await launch("me")
+    await change(setUnreadOnly)
+    askLog.mockRejectedValue(new FollowAPIError("Internal error", 500))
+    await launch("me")
+    answer()
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(sent()).toEqual([])
+    expect(general().unreadOnly).toBe(true)
+
+    askLog.mockReset().mockImplementation(answerLog)
+    await vi.advanceTimersByTimeAsync(65_000)
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+  })
+
+  it.each([
+    {
+      name: "starts over",
+      mock: () =>
+        askLog.mockResolvedValue({
+          code: 0,
+          data: { actions: [], lastSyncId: 100, hasMore: false, reset: true },
+        }),
+    },
+    {
+      name: "is not there at all",
+      mock: () => askLog.mockRejectedValue(new FollowAPIError("Not found", 404)),
+    },
+  ])("is sent again if the log $name, as nobody can tell then", async ({ mock }) => {
+    await launch("me")
+    await change(setUnreadOnly, createRow(101, "general", { unreadOnly: true }))
+    mock()
+    await launch("me")
+    answer()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+  })
+
+  it("is sent all the same when it cannot be written down that it was", async () => {
+    await launch("me")
+    const write = storage.set.bind(storage)
+    const failing = vi.spyOn(storage, "set").mockImplementation((key, value) => {
+      if (value.includes("firstTry")) throw new Error("database or disk is full")
+      return write(key, value)
+    })
+    setUnreadOnly()
+    await vi.advanceTimersByTimeAsync(1500)
+    failing.mockRestore()
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+    expect(app.settingSyncQueue.queue).toEqual([])
+  })
+
+  it.each([
+    { name: "has signed in", confirm: () => signIn("other") },
+    {
+      name: "is signed in, which the app has only just learned",
+      confirm: () => {
+        app.account.invalidateSessionUser()
+        app.account.startSessionCheck().confirm("other")
+      },
+    },
+  ])("is not sent for somebody who $name while the log was asked", async ({ confirm }) => {
+    await launch("me")
+    app.general.setGeneralSetting("dimRead", true)
+    await vi.advanceTimersByTimeAsync(5000)
+    requests.update.mockClear()
+    await change(setUnreadOnly)
+    await launch("me")
+    askLog.mockImplementation(async () => {
+      confirm()
+      return { code: 0, data: { actions: [], lastSyncId: 100, hasMore: false, reset: false } }
+    })
+    answer()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sent()).toEqual([])
+  })
+
+  describe("about Spotlight rules", () => {
+    it("does not bring back a list that others have changed since", async () => {
+      await launch("me")
+      await loadFromServer({ appearance: { spotlights: [rule] } })
+      await change(
+        () => app.spotlight.setSpotlightSetting("spotlights", [rule, otherRule]),
+        createRow(101, "appearance", { spotlights: [rule, otherRule] }),
+        createRow(102, "appearance", { spotlights: [otherRule] }),
+      )
+      await launch("me")
+      answer()
+      await vi.advanceTimersByTimeAsync(5000)
+
+      expect(sent()).toEqual([])
+      expect(rules()).toEqual([otherRule])
+    })
+
+    it("does not add those again that others have deleted since, only the rest", async () => {
+      const third = { ...rule, id: "rule-3", pattern: "bakery" }
+      await launch(null)
+      app.spotlight.setSpotlightSetting("spotlights", [otherRule, third])
+      signIn("me")
+      await loadFromServer({ appearance: { spotlights: [rule] } })
+      lose()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(sent()[0]).toMatchObject({ spotlights: [rule, otherRule, third] })
+
+      // The engine has the last one only, as when it has loaded everything meanwhile
+      serverLog = [
+        createRow(101, "appearance", { spotlights: [rule, { ...otherRule, id: "other-id" }] }),
+        createRow(102, "appearance", { spotlights: [rule] }),
+      ]
+      cursor = 102
+      answerWith({ appearance: { spotlights: [rule] } })
+      await launch("me")
+      answer()
+      await vi.advanceTimersByTimeAsync(5000)
+
+      expect(sent()).toEqual([expect.objectContaining({ spotlights: [rule, third] })])
+      expect(rules()).toEqual([rule, third])
+    })
+
+    it("does not add them again if others have changed the list while it waited", async () => {
+      await launch(null)
+      app.spotlight.setSpotlightSetting("spotlights", [otherRule])
+      signIn("me")
+      await loadFromServer({ appearance: { spotlights: [rule] } })
+      lose()
+      await vi.advanceTimersByTimeAsync(2000)
+      // Joined anew with what the account has by now, which does not make it a new change
+      await log(101, "appearance", { spotlights: [{ ...rule, enabled: false }] })
+      serverLog = [
+        createRow(102, "appearance", { spotlights: [rule, otherRule] }),
+        createRow(103, "appearance", { spotlights: [rule] }),
+      ]
+      cursor = 103
+      answerWith({ appearance: { spotlights: [rule] } })
+      await launch("me")
+      answer()
+      await vi.advanceTimersByTimeAsync(5000)
+
+      expect(sent()).toEqual([])
+      expect(rules()).toEqual([rule])
+    })
   })
 })
 

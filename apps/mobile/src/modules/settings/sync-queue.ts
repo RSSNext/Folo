@@ -10,9 +10,11 @@ import {
   onSessionUserConfirmed,
   verifySessionUser,
 } from "@follow/store/sync/account"
+import type { FirstTry } from "@follow/store/sync/first-try"
+import { getActionsSince, isLongAgo, startFirstTry } from "@follow/store/sync/first-try"
 import { registerSyncModel } from "@follow/store/sync/model-registry"
 import { reloadModelThroughEngine } from "@follow/store/sync/sync-status"
-import { classifyTransactionError } from "@follow/store/sync/transaction-queue"
+import { classifyTransactionError, transactionQueue } from "@follow/store/sync/transaction-queue"
 import type { SyncAction } from "@follow/store/sync/types"
 import { whoami } from "@follow/store/user/getters"
 import { tracker } from "@follow/tracker"
@@ -199,6 +201,8 @@ export interface SettingSyncQueueItem<T extends SettingSyncTab = SettingSyncTab>
   isSignedOut?: boolean
   /** Spotlight rules that go behind those of the account, whatever these are by then */
   isAdded?: boolean
+  /** It was sent before, so the server may have it although it did not answer */
+  firstTry?: FirstTry
 }
 
 interface PersistedSettingSyncQueue {
@@ -212,6 +216,11 @@ interface RemoteTabState {
   updated: number
 }
 
+interface TabRow extends RemoteTabState {
+  id: number
+  createdAt: string
+}
+
 /** A change of this device that the server has. `syncId` is its place in the change log */
 interface AcknowledgedChange {
   tab: RemoteSettingsTab
@@ -222,6 +231,42 @@ interface AcknowledgedChange {
 interface PersistedAcknowledgedChanges {
   ownerUserId: string | null
   changes: AcknowledgedChange[]
+}
+
+/** What the sync engine calls the settings */
+const SYNC_MODEL = "setting"
+
+/** What the change log says of a tab. The payload is all of it */
+interface SettingActionData {
+  payload?: Record<string, unknown>
+  updatedAt?: string
+}
+
+const toTabRow = (tab: RemoteSettingsTab, action: SyncAction): TabRow | null => {
+  if (action.model !== SYNC_MODEL || action.action !== "U" || action.modelId !== tab) return null
+  const { id, createdAt } = action
+  const { payload, updatedAt } = (action.data ?? {}) as SettingActionData
+  return payload && updatedAt ? { id, createdAt, payload, updated: Date.parse(updatedAt) } : null
+}
+
+/**
+ * What is left of a change that none of these rows shows. Each setting counts by itself, and so
+ * does each Spotlight rule that was to be added. Null if none of them shows any of it.
+ */
+const getUnlogged = ({ tab, payload, isAdded }: SettingSyncQueueItem, rows: TabRow[]) => {
+  if (tab === "spotlight" && isAdded) {
+    const logged = rows.flatMap((row) => fromAppearanceSpotlightPayload(row.payload).spotlights)
+    const { spotlights: added = [] } = payload as Partial<SpotlightSettings>
+    const spotlights = added.filter((rule) => !logged.some((other) => isSameRule(rule, other)))
+    if (spotlights.length === added.length) return null
+    return spotlights.length > 0 ? { spotlights } : {}
+  }
+
+  const entries = Object.entries(payload)
+  const rest = entries.filter(
+    ([key, value]) => !rows.some((row) => key in row.payload && isEqual(row.payload[key], value)),
+  )
+  return rest.length < entries.length ? Object.fromEntries(rest) : null
 }
 
 const BASE_RETRY_DELAY_MS = 1000
@@ -238,8 +283,6 @@ declare module "@follow/utils/event-bus" {
   }
 }
 
-/** What the sync engine calls the settings */
-const SYNC_MODEL = "setting"
 /** Where the device keeps whose settings it has */
 const OWNER_KEY = "setting_sync_owner"
 /** Where it keeps whose Spotlight rules were loaded here. Empty for nobody's */
@@ -263,7 +306,7 @@ class SettingSyncQueue {
   /** What the change log did not bring yet: older rows of the log must not undo it */
   private acknowledged: AcknowledgedChange[] = []
   /** The last row of the change log about each tab, for when it was newer than an own change */
-  private latestRows = new Map<RemoteSettingsTab, RemoteTabState & { id: number }>()
+  private latestRows = new Map<RemoteSettingsTab, TabRow>()
 
   private getCurrentUserId() {
     return whoami()?.id ?? null
@@ -590,6 +633,11 @@ class SettingSyncQueue {
     if (sessionUserId === undefined) return false
     if (sessionUserId !== currentUserId) return true
 
+    const decision = await this.findAnswers()
+    if (decision === "retry") return false
+    // Somebody else may have signed in meanwhile
+    if (decision === "pause" || (await verifySessionUser()) !== currentUserId) return true
+
     const isToBeAdded = (item: SettingSyncQueueItem) =>
       item.tab === "spotlight" && (item.isAdded || this.areRulesMissing)
     const itemsByRemoteTab = new Map<RemoteSettingsTab, SettingSyncQueueItem[]>()
@@ -606,6 +654,67 @@ class SettingSyncQueue {
     if (answered.includes(false)) return false
     this.retryAttempts = 0
     return true
+  }
+
+  /**
+   * Look in the change log for what became of changes whose answers were lost, and take out what is
+   * done: another device may have changed the same since. "asked" also if nobody can tell.
+   */
+  private async findAnswers(): Promise<"asked" | "retry" | "pause"> {
+    const getUnanswered = () =>
+      this.queue.filter(({ firstTry }) => firstTry && isLongAgo(firstTry))
+    const firstTries = getUnanswered().map(({ firstTry }) => firstTry!)
+    if (firstTries.length === 0) return "asked"
+
+    let actions: SyncAction[] | null
+    try {
+      actions = await transactionQueue.fetchChangeLog(
+        Math.min(...firstTries.map(({ after }) => after)),
+      )
+    } catch (error) {
+      const decision = classifyTransactionError(error)
+      // The server has no change log
+      return decision === "fail" ? "asked" : decision
+    }
+
+    // Some may have been changed again since, or have gone with their account
+    const items = getUnanswered()
+    for (const tab of new Set(items.map((item) => remoteTabMap[item.tab]))) {
+      const rows = (actions ?? []).flatMap((action) => toTabRow(tab, action) ?? [])
+      const latestRow = rows.at(-1)
+      if (!latestRow) continue
+      this.latestRows.set(tab, latestRow)
+
+      let isAnyDone = false
+      for (const item of items) {
+        if (remoteTabMap[item.tab] !== tab) continue
+        const rest = getUnlogged(item, getActionsSince(item.firstTry!, rows))
+        if (!rest) continue
+        item.payload = rest
+        isAnyDone = true
+      }
+      if (!isAnyDone) continue
+      this.removeFromQueue(items.filter(({ payload }) => isEmptyObject(payload)))
+      // The change held this off, or it is from before the last start
+      this.applyRemoteTab(tab, latestRow)
+    }
+    return "asked"
+  }
+
+  /** Written down before it goes out, as the app can be ended before there is an answer. */
+  private noteFirstTry(items: SettingSyncQueueItem[]) {
+    const newItems = items.filter(({ firstTry }) => !firstTry)
+    if (newItems.length === 0) return
+    const after = Math.max(
+      transactionQueue.getHighestSyncId(),
+      ...this.acknowledged.map(({ syncId }) => syncId),
+    )
+    for (const item of newItems) item.firstTry = startFirstTry(after)
+    try {
+      this.persist()
+    } catch (error) {
+      console.error("[setting-sync] failed to note a first try", error)
+    }
   }
 
   /**
@@ -636,6 +745,7 @@ class SettingSyncQueue {
         this.removeFromQueue(items)
         return true
       }
+      this.noteFirstTry(items)
       const { lastSyncId } = await followClient.api.settings.update({
         tab: remoteTab as SettingsTab,
         ...payload,
@@ -673,6 +783,7 @@ class SettingSyncQueue {
   }
 
   private acknowledge(change: AcknowledgedChange) {
+    transactionQueue.noteSyncId(change.syncId)
     const latestRow = this.latestRows.get(change.tab)
     if (!latestRow || latestRow.id < change.syncId) {
       this.setAcknowledged([...this.acknowledged, change])
@@ -808,13 +919,20 @@ class SettingSyncQueue {
 
     const { spotlights: rules } = fromAppearanceSpotlightPayload(payload)
     const { areRulesMissing } = this
+    const firstTry = this.queue.find(({ isAdded }) => isAdded)?.firstTry
     if (this.rulesOwnerUserId !== undefined || !this.hadLoadedRules({ payload, updated })) {
       const added = rulesToAdd.filter((rule) => !rules.some((other) => isSameRule(rule, other)))
       this.queue = this.queue.filter((item) => item.tab !== "spotlight")
       if (added.length > 0) {
         localSettingSetterMap.spotlight({ spotlights: [...rules, ...added] })
         const payload = { spotlights: added }
-        this.queue.push({ tab: "spotlight", payload, date: Date.now(), isAdded: true })
+        this.queue.push({
+          tab: "spotlight",
+          payload,
+          date: Date.now(),
+          isAdded: true,
+          ...(firstTry && { firstTry }),
+        })
       }
       this.persist()
     }
@@ -878,17 +996,17 @@ class SettingSyncQueue {
     const tab = action.modelId as RemoteSettingsTab
     // Tabs this app does not sync, such as the desktop AI settings.
     if (!(tab in remoteTabToDomainMap)) return
-    const data = action.data as { payload?: Record<string, unknown>; updatedAt?: string } | null
+    const data = action.data as SettingActionData | null
     if (!data?.updatedAt) return
 
     this.uploadLocalSettingsOnce()
 
-    if (!data.payload) {
+    const row = toTabRow(tab, action)
+    if (!row) {
       await this.syncLocal()
       return
     }
 
-    const row = { id: action.id, payload: data.payload, updated: Date.parse(data.updatedAt) }
     this.latestRows.set(tab, row)
     this.setAcknowledged(
       this.acknowledged.filter((change) => change.tab !== tab || change.syncId > row.id),
