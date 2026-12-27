@@ -43,14 +43,12 @@ import { ItemPressable } from "@/src/components/ui/pressable/ItemPressable"
 import { Text } from "@/src/components/ui/typography/Text"
 import { ShareForwardCuteReIcon } from "@/src/icons/share_forward_cute_re"
 import type { followClient } from "@/src/lib/api-client"
-import { toastFetchError } from "@/src/lib/error-parser"
 import { useCanBack, useCanDismiss } from "@/src/lib/navigation/hooks"
 import { Navigation } from "@/src/lib/navigation/Navigation"
 import type { NavigationControllerView } from "@/src/lib/navigation/types"
 import { isAndroid } from "@/src/lib/platform"
 import { createLinkShareContent } from "@/src/lib/share"
 import { UrlBuilder } from "@/src/lib/url-builder"
-import { selectFeed } from "@/src/modules/screen/atoms"
 import { BannerStatusBar } from "@/src/modules/settings/BannerStatusBar"
 import { useShareSubscription } from "@/src/modules/settings/hooks/useShareSubscription"
 import { isUserHeaderGradientLight } from "@/src/modules/settings/layout"
@@ -337,10 +335,8 @@ const renderListItems = ({ item }: { item: PickedListModel }) => (
     }}
     onPress={() => {
       if (getSubscriptionById(item.id)) {
-        // FeedScreen shows the selected list, not the one it is pushed with
-        selectFeed({ type: "list", listId: item.id })
         Navigation.rootNavigation.pushControllerView(FeedScreen, {
-          feedId: item.id,
+          source: { type: "list", listId: item.id },
         })
       } else {
         Navigation.rootNavigation.pushControllerView(FollowScreen, {
@@ -383,9 +379,8 @@ const renderFeedItems = ({ item }: { item: PickedFeedModel }) => (
       }}
       onPress={() => {
         if (getSubscriptionById(item.id)) {
-          selectFeed({ type: "feed", feedId: item.id })
           Navigation.rootNavigation.pushControllerView(FeedScreen, {
-            feedId: item.id,
+            source: { type: "feed", feedId: item.id },
           })
         } else {
           Navigation.rootNavigation.pushControllerView(FollowScreen, {
@@ -444,14 +439,8 @@ const MaybeSwipeable = ({ id, children }: { id: string; children: React.ReactNod
                 text: t("operation.unfollow"),
                 style: "destructive",
                 onPress: async () => {
-                  try {
-                    await subscriptionSyncService.unsubscribe(id)
-                    // Only once the server unfollowed it, or the profile would hide a feed
-                    // still followed
-                    removeItemById(id)
-                  } catch (error) {
-                    toastFetchError(error instanceof Error ? error : new Error(String(error)))
-                  }
+                  await subscriptionSyncService.unsubscribe(id)
+                  removeItemById(id)
                 },
               },
             ])

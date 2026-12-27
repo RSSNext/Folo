@@ -1,12 +1,13 @@
 import type { FeedViewType } from "@follow/constants"
 
-export interface PublishAtTimeRangeFilter {
-  startTime: number
-  endTime: number
-}
-
-export interface InsertedBeforeTimeRangeFilter {
-  insertedBefore: number
+/** Which entries of a feed, a list or a view a mark covers. Each limit holds where it is given. */
+export interface EntryTimeRange {
+  /** Published at this time or later. */
+  startTime?: number
+  /** Published at this time or earlier. */
+  endTime?: number
+  /** At the server before this time. */
+  insertedBefore?: number
 }
 
 export interface UnreadUpdateOptions {

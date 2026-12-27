@@ -10,7 +10,7 @@ import { useNavigation } from "@/src/lib/navigation/hooks"
 import { FollowScreen } from "@/src/screens/(modal)/FollowScreen"
 import { FeedScreen } from "@/src/screens/(stack)/feeds/[feedId]/FeedScreen"
 
-import { selectFeed, selectTimeline } from "../screen/atoms"
+import { selectTimeline } from "../screen/atoms"
 import { getFeedDescriptionText } from "./feed-description"
 
 type FeedSummaryFeed = {
@@ -62,12 +62,8 @@ export const FeedSummary = ({
               })
             }
 
-            selectFeed({
-              type: "feed",
-              feedId: feed.id,
-            })
             navigation.pushControllerView(FeedScreen, {
-              feedId: feed.id,
+              source: { type: "feed", feedId: feed.id },
             })
           } else {
             navigation.presentControllerView(FollowScreen, {

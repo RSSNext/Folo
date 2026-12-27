@@ -31,17 +31,7 @@ export const WhenSection = ({ index }: WhenSectionProps) => {
   const disabled = useActionRule(index, (a) => a.result.disabled)
   const condition = useActionRule(index, (a) => a.condition) ?? []
 
-  const mode = condition.length > 0 ? "filter" : "all"
-
-  const handleModeChange = (value: "all" | "filter") => {
-    if (value === "all" && condition.length > 0) {
-      actionActions.toggleRuleFilter(index)
-    }
-
-    if (value === "filter" && condition.length === 0) {
-      actionActions.toggleRuleFilter(index)
-    }
-  }
+  const mode = condition.length > 0 ? "custom" : "all"
 
   return (
     <section className="flex flex-col gap-4">
@@ -56,14 +46,14 @@ export const WhenSection = ({ index }: WhenSectionProps) => {
         </div>
         <SegmentGroup
           value={mode}
-          onValueChanged={(value) => handleModeChange(value as "all" | "filter")}
+          onValueChanged={(value) => actionActions.setRuleFilter(index, value as typeof mode)}
         >
           <SegmentItem value="all" label={t("actions.action_card.all")} />
-          <SegmentItem value="filter" label={t("actions.action_card.custom_filters")} />
+          <SegmentItem value="custom" label={t("actions.action_card.custom_filters")} />
         </SegmentGroup>
       </div>
 
-      {mode === "filter" && (
+      {mode === "custom" && (
         <div className="flex flex-col gap-4">
           {condition.map((orConditions, orConditionIdx) => {
             return (

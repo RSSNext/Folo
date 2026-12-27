@@ -90,7 +90,7 @@ function EntryListSelectorImpl({ entryIds, viewId, active = true }: EntryListSel
     requestScrollToTop()
   }, [requestScrollToTop, sortOrder, unreadOnly])
 
-  const { isReady, hasNextPage, fetchNextPage } = useEntries({ viewId, active })
+  const { isReady, hasNextPage, fetchNextPage, fetchedTime } = useEntries({ viewId, active })
   const hasResetAfterReadyRef = useRef(false)
   useEffect(() => {
     if (!active) return
@@ -110,6 +110,7 @@ function EntryListSelectorImpl({ entryIds, viewId, active = true }: EntryListSel
   const isNextToReader = !!use(EntrySplitContext)
   const entryListSource = useEntryListSourceValue({
     entryIds,
+    fetchedTime,
     hasNextPage,
     fetchNextPage,
     // The reader keeps the list on the entry it moved to, so going back shows that one

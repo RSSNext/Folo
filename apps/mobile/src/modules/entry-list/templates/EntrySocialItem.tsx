@@ -32,7 +32,6 @@ import { useIsReadingEntry } from "@/src/modules/entry-split/context"
 import { EntrySelectedBackground } from "@/src/modules/entry-split/EntrySelectedBackground"
 import { useOpenEntry } from "@/src/modules/entry-split/use-open-entry"
 import { useSocialAuthorTitle } from "@/src/modules/feed/feed-title"
-import { selectFeed } from "@/src/modules/screen/atoms"
 import { FeedScreen } from "@/src/screens/(stack)/feeds/[feedId]/FeedScreen"
 
 import { EntryItemContextMenu } from "../../context-menu/entry"
@@ -85,10 +84,8 @@ export const EntrySocialItem = memo(
     const autoExpandLongSocialMedia = useGeneralSettingKey("autoExpandLongSocialMedia")
     const navigationToFeedEntryList = useCallback(() => {
       if (!entry?.feedId) return
-      // FeedScreen shows the selected feed, not the one it is pushed with
-      selectFeed({ type: "feed", feedId: entry.feedId })
       navigation.pushControllerView(FeedScreen, {
-        feedId: entry.feedId,
+        source: { type: "feed", feedId: entry.feedId },
       })
     }, [entry?.feedId, navigation])
     const onPreviewImage = useCallback(

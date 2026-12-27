@@ -8,22 +8,25 @@ import { isEqual } from "es-toolkit"
 import { api } from "../../context"
 import type { Hydratable, Resetable } from "../../lib/base"
 import { createTransaction, createZustandStore } from "../../lib/helper"
+import { createHeldRows } from "../../sync/held-rows"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
 import {
   ensureSyncedThroughEngine,
   recordUnreadSnapshotThroughEngine,
   requestUnreadCalibration,
+  whenChangeLogPageApplied,
 } from "../../sync/sync-status"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
 import { getEntry } from "../entry/getter"
 import { entryActions } from "../entry/store"
+import type { EntrySortOrder } from "../entry/types"
+import { getMarkReadTimeRange } from "../entry/utils"
 import { setFeedUnreadDirty } from "../feed/hooks"
 import { getListFeedIds } from "../list/getters"
-import { getSubscribedFeedIdAndInboxHandlesByView } from "../subscription/getter"
+import { getTimelineFeedIdsByView } from "../subscription/getter"
 import type {
+  EntryTimeRange,
   FeedIdOrInboxHandle,
-  InsertedBeforeTimeRangeFilter,
-  PublishAtTimeRangeFilter,
   UnreadState,
   UnreadStoreModel,
   UnreadUpdateOptions,
@@ -43,7 +46,35 @@ type ReadEntryTarget = {
   isInbox: boolean
 }
 
-type TimeRangeFilter = PublishAtTimeRangeFilter | InsertedBeforeTimeRangeFilter
+/** The part of a list above or below an entry, which is not in it itself. */
+export interface ListSide {
+  entryId: string
+  position: "above" | "below"
+  sortOrder: EntrySortOrder
+}
+
+const getEntryIdsOnSide = (entryIds: string[], { entryId, position }: ListSide) => {
+  const index = entryIds.indexOf(entryId)
+  if (index === -1) return []
+  return position === "above" ? entryIds.slice(0, index) : entryIds.slice(index + 1)
+}
+
+/**
+ * What of a list, or of the side of an entry in it, the server had at a time. For an inbox it
+ * knows only when mails were sent, so the time is the end of the range there.
+ */
+const getSeenTimeRange = (
+  range: EntryTimeRange,
+  insertedBefore: number,
+  isInbox: boolean,
+): EntryTimeRange =>
+  isInbox
+    ? { ...range, endTime: Math.min(range.endTime ?? insertedBefore, insertedBefore) }
+    : { ...range, insertedBefore }
+
+/** The newest time at which the server got an entry that is stored on the device. */
+const getNewestInsertedAt = (entryIds: string[]) =>
+  Math.max(0, ...entryIds.map((entryId) => +new Date(getEntry(entryId)?.insertedAt ?? 0)))
 
 const countEntriesById = (entryIds: string[]): UnreadStoreModel => {
   const countById: UnreadStoreModel = {}
@@ -85,6 +116,8 @@ interface MarkEntriesReadPayload {
   isInbox: boolean
   /** Unread entries per feed or inbox at the time the intent was recorded. */
   unreadCountById: UnreadStoreModel
+  /** Marked with a whole list, which does not make the user one of the entries' readers. */
+  isPassedBy?: boolean
 }
 
 interface MarkEntryUnreadPayload {
@@ -99,7 +132,7 @@ interface MarkAllReadPayload {
   /** Local entries that were unread when the intent was recorded. */
   entryIds: string[]
   args: MarkAllAsReadRequest
-  time?: TimeRangeFilter
+  time?: EntryTimeRange
   /** Optimistic decrement per id. Equals the full count when no time filter is given. */
   unreadCountById: UnreadStoreModel
   /** Counts before the optimistic decrement, used to settle time-filtered requests. */
@@ -134,6 +167,10 @@ export const markEntriesReadTransaction = defineTransactionKind<
     const res = await api().reads.markAsRead({
       entryIds: mergeEntryIds(payloads),
       isInbox: payloads[0]!.isInbox,
+      // Without it the server names the user as a reader of all of them
+      ...(payloads.some((payload) => payload.isPassedBy) && {
+        readHistories: mergeEntryIds(payloads.filter((payload) => !payload.isPassedBy)),
+      }),
     })
     return { lastSyncId: res.lastSyncId }
   },
@@ -283,6 +320,28 @@ export const markAllReadTransaction = defineTransactionKind<
   },
 })
 
+/** Whether the change log says that entries are read which are marked here at the moment. */
+const heldReads = createHeldRows<boolean>({
+  getIds: ({ kind, payload }) => {
+    if (kind === markEntryUnreadTransaction.kind) {
+      return [(payload as MarkEntryUnreadPayload).entryId]
+    }
+    const isMark = kind === markEntriesReadTransaction.kind || kind === markAllReadTransaction.kind
+    return isMark ? (payload as MarkEntriesReadPayload | MarkAllReadPayload).entryIds : []
+  },
+  overlayKey: entryReadOverlayKey,
+  release(rows) {
+    for (const read of [true, false]) {
+      const entryIds = Array.from(rows.keys()).filter((entryId) => rows.get(entryId) === read)
+      if (entryIds.length === 0) continue
+      entryActions.markEntryReadStatusInSession({ entryIds, read })
+      void EntryService.patchMany({ entry: { read }, entryIds }).catch((error) => {
+        console.error("[unread] failed to store what the change log said", error)
+      })
+    }
+  },
+})
+
 // ---------------------------------------------------------------------------
 // Sync service
 // ---------------------------------------------------------------------------
@@ -308,7 +367,12 @@ class UnreadSyncService {
    * contains; `fallbackSyncId` stands in for servers that do not name it.
    */
   async resetFromRemote({ fallbackSyncId }: { fallbackSyncId?: number } = {}) {
-    const res = await api().reads.get({})
+    const syncedThrough = transactionQueue.getSyncedThrough()
+    let res = await this.fetchCounts(syncedThrough)
+    // Another one that is asked for now has all that the change log has brought, unless the
+    // server is behind.
+    if (res.isBehind) res = await this.fetchCounts(syncedThrough)
+    if (res.isBehind) return res.data
     const snapshotSyncId = res.lastSyncId ?? fallbackSyncId
     // Marks the server numbered up to the snapshot are counted by it, so they are not taken
     // off it again, as when a replayed mark was acknowledged while the first sync loaded.
@@ -326,13 +390,28 @@ class UnreadSyncService {
     return res.data
   }
 
+  /**
+   * The answer is behind if the change log went on from `syncedThrough` while it was on its way,
+   * and moved the counters further than it knows. A low id alone does not say so: the server
+   * deletes the rows of some days ago, and with them the last one that a device knows which was
+   * away for so long.
+   */
+  private async fetchCounts(syncedThrough: number) {
+    const { data, lastSyncId } = await api().reads.get({})
+    await whenChangeLogPageApplied()
+    const syncedSince = transactionQueue.getSyncedThrough()
+    const isBehind =
+      syncedSince > syncedThrough && lastSyncId !== undefined && lastSyncId < syncedSince
+    return { data, lastSyncId, isBehind }
+  }
+
   private async markAllAsRead({
     ids,
     time,
     args,
   }: {
     ids: FeedIdOrInboxHandle[]
-    time?: TimeRangeFilter
+    time?: EntryTimeRange
     args: MarkAllAsReadRequest
   }) {
     if (!ids || ids.length === 0) return
@@ -369,9 +448,10 @@ class UnreadSyncService {
       listId?: string
       feedIdList?: string[]
       inboxId?: string
+      isCollection?: boolean
       insertedBefore?: number
     } | null
-    time?: TimeRangeFilter
+    time?: EntryTimeRange
     excludePrivate: boolean
   }) {
     const args: MarkAllAsReadRequest = {
@@ -396,13 +476,51 @@ class UnreadSyncService {
     } else if (filter?.inboxId) {
       await this.markAllAsRead({ ids: [filter.inboxId], time, args })
     } else {
-      const feedIdAndInboxHandles = getSubscribedFeedIdAndInboxHandlesByView({
-        view,
-        excludePrivate,
-        excludeHidden: true,
-      })
-      await this.markAllAsRead({ ids: feedIdAndInboxHandles, time, args })
+      const feedIds = getTimelineFeedIdsByView({ view, excludePrivate, excludeHidden: true })
+      await this.markAllAsRead({ ids: feedIds, time, args })
     }
+  }
+
+  /**
+   * Mark a list as read as far as it was on the screen, or the `side` of an entry of it: what
+   * the server had when the list was asked for, and what the list shows besides. That is what
+   * came late with an older date, or on top of the list since, and what was published at the
+   * same time as the entry.
+   *
+   * A list that only has what is stored on the device has no such time, and the server may have
+   * more of which nobody has seen anything, so only what it shows is marked. Below an entry the
+   * device may not have everything. There, only what the server got after the newest entry that
+   * is stored is left out. The starred entries cannot be marked as a whole at the server.
+   */
+  async markSeenAsRead({
+    entryIds,
+    fetchedTime,
+    side,
+    ...scope
+  }: Omit<Parameters<UnreadSyncService["markBatchAsRead"]>[0], "time"> & {
+    /** The entries of the list in its order */
+    entryIds: string[]
+    fetchedTime?: number
+    side?: ListSide
+  }) {
+    const entry = side && getEntry(side.entryId)
+    if (side && !entry) return
+
+    const insertedBefore =
+      fetchedTime ?? (side?.position === "below" ? getNewestInsertedAt(entryIds) + 1 : undefined)
+    if (insertedBefore !== undefined && !scope.filter?.isCollection) {
+      const time = getSeenTimeRange(
+        side ? getMarkReadTimeRange({ ...side, publishedAt: entry!.publishedAt }) : {},
+        insertedBefore,
+        !!scope.filter?.inboxId,
+      )
+      if ((time.startTime ?? 0) <= (time.endTime ?? Infinity)) {
+        await this.markBatchAsRead({ ...scope, time })
+      }
+    }
+
+    const seenIds = side ? getEntryIdsOnSide(entryIds, side) : entryIds
+    await this.markEntriesAsRead(seenIds, { isPassedBy: true })
   }
 
   async markViewAsRead(view: FeedViewType, excludePrivate: boolean) {
@@ -412,7 +530,7 @@ class UnreadSyncService {
     })
   }
 
-  async markFeedAsRead(feedId: string | string[], time?: PublishAtTimeRangeFilter) {
+  async markFeedAsRead(feedId: string | string[], time?: EntryTimeRange) {
     const feedIds = Array.isArray(feedId) ? feedId : [feedId]
 
     await this.markBatchAsRead({
@@ -425,7 +543,7 @@ class UnreadSyncService {
     })
   }
 
-  async markListAsRead(listId: string, time?: PublishAtTimeRangeFilter) {
+  async markListAsRead(listId: string, time?: EntryTimeRange) {
     await this.markBatchAsRead({
       view: undefined,
       excludePrivate: false,
@@ -460,8 +578,10 @@ class UnreadSyncService {
   /**
    * Record the intent to mark entries as read. The optimistic effect is applied at once;
    * adjacent marks are sent to the server in a single request by the transaction queue.
+   *
+   * @param options.isPassedBy they are marked with a whole list, not because they were read
    */
-  async markEntriesAsRead(entryIds: string[]) {
+  async markEntriesAsRead(entryIds: string[], options?: { isPassedBy?: boolean }) {
     const targets = this.getReadEntryTargets(entryIds)
     if (targets.length === 0) return
 
@@ -488,6 +608,7 @@ class UnreadSyncService {
         entryIds: group.targets.map((target) => target.entryId),
         isInbox: group.isInbox,
         unreadCountById,
+        ...(options?.isPassedBy && { isPassedBy: true }),
       })
     }
   }
@@ -610,6 +731,18 @@ class UnreadActions implements Hydratable, Resetable {
     set({ data: nextData })
   }
 
+  /**
+   * The change log says that entries were marked. The database has them as they are on the
+   * server. On the screen a mark of this device wins until the log has reached it.
+   */
+  async applyConfirmedReads(entryIds: string[], read: boolean) {
+    const shownIds = entryIds.filter((entryId) => !heldReads.hold(entryId, read))
+    if (shownIds.length > 0) {
+      entryActions.markEntryReadStatusInSession({ entryIds: shownIds, read })
+    }
+    await EntryService.patchMany({ entry: { read }, entryIds })
+  }
+
   isConfirmedEqual(counts: UnreadStoreModel) {
     return isEqual(counts, this.confirmed)
   }
@@ -725,6 +858,7 @@ class UnreadActions implements Hydratable, Resetable {
     const tx = createTransaction()
     tx.store(() => {
       this.confirmed = {}
+      heldReads.clear()
       set(initialUnreadStore)
     })
 

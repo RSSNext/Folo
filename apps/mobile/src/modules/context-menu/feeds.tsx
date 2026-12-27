@@ -20,7 +20,6 @@ import { ContextMenu } from "@/src/components/ui/context-menu"
 import { PlatformActivityIndicator } from "@/src/components/ui/loading/PlatformActivityIndicator"
 import { modalPrompt } from "@/src/components/ui/modal/imperative-modal"
 import { views } from "@/src/constants/views"
-import { toastFetchError } from "@/src/lib/error-parser"
 import { useNavigation } from "@/src/lib/navigation/hooks"
 import type { Navigation } from "@/src/lib/navigation/Navigation"
 import { isIOS } from "@/src/lib/platform"
@@ -30,7 +29,7 @@ import { FeedScreen } from "@/src/screens/(stack)/feeds/[feedId]/FeedScreen"
 
 import { ItemSeparator } from "../entry-list/ItemSeparator"
 import { EntryNormalItem } from "../entry-list/templates/EntryNormalItem"
-import { getSelectedView, selectFeed, useSelectedView } from "../screen/atoms"
+import { getSelectedView, useSelectedView } from "../screen/atoms"
 
 export const SubscriptionFeedItemContextMenu: FC<
   PropsWithChildren & {
@@ -73,10 +72,8 @@ const generateSubscriptionContextMenu = (
         <ContextMenu.Preview
           size="STRETCH"
           onPress={() => {
-            // FeedScreen shows the selected feed, not the one it is pushed with
-            selectFeed({ type: "feed", feedId: id })
             navigation.pushControllerView(FeedScreen, {
-              feedId: id,
+              source: { type: "feed", feedId: id },
             })
           }}
         >
@@ -253,13 +250,8 @@ const generateSubscriptionContextMenu = (
             {
               text: t("operation.unfollow"),
               style: "destructive",
-              onPress: async () => {
-                try {
-                  await subscriptionSyncService.unsubscribe(id)
-                } catch (error) {
-                  // The store puts the feed back, which alone would not say why
-                  toastFetchError(error instanceof Error ? error : new Error(String(error)))
-                }
+              onPress: () => {
+                void subscriptionSyncService.unsubscribe(id)
               },
             },
           ])

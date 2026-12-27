@@ -25,7 +25,7 @@ import {
   initializeDefaultSpotlightSettings,
   setSpotlightSetting,
 } from "~/atoms/settings/spotlight"
-import { initializeDefaultUISettings } from "~/atoms/settings/ui"
+import { clearUISettings, getUISettings, initializeDefaultUISettings } from "~/atoms/settings/ui"
 import { queryClient } from "~/lib/query-client"
 
 import { settingSyncQueue } from "./sync-queue"
@@ -148,10 +148,11 @@ describe("desktop spotlight setting sync", () => {
       updated: {},
     })
 
-    initializeDefaultUISettings()
     // Initializing keeps the values a previous test set; clearing starts from the defaults.
+    clearUISettings()
     clearGeneralSettings()
     clearAISettings()
+    initializeDefaultUISettings()
     initializeDefaultGeneralSettings()
     initializeDefaultAISettings()
     initializeDefaultSpotlightSettings()
@@ -304,6 +305,33 @@ describe("desktop spotlight setting sync", () => {
       updated: 1710000000100,
       spotlights: [rule],
     })
+  })
+
+  test("Spotlight rules that the server never got stay when the appearance changes elsewhere", async () => {
+    // Nothing is sent of what is changed while nobody is signed in
+    whoamiMock.mockReturnValue(null)
+    await settingSyncQueue.init()
+    const rule = createRule()
+    setSpotlightSetting("spotlights", [rule])
+    whoamiMock.mockReturnValue({ id: "user-1" })
+
+    await settingSyncQueue.applyRemoteChange(
+      settingAction("appearance", {
+        payload: { guessCodeLanguage: false },
+        updatedAt: "2030-04-14T12:00:00.000Z",
+      }),
+    )
+    expect(getUISettings().guessCodeLanguage).toBe(false)
+    expect(getSpotlightSettings().spotlights).toEqual([rule])
+
+    // Where somebody has deleted all of them, the list is there and empty
+    await settingSyncQueue.applyRemoteChange(
+      settingAction("appearance", {
+        payload: { guessCodeLanguage: false, spotlights: [] },
+        updatedAt: "2030-04-15T12:00:00.000Z",
+      }),
+    )
+    expect(getSpotlightSettings().spotlights).toEqual([])
   })
 
   test("changing spotlight settings syncs them through the appearance tab", async () => {

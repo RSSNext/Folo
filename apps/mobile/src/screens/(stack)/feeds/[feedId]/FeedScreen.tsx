@@ -2,7 +2,7 @@ import { FeedViewType } from "@follow/constants"
 import { useFeedById } from "@follow/store/feed/hooks"
 import { useIsSubscribed, useSubscriptionById } from "@follow/store/subscription/hooks"
 import { isBizId, withOpacity } from "@follow/utils"
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Pressable, StyleSheet } from "react-native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
@@ -15,14 +15,38 @@ import type { NavigationControllerView } from "@/src/lib/navigation/types"
 import { EntryListSelector } from "@/src/modules/entry-list/EntryListSelector"
 import { EntrySplitView } from "@/src/modules/entry-split/EntrySplitView"
 import { useFloatingPlayerBarInset } from "@/src/modules/player/hooks"
-import { EntryListContext, useEntries, useSelectedView } from "@/src/modules/screen/atoms"
+import type { FeedSource } from "@/src/modules/screen/atoms"
+import {
+  EntryListContext,
+  getSelectedView,
+  useEntries,
+  useSelectedView,
+} from "@/src/modules/screen/atoms"
 import { TimelineHeader } from "@/src/modules/screen/TimelineSelectorProvider"
 import { FollowScreen } from "@/src/screens/(modal)/FollowScreen"
 import { accentColor } from "@/src/theme/colors"
 
+const getSourceId = (source: FeedSource) => {
+  switch (source.type) {
+    case "feed": {
+      return source.feedId
+    }
+    case "category": {
+      return source.categoryName
+    }
+    case "list": {
+      return source.listId
+    }
+    case "inbox": {
+      return source.inboxId
+    }
+  }
+}
+
 export const FeedScreen: NavigationControllerView<{
-  feedId: string
-}> = ({ feedId: feedIdentifier }) => {
+  source: FeedSource
+}> = ({ source }) => {
+  const feedIdentifier = getSourceId(source)
   const insets = useSafeAreaInsets()
   const floatingPlayerBarInset = useFloatingPlayerBarInset()
   const feed = useFeedById(feedIdentifier)
@@ -30,12 +54,14 @@ export const FeedScreen: NavigationControllerView<{
   const isSubscribed = useIsSubscribed(feedIdentifier)
   const isPreview = !isSubscribed && isBizId(feedIdentifier)
   // A feed or list opened outside the Subscriptions tab, e.g. from a profile, keeps its own view
-  // instead of the one selected on Home. Categories, inboxes and previews use the selected view.
-  const subscriptionView = useSubscriptionById(feedIdentifier)?.view
+  // instead of the one selected on Home. Categories, inboxes and previews keep the one that was
+  // selected when they were opened.
+  const [openedInView] = useState(getSelectedView)
+  const view = useSubscriptionById(feedIdentifier)?.view ?? openedInView
   const { t } = useTranslation("common")
   const entryListContextValue = useMemo(
-    () => ({ type: "feed" as const, isPreview, view: subscriptionView }),
-    [isPreview, subscriptionView],
+    () => ({ type: "feed" as const, isPreview, source, view }),
+    [isPreview, source, view],
   )
 
   return (
@@ -71,6 +97,9 @@ export const FeedScreen: NavigationControllerView<{
     </EntryListContext>
   )
 }
+
+// The feed of a post opens over the list or category the post is in, which is a feed screen, too
+FeedScreen.getId = ({ source }) => `FeedScreen/${source.type}/${getSourceId(source)}`
 
 function FeedScreenEntryList() {
   const { entriesIds } = useEntries()

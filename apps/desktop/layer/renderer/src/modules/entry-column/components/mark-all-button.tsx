@@ -18,8 +18,7 @@ import { useRequireLogin } from "~/hooks/common/useRequireLogin"
 import { COMMAND_ID } from "~/modules/command/commands/id"
 import { useCommandBinding, useCommandShortcuts } from "~/modules/command/hooks/use-command-binding"
 
-import type { MarkAllFilter } from "../hooks/useMarkAll"
-import { markAllByRoute } from "../hooks/useMarkAll"
+import { markAllByRoute, markSeenByRoute } from "../hooks/useMarkAll"
 
 interface MarkAllButtonProps {
   className?: string
@@ -135,9 +134,9 @@ const ConfirmMarkAllReadInfo = ({ undo }: { undo: () => any }) => {
   )
 }
 
+/** The button at the end of a list. It leaves unread what is not in the list */
 export const FlatMarkAllReadButton: FC<
   MarkAllButtonProps & {
-    filter?: MarkAllFilter
     buttonClassName?: string
     iconClassName?: string
     text?: string
@@ -146,7 +145,7 @@ export const FlatMarkAllReadButton: FC<
   const t = useI18n()
   const { ensureLogin } = useRequireLogin()
 
-  const { className, filter, which, buttonClassName, iconClassName } = props
+  const { className, which, buttonClassName, iconClassName } = props
   const [status, setStatus] = useState<"initial" | "confirm" | "done">("initial")
 
   return (
@@ -161,7 +160,7 @@ export const FlatMarkAllReadButton: FC<
       )}
       onClick={() => {
         if (!ensureLogin()) return
-        markAllByRoute(getRouteParams(), filter)
+        markSeenByRoute(getRouteParams())
           .then(() => setStatus("done"))
           .catch(() => setStatus("initial"))
       }}

@@ -1,14 +1,22 @@
 import { ListService } from "@follow/database/services/list"
-import { clone } from "es-toolkit"
+import type { WithLastSyncId } from "@follow-app/client-sdk"
+import { FollowAPIError } from "@follow-app/client-sdk"
 
 import { api } from "../../context"
 import type { Hydratable, Resetable } from "../../lib/base"
 import { createImmerSetter, createTransaction, createZustandStore } from "../../lib/helper"
 import { apiMorph } from "../../morph/api"
 import { storeDbMorph } from "../../morph/store-db"
+import { catchUpThroughEngine } from "../../sync/sync-status"
+import { classifyTransactionError, transactionQueue } from "../../sync/transaction-queue"
 import { feedActions } from "../feed/store"
-import { subscriptionActions, subscriptionSyncService } from "../subscription/store"
+import {
+  sendSubscriptionChanges,
+  subscriptionActions,
+  subscriptionSyncService,
+} from "../subscription/store"
 import { unreadSyncService } from "../unread/store"
+import { whoami } from "../user/getters"
 import type { CreateListModel, ListModel } from "./types"
 
 type ListId = string
@@ -27,6 +35,15 @@ export const useListStore = createZustandStore<ListState>("list")(() => defaultS
 const get = useListStore.getState
 const set = useListStore.setState
 const immerSet = createImmerSetter(useListStore)
+
+const FRESH_LIST_DELAY_MS = 1500
+
+/** New lists that got no answer, each with the lists that were known before it was sent */
+const unansweredLists = new Map<string, Set<ListId>>()
+
+const getUnansweredKey = ({ title, view }: Pick<ListModel, "title" | "view">) =>
+  JSON.stringify([title.trim(), view])
+
 class ListActions implements Hydratable, Resetable {
   async hydrate() {
     const lists = await ListService.getListAll()
@@ -71,6 +88,7 @@ class ListActions implements Hydratable, Resetable {
   async reset() {
     const tx = createTransaction()
     tx.store(() => {
+      unansweredLists.clear()
       set(defaultState)
     })
 
@@ -83,6 +101,17 @@ class ListActions implements Hydratable, Resetable {
 }
 
 export const listActions = new ListActions()
+
+/** The fields that a form really changes. An empty text in it is as good as none. */
+const getListChanges = (current: ListModel, next: CreateListModel) => {
+  const changes: Partial<CreateListModel> = {}
+  if (next.title !== current.title) changes.title = next.title
+  if (next.view !== current.view) changes.view = next.view
+  for (const field of ["description", "image"] as const) {
+    if ((next[field] || null) !== (current[field] || null)) changes[field] = next[field]
+  }
+  return changes
+}
 
 class ListSyncServices {
   async fetchListById(params: { id: string | undefined }) {
@@ -101,14 +130,31 @@ class ListSyncServices {
     return res.data.map((list) => apiMorph.toList(list))
   }
 
-  async createList(params: { list: CreateListModel }) {
-    const res = await api().lists.create({
-      title: params.list.title,
-      description: params.list.description,
-      image: params.list.image,
-      view: params.list.view,
-      fee: 0,
-    })
+  async createList({ list }: { list: CreateListModel }) {
+    await sendSubscriptionChanges()
+    // Sent again, the form would make a second list
+    if (await this.wasCreated(list)) return
+
+    const knownIds = new Set(Object.keys(get().lists))
+    const res = await api()
+      .lists.create({
+        title: list.title,
+        description: list.description,
+        image: list.image,
+        view: list.view,
+        fee: 0,
+      })
+      .catch(async (error) => {
+        if (classifyTransactionError(error) !== "retry") throw error
+        const key = getUnansweredKey(list)
+        if (!unansweredLists.has(key)) unansweredLists.set(key, knownIds)
+        // The change log hides what is younger than a second
+        if (!(await this.wasCreated(list, [0, FRESH_LIST_DELAY_MS]))) throw error
+      })
+    // Only the answer was lost
+    if (!res) return
+
+    unansweredLists.delete(getUnansweredKey(list))
     await listActions.upsertMany([apiMorph.toList(res.data)])
     await subscriptionActions.upsertMany([
       {
@@ -120,81 +166,64 @@ class ListSyncServices {
         createdAt: new Date().toISOString(),
       },
     ])
-
-    return res.data
   }
 
-  async updateList(params: { listId: string; list: CreateListModel }) {
-    const tx = createTransaction()
-    const snapshot = get().lists[params.listId]
-    if (!snapshot) return
+  /**
+   * Whether the server made a list that got no answer. The change log has it then, and brings it.
+   * It is asked after each of the delays, but not again once it cannot be fetched.
+   */
+  private async wasCreated(list: CreateListModel, delays = [0]) {
+    const key = getUnansweredKey(list)
+    const knownIds = unansweredLists.get(key)
+    if (!knownIds) return false
 
-    const nextModel = {
-      title: params.list.title,
-      description: params.list.description,
-      image: params.list.image,
-      view: params.list.view,
-      listId: params.listId,
+    for (const delay of delays) {
+      if (!(await catchUpThroughEngine(delay))) return false
+      const isThere = Object.values(get().lists).some(
+        (other) =>
+          !knownIds.has(other.id) &&
+          other.ownerUserId === whoami()?.id &&
+          getUnansweredKey(other) === key,
+      )
+      if (isThere) {
+        unansweredLists.delete(key)
+        return true
+      }
+    }
+    return false
+  }
+
+  /** One request changes the list for everybody who follows it. Nothing changes before the answer. */
+  async updateList({ listId, list }: { listId: string; list: CreateListModel }) {
+    const current = get().lists[listId]
+    if (!current) return
+    const changes = getListChanges(current, list)
+    if (Object.keys(changes).length === 0) return
+
+    await sendSubscriptionChanges()
+    const answer = await api().lists.update({ listId, ...changes })
+    if (!(await transactionQueue.isInLog(answer.lastSyncId))) {
+      await listActions.upsertMany([{ ...(get().lists[listId] ?? current), ...changes }])
+    }
+    if (changes.view !== undefined) {
+      await subscriptionSyncService.moveWithList(listId, changes.view, answer)
+    }
+  }
+
+  /** One request deletes the list for everybody who follows it. Nothing changes before the answer. */
+  async deleteList(listId: string) {
+    await sendSubscriptionChanges()
+    let answer: WithLastSyncId = {}
+    try {
+      answer = await api().lists.delete({ listId })
+    } catch (error) {
+      const isGoneAlready = error instanceof FollowAPIError && error.status === 404
+      if (!isGoneAlready) throw error
     }
 
-    tx.store(async () => {
-      await listActions.upsertMany([
-        {
-          ...snapshot,
-          ...nextModel,
-        },
-      ])
-    })
-
-    tx.request(async () => {
-      await api().lists.update(nextModel)
-    })
-
-    tx.persist(async () => {
-      if (params.list.view === snapshot.view) return
-      await subscriptionSyncService.changeListView({
-        listId: params.listId,
-        view: params.list.view,
-      })
-    })
-
-    tx.rollback(async () => {
-      await listActions.upsertMany([snapshot])
-    })
-
-    await tx.run()
-  }
-
-  async deleteList(listId: string) {
-    const list = get().lists[listId]
-    if (!list) return
-    const listToDelete = clone(list)
-
-    const tx = createTransaction()
-    tx.store(() => {
-      immerSet((draft) => {
-        delete draft.lists[listId]
-        draft.listIds = draft.listIds.filter((id) => id !== listId)
-      })
-    })
-
-    tx.request(async () => {
-      await subscriptionSyncService.unsubscribe([listId])
-      await api().lists.delete({ listId })
-    })
-
-    tx.rollback(() => {
-      immerSet((draft) => {
-        draft.lists[listId] = listToDelete
-        draft.listIds.push(listId)
-      })
-    })
-
-    tx.persist(() => {
-      return ListService.deleteList(listId)
-    })
-
-    await tx.run()
+    await subscriptionSyncService.endWithList(listId, answer)
+    listActions.removeInSession(listId)
+    await ListService.deleteList(listId)
   }
 
   async addFeedsToFeedList(

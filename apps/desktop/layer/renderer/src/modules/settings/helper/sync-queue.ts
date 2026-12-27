@@ -231,7 +231,10 @@ const payloadFromRemote = (
   updated: number,
 ): Record<string, unknown> | null => {
   if (domain === "spotlight") {
-    return pickSpotlightPayloadFromRemoteAppearance(payload, updated)
+    // A tab without them says that the server never got any. Deleted ones leave an empty list
+    return "spotlights" in payload
+      ? pickSpotlightPayloadFromRemoteAppearance(payload, updated)
+      : null
   }
 
   const nextPayload = omitLocalOnlyKeys(domain, payload)

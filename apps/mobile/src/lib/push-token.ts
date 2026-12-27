@@ -15,13 +15,17 @@ const UNREGISTER_TIMEOUT_MS = 5000
  * getting the notifications of an account no longer signed in on it. Call it while the session
  * still authorizes the request.
  *
- * The server keeps one token per platform for an account, so a device that never registered one
- * leaves it alone: it would remove the token of another device of the account on this platform.
+ * The request names the token of this device. Without one the server would forget every device of
+ * the account on this platform, and the others would stop getting notifications as well.
  */
 export const unregisterPushToken = async () => {
   try {
-    if (!kv.getSync(PUSH_TOKEN_STORAGE_KEY)) return
-    await api().messaging.deleteToken({ channel: Platform.OS }, { timeout: UNREGISTER_TIMEOUT_MS })
+    const token = kv.getSync(PUSH_TOKEN_STORAGE_KEY)
+    if (!token) return
+    await api().messaging.deleteToken(
+      { channel: Platform.OS, token },
+      { timeout: UNREGISTER_TIMEOUT_MS },
+    )
     await kv.delete(PUSH_TOKEN_STORAGE_KEY)
   } catch (error) {
     console.warn(

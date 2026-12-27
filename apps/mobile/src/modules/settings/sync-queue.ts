@@ -1,19 +1,25 @@
 import type { GeneralSettings, UISettings } from "@follow/shared/settings/interface"
-import type { SpotlightSettings } from "@follow/shared/spotlight"
+import type { SpotlightRule, SpotlightSettings } from "@follow/shared/spotlight"
 import {
-  mergeAppearancePayloadWithSpotlightSettings,
+  fromAppearanceSpotlightPayload,
   pickSpotlightPayloadFromRemoteAppearance,
   toAppearanceSpotlightPayload,
 } from "@follow/shared/spotlight"
+import {
+  getLocalDataOwner,
+  onSessionUserConfirmed,
+  verifySessionUser,
+} from "@follow/store/sync/account"
 import { registerSyncModel } from "@follow/store/sync/model-registry"
+import { reloadModelThroughEngine } from "@follow/store/sync/sync-status"
+import { classifyTransactionError } from "@follow/store/sync/transaction-queue"
 import type { SyncAction } from "@follow/store/sync/types"
 import { whoami } from "@follow/store/user/getters"
 import { tracker } from "@follow/tracker"
 import { isEmptyObject, jotaiStore, sleep } from "@follow/utils"
 import { EventBus } from "@follow/utils/event-bus"
 import type { SettingsTab } from "@follow-app/client-sdk"
-import { FollowAPIError } from "@follow-app/client-sdk"
-import { isEqual } from "es-toolkit"
+import { isEqual, omit } from "es-toolkit"
 import type { PrimitiveAtom } from "jotai"
 
 import {
@@ -24,6 +30,7 @@ import {
 } from "@/src/atoms/settings/general"
 import {
   __spotlightSettingAtom,
+  createDefaultSpotlightSettings,
   getSpotlightSettings,
   spotlightServerSyncWhiteListKeys,
 } from "@/src/atoms/settings/spotlight"
@@ -57,12 +64,6 @@ const pickSyncPayload = <T extends object>(payload: T, keys: readonly (keyof T |
   return nextPayload
 }
 
-const localSettingGetterMap = {
-  appearance: () => getUISettings(),
-  general: () => getGeneralSettings(),
-  spotlight: () => getSpotlightSettings(),
-}
-
 const createInternalSetter =
   <T>(atom: PrimitiveAtom<T>) =>
   (payload: Partial<T>) => {
@@ -93,6 +94,36 @@ const defaultSettingsGetterMap: Record<LocalOnlyDomain, () => object> = {
   general: createDefaultGeneralSettings,
 }
 
+const localSettingGetterMap: Record<LocalOnlyDomain, () => object> = {
+  appearance: getUISettings,
+  general: getGeneralSettings,
+}
+
+const resetAtom = <T extends object>(atom: PrimitiveAtom<T>, defaults: T, keptKeys: string[]) => {
+  jotaiStore.set(atom, { ...defaults, ...pickSyncPayload(jotaiStore.get(atom), keptKeys) })
+}
+
+/**
+ * Put back the defaults of the settings that belong to an account. Those of the device stay as
+ * they are, and so do the ones that `changes` are about.
+ */
+const resetSyncedSettings = (changes: SettingSyncQueueItem[]) => {
+  const keysOf = (tab: SettingDomain) =>
+    changes.filter((item) => item.tab === tab).flatMap((item) => Object.keys(item.payload))
+  resetAtom(__uiSettingAtom, createDefaultUISettings(), [
+    ...uiLocalOnlyKeys,
+    ...keysOf("appearance"),
+  ])
+  resetAtom(__generalSettingAtom, createDefaultGeneralSettings(), [
+    ...generalLocalOnlyKeys,
+    ...keysOf("general"),
+  ])
+  resetAtom(__spotlightSettingAtom, createDefaultSpotlightSettings(), [])
+}
+
+const isSameRule = (rule: SpotlightRule, other: SpotlightRule) =>
+  rule.id === other.id || isEqual(omit(rule, ["id"]), omit(other, ["id"]))
+
 const omitLocalOnlyKeys = <T extends object>(domain: LocalOnlyDomain, payload: T) => {
   const localOnlyKeys = new Set(localOnlyKeysMap[domain])
   return Object.fromEntries(
@@ -118,67 +149,24 @@ const bizSettingKeyToDomainMapping = {
   spotlight: "spotlight",
 } as const
 
-const getSettingUpdated = (payload: Record<string, unknown>) =>
-  typeof payload.updated === "number" ? payload.updated : undefined
-
-const getLocalAppearancePayload = () =>
-  omitLocalOnlyKeys("appearance", localSettingGetterMap.appearance())
-
-const getLocalSpotlightSnapshot = () =>
-  localSettingGetterMap.spotlight() as SpotlightSettings & { updated?: number }
-
-const payloadForRemote = (
-  domain: SettingDomain,
-  payload: Record<string, unknown>,
-): Record<string, unknown> =>
-  domain === "spotlight"
+/**
+ * A change as the server takes it. It puts what it gets over what the tab has, key by key, so only
+ * the changed keys are sent: others may be newer there. Older apps go by `spotlightsUpdated` to
+ * tell which Spotlight rules are newer.
+ */
+const payloadForRemote = ({
+  tab,
+  payload,
+  date,
+  isAdded,
+}: SettingSyncQueueItem): Record<string, unknown> =>
+  tab === "spotlight"
     ? toAppearanceSpotlightPayload(
-        payload as unknown as SpotlightSettings,
-        getSettingUpdated(payload),
+        // Those of the account are in front of the added ones on the device already
+        isAdded ? getSpotlightSettings() : (payload as SpotlightSettings),
+        date,
       )
-    : omitLocalOnlyKeys(domain, payload)
-
-const buildFullLocalAppearancePayload = () => {
-  const spotlightSettings = getLocalSpotlightSnapshot()
-  return mergeAppearancePayloadWithSpotlightSettings(
-    getLocalAppearancePayload(),
-    spotlightSettings,
-    getSettingUpdated(spotlightSettings as unknown as Record<string, unknown>),
-  )
-}
-
-const mergeAppearancePayloadWithLocalChanges = (
-  basePayload: Record<string, unknown>,
-  options: {
-    appearancePayload?: Record<string, unknown>
-    spotlightSettings?: (SpotlightSettings & { updated?: number }) | null
-  },
-) => {
-  let nextPayload = { ...basePayload }
-
-  if (options.appearancePayload) {
-    nextPayload = {
-      ...nextPayload,
-      ...options.appearancePayload,
-    }
-  }
-
-  if (options.spotlightSettings) {
-    nextPayload = mergeAppearancePayloadWithSpotlightSettings(
-      nextPayload,
-      options.spotlightSettings,
-      getSettingUpdated(options.spotlightSettings as unknown as Record<string, unknown>),
-    )
-  }
-
-  return nextPayload
-}
-
-const getLocalPayloadForRemoteTab = (remoteTab: Exclude<RemoteSettingsTab, "appearance">) =>
-  payloadForRemote(
-    remoteTab,
-    localSettingGetterMap[remoteTab]() as unknown as Record<string, unknown>,
-  )
+    : omitLocalOnlyKeys(tab, payload as Record<string, unknown>)
 
 const payloadFromRemote = (
   domain: SettingDomain,
@@ -186,7 +174,9 @@ const payloadFromRemote = (
   updated: number,
 ): Record<string, unknown> | null => {
   if (domain === "spotlight") {
-    return pickSpotlightPayloadFromRemoteAppearance(payload, updated)
+    return "spotlights" in payload
+      ? pickSpotlightPayloadFromRemoteAppearance(payload, updated)
+      : null
   }
 
   const nextPayload = omitLocalOnlyKeys(domain, payload)
@@ -200,28 +190,33 @@ const payloadFromRemote = (
   }
 }
 
-const isUnauthorizedError = (error: unknown) => {
-  if (error instanceof FollowAPIError) {
-    return error.status === 401
-  }
-
-  if (error && typeof error === "object" && "status" in error) {
-    return Number((error as { status?: unknown }).status) === 401
-  }
-
-  return false
-}
-
 export type SettingSyncTab = SettingDomain
 export interface SettingSyncQueueItem<T extends SettingSyncTab = SettingSyncTab> {
   tab: T
   payload: Partial<SettingMapping[T]>
   date: number
+  /** Changed while nobody was signed in, so it goes to whoever signs in next */
+  isSignedOut?: boolean
+  /** Spotlight rules that go behind those of the account, whatever these are by then */
+  isAdded?: boolean
 }
 
 interface PersistedSettingSyncQueue {
   ownerUserId: string | null
   queue: SettingSyncQueueItem[]
+}
+
+/** A tab as the server has it, and since when */
+interface RemoteTabState {
+  payload: Record<string, unknown>
+  updated: number
+}
+
+/** A change of this device that the server has. `syncId` is its place in the change log */
+interface AcknowledgedChange {
+  tab: RemoteSettingsTab
+  keys: string[]
+  syncId: number
 }
 
 const BASE_RETRY_DELAY_MS = 1000
@@ -238,24 +233,91 @@ declare module "@follow/utils/event-bus" {
   }
 }
 
+/** What the sync engine calls the settings */
+const SYNC_MODEL = "setting"
+/** Where the device keeps whose settings it has */
+const OWNER_KEY = "setting_sync_owner"
+/** Where it keeps whose Spotlight rules were loaded here. Empty for nobody's */
+const RULES_OWNER_KEY = "setting_sync_rules_owner"
+/** A mark for each account whose settings were uploaded once, see `uploadLocalSettingsOnce` */
+const LOCAL_FIRST_KEY_PREFIX = "setting_sync_local_first_"
+/** The settings are of one of several accounts, and nobody can tell of which */
+const UNKNOWN_OWNER = "unknown"
+
 class SettingSyncQueue {
   queue: SettingSyncQueueItem[] = []
+  /** Whose settings the device has, and whose changes wait. Null before anybody signed in */
   private ownerUserId: string | null = null
+  /**
+   * Whose Spotlight rules were loaded here. Not the owner's yet when it has just signed in, and
+   * undefined after an app from before, which did not note it.
+   */
+  private rulesOwnerUserId: string | null | undefined
+  /** What the change log did not bring yet: older rows of the log must not undo it */
+  private acknowledged: AcknowledgedChange[] = []
+  /** The last row of the change log about each tab, for when it was newer than an own change */
+  private latestRows = new Map<RemoteSettingsTab, RemoteTabState & { id: number }>()
 
   private getCurrentUserId() {
     return whoami()?.id ?? null
   }
 
-  private bindQueueOwner(currentUserId: string) {
-    if (this.ownerUserId === null) {
-      this.ownerUserId = currentUserId
-      return
+  /**
+   * The settings on the device are those of the signed-in account from now on. When they were
+   * another account's, they go back to their defaults, and what that one did not get sent is
+   * dropped: uploaded, both would replace what the new account has on all of its devices. What
+   * was changed while nobody was signed in stays, and is sent for the account that signed in. Only
+   * Spotlight rules do not: they are one list, with those of the other account in it.
+   */
+  private adoptAccount(currentUserId: string) {
+    this.load()
+    const hasSignedOutChanges = this.queue.some((item) => item.isSignedOut)
+    if (this.ownerUserId === currentUserId && !hasSignedOutChanges) return
+
+    if (this.ownerUserId !== currentUserId) this.setRulesOwner(null)
+    if (this.ownerUserId !== null && this.ownerUserId !== currentUserId) {
+      this.queue = this.queue.filter((item) => item.isSignedOut && item.tab !== "spotlight")
+      this.forgetServerState()
+      resetSyncedSettings(this.queue)
+      // It may have been here before, with its data still on the device
+      void reloadModelThroughEngine(SYNC_MODEL)
+      // Nothing is left that this account would have to upload once
+      kv.setSync(`${LOCAL_FIRST_KEY_PREFIX}${currentUserId}`, "1")
     }
 
-    if (this.ownerUserId !== currentUserId) {
-      this.ownerUserId = currentUserId
-      this.queue = []
-    }
+    for (const item of this.queue) delete item.isSignedOut
+    this.ownerUserId = currentUserId
+    kv.setSync(OWNER_KEY, currentUserId)
+    this.persist()
+  }
+
+  private setRulesOwner(userId: string | null) {
+    this.rulesOwnerUserId = userId
+    kv.setSync(RULES_OWNER_KEY, userId ?? "")
+  }
+
+  /** The Spotlight rules of the account are not here yet, or may not be, see `joinSpotlightRules` */
+  private get areRulesMissing() {
+    return this.rulesOwnerUserId !== this.ownerUserId
+  }
+
+  /**
+   * Whose settings the device has if that is not written down, as by versions before this one:
+   * those of the account whose data is here, also when its session has ended, or else of the one
+   * that signed out.
+   */
+  private findOwner(queueOwnerUserId: string | null | undefined) {
+    const uploadedUserIds = Array.from(kv.keys())
+      .filter((key) => key.startsWith(LOCAL_FIRST_KEY_PREFIX))
+      .map((key) => key.slice(LOCAL_FIRST_KEY_PREFIX.length))
+    // Where others have a mark, one without it has only just signed in: they are not its own yet
+    const owner = [getLocalDataOwner(), this.getCurrentUserId(), queueOwnerUserId].find(
+      (userId) => userId && (uploadedUserIds.length === 0 || uploadedUserIds.includes(userId)),
+    )
+    if (owner) return owner
+
+    const [userId = null, ...others] = uploadedUserIds
+    return others.length > 0 ? UNKNOWN_OWNER : userId
   }
 
   private reportSyncError(stage: "flush" | "syncLocal", error: unknown) {
@@ -265,24 +327,12 @@ class SettingSyncQueue {
     })
   }
 
-  private async clearQueueAndPersist(ownerUserId: string | null) {
-    this.queue = []
-    this.ownerUserId = ownerUserId
-    await kv.delete(this.storageKey)
-  }
-
   private disposers: (() => void)[] = []
   async init() {
-    this.teardown()
-
-    const loadPromise = this.load()
+    this.stopListening()
+    this.load()
 
     const d1 = EventBus.subscribe("SETTING_CHANGE_EVENT", (data) => {
-      const currentUserId = this.getCurrentUserId()
-      if (!currentUserId) return
-
-      this.bindQueueOwner(currentUserId)
-
       const domain = bizSettingKeyToDomainMapping[data.key] as SettingSyncTab
       if (!domain) return
 
@@ -293,47 +343,61 @@ class SettingSyncQueue {
       if (isEmptyObject(nextPayload)) return
       this.enqueue(domain, nextPayload)
 
-      void this.persist()
+      this.persist()
     })
 
     this.disposers.push(d1)
 
-    await loadPromise
     // Changes left from the last session are only sent by a flush
     if (this.queue.length > 0 && this.getCurrentUserId()) {
       this.scheduleFlush()
     }
-    // After the load, which keeps the queue as it is once anything was added to it.
     this.uploadLocalSettingsOnce()
   }
 
-  teardown() {
+  private stopListening() {
     for (const disposer of this.disposers) {
       disposer()
     }
     this.disposers = []
+  }
+
+  teardown() {
+    this.stopListening()
     this.clearRetryTimer()
     this.retryAttempts = 0
+    this.isLoaded = false
     this.queue = []
     this.ownerUserId = null
+    this.rulesOwnerUserId = undefined
+    this.forgetServerState()
+  }
+
+  private forgetServerState() {
+    this.acknowledged = []
+    this.latestRows.clear()
+    this.pendingPromise = null
   }
 
   /**
-   * The network, the API or the app came back: send what is waiting now instead of at the
-   * end of the back-off, which starts over.
+   * The network, the API or the app came back, or an account signed in: send what is waiting now
+   * instead of at the end of the back-off, which starts over.
    */
   resume() {
     this.retryAttempts = 0
     this.clearRetryTimer()
-    if (this.queue.length > 0 && this.getCurrentUserId()) {
-      this.scheduleFlush()
-    }
+    // Before the start of the app has come to this, nobody can tell whose settings it has
+    if (!this.isLoaded || !this.getCurrentUserId()) return
+
+    // Before anything can be changed on top of the settings of another account
+    this.uploadLocalSettingsOnce()
+    if (this.queue.length > 0) this.scheduleFlush()
   }
 
   private readonly storageKey = "setting_sync_queue"
-  private async persist() {
+  private persist() {
     if (this.queue.length === 0) {
-      kv.delete(this.storageKey)
+      kv.deleteSync(this.storageKey)
       return
     }
 
@@ -341,98 +405,86 @@ class SettingSyncQueue {
       ownerUserId: this.ownerUserId,
       queue: this.queue,
     }
-    kv.set(this.storageKey, JSON.stringify(payload))
+    kv.setSync(this.storageKey, JSON.stringify(payload))
   }
 
-  private async load() {
-    const queue = await kv.get(this.storageKey)
-    await kv.delete(this.storageKey)
-    if (!queue) {
-      return
+  private isLoaded = false
+  /**
+   * Take up what an earlier start of the app did not get sent. It stays in the storage until it
+   * was, since the app may be ended again before. Read at once, so that nothing can be changed
+   * in between, and by whoever needs it first: the sync engine is started before the queue.
+   */
+  private load() {
+    if (this.isLoaded) return
+    this.isLoaded = true
+
+    const { queue, ownerUserId } = this.readStoredQueue()
+    this.ownerUserId = kv.getSync(OWNER_KEY)
+    if (!this.ownerUserId) {
+      this.ownerUserId = this.findOwner(ownerUserId)
+      // Written down now, as nobody could tell any more once another account has signed in
+      if (this.ownerUserId) kv.setSync(OWNER_KEY, this.ownerUserId)
     }
+    const rulesOwnerUserId = kv.getSync(RULES_OWNER_KEY)
+    this.rulesOwnerUserId = rulesOwnerUserId === null ? undefined : rulesOwnerUserId || null
+    if (this.ownerUserId && this.rulesOwnerUserId === undefined) {
+      // They may never have been loaded, and nothing else would do that any more
+      void reloadModelThroughEngine(SYNC_MODEL)
+    }
+    // A queue without an owner is from a legacy version, and belongs to whoever is signed in
+    const isOfOwner = !ownerUserId || ownerUserId === this.ownerUserId
+    this.queue = queue.filter((item) => isOfOwner || item.isSignedOut)
+  }
 
-    const currentUserId = this.getCurrentUserId()
-    let nextQueue: SettingSyncQueueItem[] = []
-    let nextOwnerUserId: string | null = null
-
+  private readStoredQueue(): { queue: SettingSyncQueueItem[]; ownerUserId?: string | null } {
     try {
-      const parsed = JSON.parse(queue) as unknown
-      if (Array.isArray(parsed)) {
-        // Backward compatibility: legacy versions persisted the queue array directly.
-        nextQueue = parsed
-        nextOwnerUserId = currentUserId
-      } else if (!parsed || typeof parsed !== "object") {
-        return
-      } else {
-        const payload = parsed as Partial<PersistedSettingSyncQueue>
-        nextQueue = Array.isArray(payload.queue) ? payload.queue : []
-        if (typeof payload.ownerUserId === "string" || payload.ownerUserId === null) {
-          nextOwnerUserId = payload.ownerUserId
-        } else {
-          // Backward compatibility for payloads without owner information.
-          nextOwnerUserId = currentUserId
-        }
-      }
+      const stored = JSON.parse(kv.getSync(this.storageKey) ?? "null") as
+        SettingSyncQueueItem[] | Partial<PersistedSettingSyncQueue> | null
+      // Legacy versions persisted the queue array directly
+      const { queue, ownerUserId } = Array.isArray(stored) ? { queue: stored } : (stored ?? {})
+      return { queue: Array.isArray(queue) ? queue : [], ownerUserId }
     } catch {
-      return
+      return { queue: [] }
     }
-
-    // If queue state has already changed after init starts, keep the newer in-memory state.
-    if (this.queue.length > 0 || this.ownerUserId !== null) {
-      return
-    }
-
-    this.queue = nextQueue
-    this.ownerUserId = nextOwnerUserId
-
-    if (!currentUserId) {
-      return
-    }
-
-    this.bindQueueOwner(currentUserId)
   }
 
   private chain = Promise.resolve()
 
   private threshold = 1000
   private flushScheduled = false
+  /** Asked for since the flush under way has begun, so that one may have come too early */
+  private isFlushDueAgain = false
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   /** Failed flushes in a row; they set the delay before the next try. */
   private retryAttempts = 0
 
-  private async fetchRemoteAppearancePayload() {
-    const remoteSettings = await this.fetchSettingRemote()
-    const remoteAppearancePayload = remoteSettings.settings?.appearance
-
-    return remoteAppearancePayload && typeof remoteAppearancePayload === "object"
-      ? { ...(remoteAppearancePayload as Record<string, unknown>) }
-      : {}
-  }
-
   async enqueue<T extends SettingSyncTab>(tab: T, payload: Partial<SettingMapping[T]>) {
     const currentUserId = this.getCurrentUserId()
-    if (!currentUserId) {
-      return
-    }
-
-    this.bindQueueOwner(currentUserId)
+    if (currentUserId) this.adoptAccount(currentUserId)
 
     const now = Date.now()
     if (isEmptyObject(payload)) {
       return
     }
+    // Every letter of a Spotlight rule is a change, so what this one overrides is not kept
+    const isOverridden = (item: SettingSyncQueueItem) =>
+      item.tab === tab && Object.keys(item.payload).every((key) => key in payload)
+    this.queue = this.queue.filter((item) => !isOverridden(item))
     this.queue.push({
       tab,
       payload,
       date: now,
+      ...(!currentUserId && { isSignedOut: true }),
     })
 
-    this.scheduleFlush()
+    if (currentUserId) this.scheduleFlush()
   }
 
   private scheduleFlush() {
     // A pending retry sends every change made until then; it is brought forward by `resume`.
-    if (this.flushScheduled || this.retryTimer) {
+    if (this.retryTimer) return
+    if (this.flushScheduled) {
+      this.isFlushDueAgain = true
       return
     }
 
@@ -440,22 +492,17 @@ class SettingSyncQueue {
     this.chain = this.chain
       .finally(() => sleep(this.threshold))
       .finally(async () => {
-        const flushedItems = new Set(this.queue)
+        this.isFlushDueAgain = false
         let sent = false
         try {
           sent = await this.flush()
         } finally {
           this.flushScheduled = false
-          // The queue is persisted on every change; drop the sent items from storage too, or the
-          // next launch restores them and treats their tabs as still waiting to be sent
-          void this.persist()
-          // A change made while the flush awaited the server was not part of it, and its
-          // enqueue skipped scheduling because this flush was still pending
-          if (this.queue.some((item) => !flushedItems.has(item))) {
-            this.scheduleFlush()
-          } else if (!sent && this.queue.length > 0) {
-            this.scheduleRetry()
-          }
+          // A change may have been made while the flush awaited the server, or the session of a
+          // refused one confirmed
+          const isWaiting = this.queue.length > 0
+          if (isWaiting && this.isFlushDueAgain) this.scheduleFlush()
+          else if (isWaiting && !sent) this.scheduleRetry()
         }
       })
   }
@@ -480,7 +527,8 @@ class SettingSyncQueue {
 
   /**
    * Send the queued changes. Resolves to `false` when a request failed and the changes are
-   * still waiting, so the caller tries again later; anything else needs no retry.
+   * still waiting, so the caller tries again later; anything else needs no retry, as when they
+   * wait for their account to sign in.
    */
   private async flush(): Promise<boolean> {
     const currentUserId = this.getCurrentUserId()
@@ -488,139 +536,109 @@ class SettingSyncQueue {
       return true
     }
 
-    this.bindQueueOwner(currentUserId)
+    this.adoptAccount(currentUserId)
+    if (this.queue.length === 0) return true
 
     // React Native has no `onLine`; failed requests are retried instead.
     if (navigator.onLine === false) {
       return true
     }
 
-    const changedDomainsByRemoteTab = {} as Partial<Record<RemoteSettingsTab, Set<SettingDomain>>>
-    const domainOverrides = {} as Partial<Record<SettingDomain, Record<string, unknown>>>
-    const referenceMap = {} as Partial<Record<RemoteSettingsTab, Set<SettingSyncQueueItem>>>
+    // The credentials may be of another account already, which the app learns by asking whose
+    // they are. Changes of this account wait for it then, as the transaction queue has it.
+    const sessionUserId = await verifySessionUser()
+    if (sessionUserId === undefined) return false
+    if (sessionUserId !== currentUserId) return true
+
+    const isToBeAdded = (item: SettingSyncQueueItem) =>
+      item.tab === "spotlight" && (item.isAdded || this.areRulesMissing)
+    const itemsByRemoteTab = new Map<RemoteSettingsTab, SettingSyncQueueItem[]>()
     for (const item of this.queue) {
+      if (isToBeAdded(item)) continue
       const remoteTab = remoteTabMap[item.tab]
-      changedDomainsByRemoteTab[remoteTab] ||= new Set()
-      changedDomainsByRemoteTab[remoteTab].add(item.tab)
-
-      referenceMap[remoteTab] ||= new Set()
-      referenceMap[remoteTab].add(item)
-
-      domainOverrides[item.tab] = {
-        ...domainOverrides[item.tab],
-        ...payloadForRemote(item.tab, item.payload as unknown as Record<string, unknown>),
-      }
+      itemsByRemoteTab.set(remoteTab, [...(itemsByRemoteTab.get(remoteTab) ?? []), item])
     }
 
-    let remoteAppearancePayload = {} as Record<string, unknown>
-    if (changedDomainsByRemoteTab.appearance?.size) {
-      try {
-        remoteAppearancePayload = await this.fetchRemoteAppearancePayload()
-      } catch (error) {
-        if (isUnauthorizedError(error)) {
-          await this.clearQueueAndPersist(currentUserId)
-          return true
-        }
+    const answered = await Promise.all(
+      Array.from(itemsByRemoteTab, ([remoteTab, items]) => this.sendTab(remoteTab, items)),
+    )
+    if (this.queue.some(isToBeAdded)) answered.push(await this.sendAddedRules())
+    if (answered.includes(false)) return false
+    this.retryAttempts = 0
+    return true
+  }
 
-        this.reportSyncError("flush", error)
-        return false
-      }
-    }
-
-    const promises = [] as Promise<any>[]
-    for (const tab in changedDomainsByRemoteTab) {
-      const remoteTab = tab as RemoteSettingsTab
-      const changedDomains = changedDomainsByRemoteTab[remoteTab]
-      const json =
-        remoteTab === "appearance"
-          ? // Preserve remote untouched appearance fields so spotlight-only syncs do not clobber them.
-            mergeAppearancePayloadWithLocalChanges(remoteAppearancePayload, {
-              appearancePayload: changedDomains?.has("appearance")
-                ? domainOverrides.appearance
-                : undefined,
-              spotlightSettings: changedDomains?.has("spotlight")
-                ? getLocalSpotlightSnapshot()
-                : undefined,
-            })
-          : domainOverrides[remoteTab]
-
-      if (!json || isEmptyObject(json)) {
-        continue
-      }
-
-      const promise = followClient.api.settings
-        .update({
-          tab: remoteTab as SettingsTab,
-          ...json,
-        })
-        .then(() => {
-          // remove from queue
-          for (const item of referenceMap[remoteTab] ?? []) {
-            const index = this.queue.indexOf(item)
-            if (index !== -1) {
-              this.queue.splice(index, 1)
-            }
-          }
-        })
-      // A tab that failed stays queued and is sent again by the retry
-      promises.push(promise)
-    }
-
+  /**
+   * Send the Spotlight rules of the device behind those that the account has at this moment, as
+   * others may have changed these since. Resolves to `false` when that has to be tried again later.
+   */
+  private async sendAddedRules(): Promise<boolean> {
     try {
-      await Promise.all(promises)
-      this.retryAttempts = 0
-      return true
+      await this.syncLocal({ rethrow: true })
     } catch (error) {
-      if (isUnauthorizedError(error)) {
-        await this.clearQueueAndPersist(currentUserId)
+      return classifyTransactionError(error) !== "retry"
+    }
+    const item = this.queue.find(({ isAdded }) => isAdded)
+    return !item || this.sendTab("appearance", [item])
+  }
+
+  /** Send the changes of a tab. Resolves to `false` when that has to be tried again later. */
+  private async sendTab(
+    remoteTab: RemoteSettingsTab,
+    items: SettingSyncQueueItem[],
+  ): Promise<boolean> {
+    try {
+      const payload = Object.assign({}, ...items.map((item) => payloadForRemote(item))) as Record<
+        string,
+        unknown
+      >
+      if (isEmptyObject(payload)) {
+        this.removeFromQueue(items)
         return true
       }
+      const { lastSyncId } = await followClient.api.settings.update({
+        tab: remoteTab as SettingsTab,
+        ...payload,
+      })
+      this.removeFromQueue(items)
+      if (lastSyncId !== undefined) {
+        this.acknowledge({ tab: remoteTab, keys: Object.keys(payload), syncId: lastSyncId })
+      }
+      return true
+    } catch (error) {
+      const decision = classifyTransactionError(error)
+      // The app asks whose session it is then. The change goes out again once that is known, or
+      // when the app comes back.
+      if (decision === "pause") return true
 
       this.reportSyncError("flush", error)
-      return false
+      if (decision === "retry") return false
+
+      // The server refuses one of them for good, which must not hold up the others. It stays in
+      // effect here: taking it back without a word would look like a mistake.
+      if (items.length === 1) {
+        this.removeFromQueue(items)
+        return true
+      }
+      let isAnswered = true
+      for (const item of items) isAnswered = (await this.sendTab(remoteTab, [item])) && isAnswered
+      return isAnswered
     }
   }
 
-  replaceRemote(tab?: SettingSyncTab) {
-    const currentUserId = this.getCurrentUserId()
-    if (!currentUserId) {
-      return this.chain
-    }
+  private removeFromQueue(items: SettingSyncQueueItem[]) {
+    this.queue = this.queue.filter((item) => !items.includes(item))
+    // At once: sent again by the next launch, they would undo what others have changed since
+    this.persist()
+  }
 
-    this.bindQueueOwner(currentUserId)
-
-    if (!tab) {
-      const groupedPayloads = {} as Partial<Record<RemoteSettingsTab, Record<string, unknown>>>
-      groupedPayloads.appearance = buildFullLocalAppearancePayload()
-      groupedPayloads.general = getLocalPayloadForRemoteTab("general")
-
-      const promises = Object.entries(groupedPayloads).map(([remoteTab, payload]) =>
-        followClient.api.settings.update({
-          tab: remoteTab as SettingsTab,
-          ...payload,
-        }),
-      )
-
-      this.chain = this.chain.finally(() => Promise.all(promises))
-      return this.chain
-    } else {
-      this.chain = this.chain.finally(async () => {
-        const remoteTab = remoteTabMap[tab]
-        const payload =
-          remoteTab === "appearance"
-            ? mergeAppearancePayloadWithLocalChanges(await this.fetchRemoteAppearancePayload(), {
-                appearancePayload: tab === "appearance" ? getLocalAppearancePayload() : undefined,
-                spotlightSettings: tab === "spotlight" ? getLocalSpotlightSnapshot() : undefined,
-              })
-            : getLocalPayloadForRemoteTab(remoteTab)
-
-        return followClient.api.settings.update({
-          tab: remoteTab as SettingsTab,
-          ...payload,
-        })
-      })
-
-      return this.chain
+  private acknowledge(change: AcknowledgedChange) {
+    const latestRow = this.latestRows.get(change.tab)
+    if (!latestRow || latestRow.id < change.syncId) {
+      this.acknowledged.push(change)
+    } else if (latestRow.id > change.syncId) {
+      // The log was faster than this answer, and is newer than the change that held it off
+      this.applyRemoteTab(change.tab, latestRow)
     }
   }
 
@@ -631,40 +649,47 @@ class SettingSyncQueue {
   }> | null = null
 
   private fetchSettingRemote() {
-    if (this.pendingPromise) {
-      return this.pendingPromise
-    }
-    const promise = followClient.api.settings.get()
-    this.pendingPromise = promise.finally(() => {
+    this.pendingPromise ??= this.requestSettings().finally(() => {
       this.pendingPromise = null
     })
-    return promise
+    return this.pendingPromise
   }
+
+  private async requestSettings() {
+    const included = new Set(this.acknowledged)
+    const remoteSettings = await followClient.api.settings.get()
+    // What the server had before it was asked is in its answer
+    this.acknowledged = this.acknowledged.filter((change) => !included.has(change))
+    return remoteSettings
+  }
+
   /**
    * @param rethrow let a failed request reach the caller. The sync engine needs it: a load
    * that did not happen must not count as done.
    */
   async syncLocal(options?: { rethrow?: boolean }) {
     const currentUserId = this.getCurrentUserId()
-    if (!currentUserId) return
+    if (!currentUserId) {
+      if (options?.rethrow) throw new Error("Nobody is signed in any more")
+      return
+    }
 
-    this.bindQueueOwner(currentUserId)
+    this.adoptAccount(currentUserId)
 
     let remoteSettings: Awaited<ReturnType<typeof this.fetchSettingRemote>> | null = null
     try {
       remoteSettings = await this.fetchSettingRemote()
     } catch (error) {
-      if (isUnauthorizedError(error)) {
-        await this.clearQueueAndPersist(currentUserId)
-        return
-      }
-
-      this.reportSyncError("syncLocal", error)
+      if (classifyTransactionError(error) !== "pause") this.reportSyncError("syncLocal", error)
       if (options?.rethrow) throw error
       return
     }
 
     if (!remoteSettings) return
+    if (this.ownerUserId !== currentUserId) {
+      if (options?.rethrow) throw new Error("Another account has signed in meanwhile")
+      return
+    }
     if (__DEV__) {
       console.log("remote settings:", remoteSettings)
     }
@@ -673,31 +698,24 @@ class SettingSyncQueue {
   }
 
   /**
-   * A local change to this tab is still waiting to be sent. It wins for now, and the server's
-   * answer to it is logged with both changes merged.
-   */
-  private hasPendingChange(tab: RemoteSettingsTab) {
-    return this.queue.some((item) => remoteTabMap[item.tab] === tab)
-  }
-
-  /**
    * From 1.6.0 until this version only the device-local keys synced, so what the server holds
    * for every other setting may be months old. Once per account, before this device takes any
-   * of it, the settings changed here from their defaults are queued for upload. While they
-   * wait, their tabs keep the server's values out; afterwards the settings still at their
-   * defaults take the account's values.
+   * of it, the settings changed here from their defaults are queued for upload. They keep the
+   * server's values out; the settings still at their defaults take the account's.
    */
   private uploadLocalSettingsOnce() {
     const currentUserId = this.getCurrentUserId()
     if (!currentUserId) return
 
-    const doneKey = `setting_sync_local_first_${currentUserId}`
+    // Another account's settings are gone from the device after this
+    this.adoptAccount(currentUserId)
+    const doneKey = `${LOCAL_FIRST_KEY_PREFIX}${currentUserId}`
     if (kv.getSync(doneKey)) return
     kv.setSync(doneKey, "1")
 
     let enqueued = false
     for (const domain of Object.keys(defaultSettingsGetterMap) as LocalOnlyDomain[]) {
-      const localSettings = localSettingGetterMap[domain]() as unknown as Record<string, unknown>
+      const localSettings = localSettingGetterMap[domain]() as Record<string, unknown>
       const defaultSettings = defaultSettingsGetterMap[domain]() as Record<string, unknown>
       const changedSettings = Object.fromEntries(
         Object.keys(defaultSettings)
@@ -711,63 +729,109 @@ class SettingSyncQueue {
       }
     }
     if (enqueued) {
-      void this.persist()
+      this.persist()
     }
   }
 
-  /** Merge settings from the server into the local ones; the newer side wins per domain. */
+  /**
+   * The Spotlight rules of the device that the account does not have yet: all of them until its own
+   * are here, then those that it lacked.
+   */
+  private getRulesToAdd() {
+    if (this.areRulesMissing) return getSpotlightSettings().spotlights
+    const item = this.queue.find(({ isAdded }) => isAdded)
+    return item && (item.payload as SpotlightSettings).spotlights
+  }
+
+  /**
+   * Whether the app had loaded the Spotlight rules of the account, if it did not note that. If it
+   * has a change of them that was not sent yet, the two have a rule in common then. Otherwise it
+   * went by their dates: it had them, or would take them now, unless those of the device are newer.
+   */
+  private hadLoadedRules({ payload, updated }: RemoteTabState) {
+    if (!("spotlights" in payload)) return false
+    const remote = pickSpotlightPayloadFromRemoteAppearance(payload, updated)
+    const local = getSpotlightSettings() as SpotlightSettings & { updated?: number }
+    return this.queue.some(({ tab }) => tab === "spotlight")
+      ? local.spotlights.some(({ id }) => remote.spotlights.some((rule) => rule.id === id))
+      : remote.updated >= (local.updated ?? 0)
+  }
+
+  /**
+   * It is known now which Spotlight rules the account has. They are one list, and a change replaces
+   * it on all of its devices. So those that were on the device before go behind them, each of them
+   * once, and that again whenever the list has changed until the server has them.
+   */
+  private joinSpotlightRules({ payload, updated }: RemoteTabState) {
+    const rulesToAdd = this.getRulesToAdd()
+    if (!rulesToAdd) return
+
+    const { spotlights: rules } = fromAppearanceSpotlightPayload(payload)
+    const { areRulesMissing } = this
+    if (this.rulesOwnerUserId !== undefined || !this.hadLoadedRules({ payload, updated })) {
+      const added = rulesToAdd.filter((rule) => !rules.some((other) => isSameRule(rule, other)))
+      this.queue = this.queue.filter((item) => item.tab !== "spotlight")
+      if (added.length > 0) {
+        localSettingSetterMap.spotlight({ spotlights: [...rules, ...added] })
+        const payload = { spotlights: added }
+        this.queue.push({ tab: "spotlight", payload, date: Date.now(), isAdded: true })
+      }
+      this.persist()
+    }
+    if (!areRulesMissing) return
+
+    // After the queue: if the app is ended in between, they are joined again
+    this.setRulesOwner(this.ownerUserId)
+    // The server has just answered, so what waited need not wait for the next try
+    this.resume()
+  }
+
+  /** Take over all settings as the server has them, but for what was changed here since. */
   applyRemoteSettings(remoteSettings: {
     settings: Record<string, any>
     updated: Record<string, string>
   }) {
     this.uploadLocalSettingsOnce()
-    if (isEmptyObject(remoteSettings.settings)) return
+    // An account without this tab has no rules either
+    if (!remoteSettings.settings?.appearance) this.joinSpotlightRules({ payload: {}, updated: 0 })
 
-    for (const tab in remoteSettings.settings) {
-      const remoteTab = tab as RemoteSettingsTab
-      if (this.hasPendingChange(remoteTab)) continue
+    for (const [tab, payload] of Object.entries(remoteSettings.settings ?? {})) {
+      const updated = remoteSettings.updated[tab]
+      if (!updated || !payload || typeof payload !== "object") continue
+      this.applyRemoteTab(tab as RemoteSettingsTab, {
+        payload,
+        updated: new Date(updated).getTime(),
+      })
+    }
+  }
 
-      const remoteSettingPayload = remoteSettings.settings[remoteTab as SettingsTab]
-      const updated = remoteSettings.updated[remoteTab as SettingsTab]
+  /**
+   * Take over a tab as the server has it. Key by key, a change of this device wins that the
+   * server does not have yet, or that it got after it was like this. Which one is newer is for
+   * the change log to say: the clock of the device may be wrong.
+   */
+  private applyRemoteTab(tab: RemoteSettingsTab, { payload, updated }: RemoteTabState) {
+    if (tab === "appearance") this.joinSpotlightRules({ payload, updated })
 
-      if (!updated || !remoteSettingPayload || typeof remoteSettingPayload !== "object") {
-        continue
-      }
+    const ownKeys = new Set([
+      ...this.queue
+        .filter((item) => remoteTabMap[item.tab] === tab)
+        .flatMap((item) => Object.keys(payloadForRemote(item))),
+      ...this.acknowledged.filter((change) => change.tab === tab).flatMap((change) => change.keys),
+    ])
+    const nextPayload = Object.fromEntries(
+      Object.entries(payload).filter(([key]) => !ownKeys.has(key)),
+    )
 
-      const remoteUpdatedDate = new Date(updated).getTime()
-
-      for (const settingDomain of remoteTabToDomainMap[remoteTab] ?? []) {
-        const nextPayload = payloadFromRemote(
-          settingDomain,
-          remoteSettingPayload as Record<string, unknown>,
-          remoteUpdatedDate,
-        )
-        if (!nextPayload || isEmptyObject(nextPayload)) {
-          continue
-        }
-
-        const nextUpdated =
-          typeof nextPayload.updated === "number" ? nextPayload.updated : remoteUpdatedDate
-        const localSettings = localSettingGetterMap[settingDomain]()
-        const localSettingsUpdated =
-          "updated" in localSettings && typeof localSettings.updated === "number"
-            ? localSettings.updated
-            : undefined
-
-        if (localSettingsUpdated && nextUpdated <= localSettingsUpdated) {
-          continue
-        }
-
-        const setter = localSettingSetterMap[settingDomain]
-        setter(nextPayload as Partial<SettingMapping[typeof settingDomain]>)
-      }
+    for (const settingDomain of remoteTabToDomainMap[tab] ?? []) {
+      const nextSettings = payloadFromRemote(settingDomain, nextPayload, updated)
+      if (nextSettings) localSettingSetterMap[settingDomain](nextSettings)
     }
   }
 
   /**
    * One settings tab changed on the server, reported by the sync engine's change log. The
-   * action carries what `GET /settings` would return for that tab, so it goes through the
-   * same last-writer-wins merge as a full sync.
+   * action carries what `GET /settings` would return for that tab.
    */
   async applyRemoteChange(action: SyncAction) {
     if (action.action !== "U" || !action.modelId) return
@@ -778,17 +842,18 @@ class SettingSyncQueue {
     if (!data?.updatedAt) return
 
     this.uploadLocalSettingsOnce()
-    if (this.hasPendingChange(tab)) return
 
     if (!data.payload) {
       await this.syncLocal()
       return
     }
 
-    this.applyRemoteSettings({
-      settings: { [tab]: data.payload },
-      updated: { [tab]: data.updatedAt },
-    })
+    const row = { id: action.id, payload: data.payload, updated: Date.parse(data.updatedAt) }
+    this.latestRows.set(tab, row)
+    this.acknowledged = this.acknowledged.filter(
+      (change) => change.tab !== tab || change.syncId > row.id,
+    )
+    this.applyRemoteTab(tab, row)
   }
 }
 
@@ -796,7 +861,12 @@ export const settingSyncQueue = new SettingSyncQueue()
 
 // Registered at module load, before the sync engine starts: once the settings were loaded in
 // full, launches no longer request them and other devices' changes arrive through the log.
-registerSyncModel("setting", {
+registerSyncModel(SYNC_MODEL, {
   bootstrap: () => settingSyncQueue.syncLocal({ rethrow: true }),
   apply: (action) => settingSyncQueue.applyRemoteChange(action),
+})
+
+// Changes that waited for their account are sent as soon as it is known to be signed in.
+onSessionUserConfirmed((userId) => {
+  if (userId) settingSyncQueue.resume()
 })

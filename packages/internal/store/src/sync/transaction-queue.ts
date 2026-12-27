@@ -1,8 +1,10 @@
+import { SyncMetaService } from "@follow/database/services/sync-meta"
 import { SyncTransactionService } from "@follow/database/services/sync-transaction"
 import { FollowAPIError } from "@follow-app/client-sdk"
 
+import type { SubscriptionRows } from "../modules/subscription/types"
 import { getLocalDataOwner, onSessionUserConfirmed, verifySessionUser } from "./account"
-import { willSyncEngineDeliver } from "./sync-status"
+import { whenChangeLogApplied, willSyncEngineDeliver } from "./sync-status"
 
 /**
  * A Linear-style transaction queue.
@@ -25,7 +27,7 @@ export interface TransactionOverlay {
 export interface TransactionKind<P, R = unknown> {
   kind: string
   /**
-   * Apply the optimistic effect to the in-memory stores.
+   * Apply the optimistic effect to the in-memory stores, once the transaction is in the queue.
    * Must be idempotent: it is replayed after a restart.
    */
   apply: (payload: P) => void
@@ -42,6 +44,8 @@ export interface TransactionKind<P, R = unknown> {
   overlays?: (payload: P) => TransactionOverlay[]
   /** Re-apply the transaction's effect on unread counters that were just replaced by a server snapshot. */
   rebaseUnread?: (payload: P, counts: Record<string, number>) => void
+  /** Re-apply the transaction's effect on subscriptions. Only those among the rows are concerned. */
+  rebaseSubscriptions?: (payload: P, rows: SubscriptionRows) => void
   /**
    * The sync id the server assigned to the batch. With it, overlays are released as soon as
    * the sync engine has applied that id: the delta feed and the snapshot endpoints read from
@@ -49,17 +53,27 @@ export interface TransactionKind<P, R = unknown> {
    */
   syncIdOf?: (result: R) => number | undefined
   /**
-   * Upper bound for how long an acknowledged transaction keeps its overlays. It is the only
-   * release condition when the server returned no sync id or the sync engine is unavailable.
+   * Upper bound for how long an acknowledged transaction keeps its overlays when the sync engine
+   * is unavailable, as nothing else tells then that they are not needed any more.
    */
   ackGraceMs?: number
+  /**
+   * A transaction that brings nothing but errors of the server counts as rejected in the end, so
+   * that it does not hold up for ever what waits behind it. Without this it is never given up.
+   */
+  canBeGivenUp?: boolean
+  /** Whether a rejection needs no word, as when the server no longer has what was changed. */
+  isSilentRejection?: (error: unknown) => boolean
 }
 
 /**
  * The parts of a transaction kind that still matter once the server confirmed the change, for
  * changes whose caller sends the request itself (see `trackAcknowledged`).
  */
-export type AcknowledgedChangeKind<P> = Pick<TransactionKind<P>, "kind" | "overlays" | "ackGraceMs">
+export type AcknowledgedChangeKind<P> = Pick<
+  TransactionKind<P>,
+  "kind" | "overlays" | "rebaseSubscriptions" | "ackGraceMs"
+>
 
 export interface TransactionPersistContext {
   /**
@@ -69,6 +83,11 @@ export interface TransactionPersistContext {
    * optimistic effect.
    */
   awaitsSync: boolean
+  /**
+   * The change log has brought the change already, and perhaps newer ones of other devices after
+   * it. It must not be stored over them then.
+   */
+  isInLog: boolean
 }
 
 export interface TransactionRecord<P = unknown> {
@@ -108,6 +127,8 @@ export type TransactionSettledListener = (event: TransactionSettledEvent) => voi
 
 interface QueuedTransaction<P = unknown> extends TransactionRecord<P> {
   definition: TransactionKind<P, unknown>
+  /** It was sent before, so the server may have it although it did not answer. */
+  wasSent?: boolean
   settled: Promise<void>
   resolve: () => void
   reject: (error: unknown) => void
@@ -115,7 +136,10 @@ interface QueuedTransaction<P = unknown> extends TransactionRecord<P> {
 
 /** An acknowledged transaction keeps its record and the hooks that read its payload. */
 interface AcknowledgedRecord extends TransactionRecord {
-  definition: Pick<TransactionKind<unknown, unknown>, "overlays" | "rebaseUnread">
+  definition: Pick<
+    TransactionKind<unknown, unknown>,
+    "overlays" | "rebaseUnread" | "rebaseSubscriptions"
+  >
 }
 
 interface AcknowledgedTransaction {
@@ -140,6 +164,12 @@ const DEFAULT_ACK_GRACE_MS = 30_000
  * it only matters when pulls keep failing after the mutation itself went through.
  */
 const SYNC_WAIT_MS = 5 * 60_000
+/** A transaction is given up after this many errors of the server in a row … */
+const MAX_SERVER_ERRORS = 10
+/** … that lasted this long, while the change log could be fetched. */
+const MIN_SERVER_ERRORS_MS = 60 * 60_000
+/** The errors are kept, as the hour can include restarts. */
+const SERVER_ERRORS_KEY = "transactionServerErrors"
 const RETRYABLE_STATUS = new Set([408, 425, 429])
 
 const noop = () => {}
@@ -204,7 +234,6 @@ class TransactionQueue {
    */
   async enqueue<P, R>(definition: TransactionKind<P, R>, payload: P): Promise<string> {
     this.register(definition)
-    definition.apply(payload)
 
     const record = this.createQueuedTransaction(
       definition as TransactionKind<unknown, unknown>,
@@ -215,6 +244,7 @@ class TransactionQueue {
     )
     this.queued.push(record)
     this.touch()
+    definition.apply(payload)
 
     try {
       await SyncTransactionService.insert({
@@ -254,28 +284,31 @@ class TransactionQueue {
         orphaned.push(row.id)
         continue
       }
-      try {
-        definition.apply(row.payload)
-      } catch (error) {
-        console.error(`[transaction-queue] failed to replay ${row.kind}`, error)
-      }
-      restored.push(
-        this.createQueuedTransaction(
-          definition,
-          row.payload,
-          row.id,
-          row.createdAt.getTime(),
-          row.userId ?? null,
-        ),
+      const record = this.createQueuedTransaction(
+        definition,
+        row.payload,
+        row.id,
+        row.createdAt.getTime(),
+        row.userId ?? null,
       )
+      restored.push({ ...record, wasSent: true })
     }
 
     if (orphaned.length > 0) {
       await SyncTransactionService.deleteMany(orphaned).catch(noop)
     }
 
-    this.queued = [...restored, ...this.queued]
-    this.touch()
+    // One after the other, as they were made: each of them goes by what was there before it
+    for (const [index, record] of restored.entries()) {
+      const { definition, kind, payload } = record
+      this.queued.splice(index, 0, record)
+      this.touch()
+      try {
+        definition.apply(payload)
+      } catch (error) {
+        console.error(`[transaction-queue] failed to replay ${kind}`, error)
+      }
+    }
     this.attachEnvironmentListeners()
     if (this.queued.length > 0) {
       this.scheduleFlush()
@@ -307,6 +340,42 @@ class TransactionQueue {
     if (this.queued.length > 0) {
       void this.flush()
     }
+  }
+
+  /**
+   * Send some transactions now, for a request that must not overtake them. Fails if one of them
+   * gets no answer, as it would only be sent after the request then.
+   */
+  async sendFirst(isConcerned: (record: TransactionRecord) => boolean) {
+    const concerned = this.queued.filter((record) => isConcerned(record))
+    if (concerned.length === 0) return
+    this.resume()
+    await this.flush()
+    if (concerned.some((record) => this.queued.includes(record))) {
+      // Both apps take it for what it is: the server cannot be reached
+      throw new Error("fetch failed: an earlier change could not be sent")
+    }
+  }
+
+  /**
+   * Take transactions back, as if they had never been made. One that is on its way is waited for.
+   * Returns "answered" if there are none any more, as the server has them. If one of them was
+   * "sent", it may have them as well, although it did not answer.
+   */
+  async withdraw(
+    isConcerned: (record: TransactionRecord) => boolean,
+  ): Promise<"answered" | "sent" | "unsent"> {
+    if (this.queued.some((record) => this.inFlight.has(record.id) && isConcerned(record))) {
+      await this.flushing
+    }
+    const records = this.queued.filter((record) => isConcerned(record))
+    if (records.length === 0) return "answered"
+
+    await this.rollBack(records)
+    for (const record of records) {
+      record.resolve()
+    }
+    return records.some(({ wasSent }) => wasSent) ? "sent" : "unsent"
   }
 
   /** Resolves when nothing is queued, in flight or scheduled. */
@@ -358,6 +427,13 @@ class TransactionQueue {
     }
   }
 
+  /** Re-apply the changes to subscriptions that the change log does not have yet, in their order. */
+  rebaseSubscriptions(rows: SubscriptionRows) {
+    for (const { definition, payload } of this.activeRecords()) {
+      definition.rebaseSubscriptions?.(payload, rows)
+    }
+  }
+
   getPendingCount() {
     return this.queued.length
   }
@@ -400,6 +476,23 @@ class TransactionQueue {
     if (lastSyncId <= this.syncedThrough) return
     this.syncedThrough = lastSyncId
     this.pruneAcknowledged()
+  }
+
+  /** The server has errors for other requests as well, so they say nothing about a transaction. */
+  async forgetServerErrors() {
+    if (this.queued.length === 0) return
+    await SyncMetaService.delete(SERVER_ERRORS_KEY).catch(noop)
+  }
+
+  /** The id up to which the sync engine has applied the change log. */
+  getSyncedThrough() {
+    return this.syncedThrough
+  }
+
+  /** Whether the change log has brought what has this id, and perhaps something newer after it. */
+  async isInLog(syncId: number | undefined) {
+    await whenChangeLogApplied()
+    return syncId !== undefined && syncId <= this.syncedThrough
   }
 
   /**
@@ -512,16 +605,20 @@ class TransactionQueue {
       const { definition } = batch[0]!
       this.inFlight = new Set(batch.map((record) => record.id))
       this.touch()
+      for (const record of batch) record.wasSent = true
 
+      const sentAfter = this.syncedThrough
       let result: unknown
       try {
         result = await definition.execute(batch.map((record) => record.payload))
+        // What the log has already can only be told when no part of it is being applied
+        if (definition.rebaseSubscriptions) await whenChangeLogApplied()
       } catch (error) {
+        const decision = await this.decide(batch[0]!, error)
         this.inFlight.clear()
         this.touch()
         if (!this.isStillQueued(batch)) continue
 
-        const decision = classifyTransactionError(error)
         if (decision === "retry") {
           this.attempts += 1
           this.scheduleRetry()
@@ -540,7 +637,30 @@ class TransactionQueue {
       this.attempts = 0
       this.inFlight.clear()
       if (!this.isStillQueued(batch)) continue
-      await this.completeBatch(batch, result)
+      await this.completeBatch(batch, result, sentAfter)
+    }
+  }
+
+  private async decide(record: QueuedTransaction, error: unknown): Promise<ErrorDecision> {
+    const decision = classifyTransactionError(error)
+    if (decision !== "retry" || !record.definition.canBeGivenUp) return decision
+    if (!(error instanceof FollowAPIError) || error.status < 500) {
+      await this.forgetServerErrors()
+      return decision
+    }
+
+    try {
+      const stored = JSON.parse((await SyncMetaService.get(SERVER_ERRORS_KEY)) ?? "null")
+      const errors: { id: string; count: number; since: number } =
+        stored?.id === record.id ? stored : { id: record.id, count: 0, since: Date.now() }
+      errors.count += 1
+      await SyncMetaService.set(SERVER_ERRORS_KEY, JSON.stringify(errors))
+      const isGivenUp =
+        errors.count >= MAX_SERVER_ERRORS && Date.now() - errors.since >= MIN_SERVER_ERRORS_MS
+      return isGivenUp ? "fail" : decision
+    } catch (storageError) {
+      console.error("[transaction-queue] failed to count the errors of the server", storageError)
+      return decision
     }
   }
 
@@ -565,18 +685,27 @@ class TransactionQueue {
     return record.userId ?? getLocalDataOwner()
   }
 
-  private async completeBatch(batch: QueuedTransaction[], result: unknown) {
+  private async completeBatch(batch: QueuedTransaction[], result: unknown, sentAfter: number) {
     const { definition } = batch[0]!
     const syncId = definition.syncIdOf?.(result)
     const awaitsSync = syncId !== undefined && willSyncEngineDeliver()
-    const keepsAcknowledged = !!definition.overlays || !!definition.rebaseUnread
+    // The server names no id, or an old one, if it had nothing to change, as when the answer to an
+    // earlier try was lost. Whatever the log has brought since is as new as that then, or newer.
+    const isLogged = syncId !== undefined && syncId > sentAfter
+    const isInLog = this.syncedThrough >= (isLogged ? syncId : sentAfter + 1)
+    // Nothing is left to wait for if nothing was logged: what the log brings from now on is newer
+    const isOver = !!definition.rebaseSubscriptions && willSyncEngineDeliver() && !isLogged
+    const keepsAcknowledged =
+      !!definition.overlays || !!definition.rebaseUnread || !!definition.rebaseSubscriptions
 
     // Hand the batch over from the queue to the acknowledged list in one step, so readers
     // that rebase server data never see a moment in which the transaction is in neither.
     this.removeFromQueue(batch)
-    if (keepsAcknowledged) {
-      const expiresAt =
-        Date.now() + (awaitsSync ? SYNC_WAIT_MS : (definition.ackGraceMs ?? DEFAULT_ACK_GRACE_MS))
+    if (keepsAcknowledged && !isOver) {
+      // The grace period is for when no change log is followed. If one is, there is nothing in it to
+      // wait for without an id, so the transaction ends as soon as it is persisted
+      const graceMs = willSyncEngineDeliver() ? 0 : (definition.ackGraceMs ?? DEFAULT_ACK_GRACE_MS)
+      const expiresAt = Date.now() + (awaitsSync ? SYNC_WAIT_MS : graceMs)
       for (const record of batch) {
         this.acknowledged.push({ record, expiresAt, syncId, awaitsSync })
       }
@@ -587,7 +716,7 @@ class TransactionQueue {
       await definition.persist?.(
         batch.map((record) => record.payload),
         result,
-        { awaitsSync },
+        { awaitsSync, isInLog },
       )
     } catch (error) {
       console.error(`[transaction-queue] failed to persist ${definition.kind}`, error)
@@ -617,10 +746,10 @@ class TransactionQueue {
     }
   }
 
-  private async failBatch(batch: QueuedTransaction[], error: unknown) {
-    this.removeFromQueue(batch)
+  private async rollBack(records: QueuedTransaction[]) {
+    this.removeFromQueue(records)
 
-    for (const record of batch) {
+    for (const record of records) {
       try {
         await record.definition.rollback(record.payload)
       } catch (rollbackError) {
@@ -628,12 +757,17 @@ class TransactionQueue {
       }
     }
 
-    await SyncTransactionService.deleteMany(batch.map((record) => record.id)).catch(noop)
+    await SyncTransactionService.deleteMany(records.map((record) => record.id)).catch(noop)
     this.touch()
+  }
+
+  private async failBatch(batch: QueuedTransaction[], error: unknown) {
+    await this.rollBack(batch)
 
     for (const record of batch) {
       record.reject(error)
     }
+    if (batch[0]!.definition.isSilentRejection?.(error)) return
     // Once per batch: the marks of a scroll are one gesture to the user, and one request.
     for (const listener of this.failureListeners) {
       try {
