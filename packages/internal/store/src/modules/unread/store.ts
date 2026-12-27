@@ -21,7 +21,7 @@ import type { EntrySortOrder } from "../entry/types"
 import { getMarkReadTimeRange } from "../entry/utils"
 import { setFeedUnreadDirty } from "../feed/hooks"
 import { getListFeedIds } from "../list/getters"
-import { getSubscribedFeedIdAndInboxHandlesByView } from "../subscription/getter"
+import { getTimelineFeedIdsByView } from "../subscription/getter"
 import type {
   EntryTimeRange,
   FeedIdOrInboxHandle,
@@ -432,12 +432,8 @@ class UnreadSyncService {
     } else if (filter?.inboxId) {
       await this.markAllAsRead({ ids: [filter.inboxId], time, args })
     } else {
-      const feedIdAndInboxHandles = getSubscribedFeedIdAndInboxHandlesByView({
-        view,
-        excludePrivate,
-        excludeHidden: true,
-      })
-      await this.markAllAsRead({ ids: feedIdAndInboxHandles, time, args })
+      const feedIds = getTimelineFeedIdsByView({ view, excludePrivate, excludeHidden: true })
+      await this.markAllAsRead({ ids: feedIds, time, args })
     }
   }
 

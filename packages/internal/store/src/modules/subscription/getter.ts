@@ -27,7 +27,11 @@ export const getSubscriptionByEntryId = (entryId: string | undefined) => {
   return possibleSource.map((id) => getSubscriptionByFeedId(id)).find((s) => !!s)
 }
 
-export const getSubscribedFeedIdAndInboxHandlesByView = ({
+/**
+ * The feeds whose entries the timeline of a view has. Mails are listed with the subscriptions of
+ * Articles, but only the page of their inbox shows them.
+ */
+export const getTimelineFeedIdsByView = ({
   view,
   excludePrivate,
   excludeHidden,
@@ -43,15 +47,13 @@ export const getSubscribedFeedIdAndInboxHandlesByView = ({
     .filter((i) => !excludePrivate || !state.data[i]?.isPrivate)
     .filter((i) => !excludeHidden || !state.data[i]?.hideFromTimeline)
 
-  const inboxIds = view === FeedViewType.Articles ? getInboxList().map((i) => i.id) : []
-
   const listFeedIds = Array.from(state.listIdByView[view] ?? [])
     .filter((i) => !excludePrivate || !state.data[i]?.isPrivate)
     .filter((i) => !excludeHidden || !state.data[i]?.hideFromTimeline)
     .flatMap((id) => getListFeedIds(id) ?? [])
 
   // Use Set to remove duplicates when feeds exist in both subscriptions and lists
-  return Array.from(new Set([...feedIds, ...inboxIds, ...listFeedIds]))
+  return Array.from(new Set([...feedIds, ...listFeedIds]))
 }
 
 export const getSubscribedFeedIdsByView = (view: FeedViewType): string[] => {

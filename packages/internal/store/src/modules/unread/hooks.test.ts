@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useEntryStore } from "../entry/store"
 import type { EntryModel } from "../entry/types"
+import { useInboxStore } from "../inbox/store"
 import { useListStore } from "../list/store"
 import { useSubscriptionStore } from "../subscription/store"
 import { getUnreadScopeIds } from "./getters"
@@ -95,7 +96,10 @@ describe("hasUnreadCounterAboveList", () => {
     expect(getUnreadScopeIds({ listId: "list1" })).toEqual(["feed1", "feed2"])
     expect(getUnreadScopeIds({ feedIdList: ["feed2"] })).toEqual(["feed2"])
     expect(getUnreadScopeIds({ inboxId: "inbox-a" })).toEqual(["inbox-a"])
-    // Hidden subscriptions never reach the timeline; private ones only when they are not hidden.
+    // Hidden subscriptions and mails never reach the timeline; private ones only when they are
+    // not hidden.
+    const inbox = { type: "inbox", id: "inbox-a", title: "Mail", secret: "" } as const
+    useInboxStore.setState({ inboxes: { "inbox-a": inbox } })
     expect(getUnreadScopeIds({ view: FeedViewType.Articles })).toEqual(["feed1", "feed2", "feed3"])
     expect(getUnreadScopeIds({ view: FeedViewType.Articles, excludePrivate: true })).toEqual([
       "feed1",

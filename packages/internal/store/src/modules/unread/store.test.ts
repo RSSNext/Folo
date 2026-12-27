@@ -10,6 +10,8 @@ import { transactionQueue } from "../../sync/transaction-queue"
 import type { FollowAPI } from "../../types"
 import { entryActions, useEntryStore } from "../entry/store"
 import type { EntryModel } from "../entry/types"
+import { useInboxStore } from "../inbox/store"
+import { useSubscriptionStore } from "../subscription/store"
 import { unreadActions, unreadSyncService, useUnreadStore } from "./store"
 
 const { entryPatchManyMock, unreadUpsertManyMock } = vi.hoisted(() => ({
@@ -210,6 +212,34 @@ describe("unreadSyncService", () => {
         endTime: new Date("2026-01-01T00:06:00.000Z").getTime(),
       },
     })
+  })
+
+  it("leaves the mails unread when Articles is marked read, as its list has none", async () => {
+    const entries = {
+      entry1: createEntry("entry1", "feed1"),
+      mail1: { ...createEntry("mail1", "feed1"), feedId: null, inboxHandle: "inbox1" },
+    }
+    useEntryStore.setState((state) => ({
+      ...state,
+      data: entries,
+      entryIdSet: new Set(Object.keys(entries)),
+    }))
+    useSubscriptionStore.setState((state) => ({
+      ...state,
+      feedIdByView: { ...state.feedIdByView, [FeedViewType.Articles]: new Set(["feed1"]) },
+    }))
+    useInboxStore.setState({
+      inboxes: { inbox1: { type: "inbox", id: "inbox1", title: "Mail", secret: "" } },
+    })
+    seedUnread({ feed1: 1, inbox1: 1 })
+    markAllAsReadMock.mockResolvedValue({ code: 0, data: { read: { feed1: 1 } } })
+
+    await unreadSyncService.markViewAsRead(FeedViewType.Articles, false)
+    await flushQueue()
+
+    expect(useEntryStore.getState().data.entry1?.read).toBe(true)
+    expect(useEntryStore.getState().data.mail1?.read).toBe(false)
+    expect(useUnreadStore.getState().data).toEqual({ feed1: 0, inbox1: 1 })
   })
 
   describe("markSeenAsRead", () => {
