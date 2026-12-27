@@ -12,13 +12,13 @@ import {
 } from "@follow/store/sync/account"
 import { registerSyncModel } from "@follow/store/sync/model-registry"
 import { reloadModelThroughEngine } from "@follow/store/sync/sync-status"
+import { classifyTransactionError } from "@follow/store/sync/transaction-queue"
 import type { SyncAction } from "@follow/store/sync/types"
 import { whoami } from "@follow/store/user/getters"
 import { tracker } from "@follow/tracker"
 import { isEmptyObject, jotaiStore, sleep } from "@follow/utils"
 import { EventBus } from "@follow/utils/event-bus"
 import type { SettingsTab } from "@follow-app/client-sdk"
-import { FollowAPIError } from "@follow-app/client-sdk"
 import { isEqual } from "es-toolkit"
 import type { PrimitiveAtom } from "jotai"
 
@@ -229,18 +229,6 @@ const payloadFromRemote = (
   }
 }
 
-const isUnauthorizedError = (error: unknown) => {
-  if (error instanceof FollowAPIError) {
-    return error.status === 401
-  }
-
-  if (error && typeof error === "object" && "status" in error) {
-    return Number((error as { status?: unknown }).status) === 401
-  }
-
-  return false
-}
-
 export type SettingSyncTab = SettingDomain
 export interface SettingSyncQueueItem<T extends SettingSyncTab = SettingSyncTab> {
   tab: T
@@ -308,7 +296,7 @@ class SettingSyncQueue {
       kv.setSync(`${LOCAL_FIRST_KEY_PREFIX}${currentUserId}`, "1")
     }
 
-    this.queue = this.queue.map(({ isSignedOut: _, ...item }) => item)
+    for (const item of this.queue) delete item.isSignedOut
     this.ownerUserId = currentUserId
     kv.setSync(OWNER_KEY, currentUserId)
     void this.persist()
@@ -338,12 +326,6 @@ class SettingSyncQueue {
       module: "setting_sync",
       stage,
     })
-  }
-
-  private async clearQueueAndPersist(ownerUserId: string | null) {
-    this.queue = []
-    this.ownerUserId = ownerUserId
-    await kv.delete(this.storageKey)
   }
 
   private disposers: (() => void)[] = []
@@ -457,6 +439,8 @@ class SettingSyncQueue {
 
   private threshold = 1000
   private flushScheduled = false
+  /** Asked for since the flush under way has begun, so that one may have come too early */
+  private isFlushDueAgain = false
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   /** Failed flushes in a row; they set the delay before the next try. */
   private retryAttempts = 0
@@ -490,7 +474,9 @@ class SettingSyncQueue {
 
   private scheduleFlush() {
     // A pending retry sends every change made until then; it is brought forward by `resume`.
-    if (this.flushScheduled || this.retryTimer) {
+    if (this.retryTimer) return
+    if (this.flushScheduled) {
+      this.isFlushDueAgain = true
       return
     }
 
@@ -498,7 +484,7 @@ class SettingSyncQueue {
     this.chain = this.chain
       .finally(() => sleep(this.threshold))
       .finally(async () => {
-        const flushedItems = new Set(this.queue)
+        this.isFlushDueAgain = false
         let sent = false
         try {
           sent = await this.flush()
@@ -507,13 +493,11 @@ class SettingSyncQueue {
           // The queue is persisted on every change; drop the sent items from storage too, or the
           // next launch restores them and treats their tabs as still waiting to be sent
           void this.persist()
-          // A change made while the flush awaited the server was not part of it, and its
-          // enqueue skipped scheduling because this flush was still pending
-          if (this.queue.some((item) => !flushedItems.has(item))) {
-            this.scheduleFlush()
-          } else if (!sent && this.queue.length > 0) {
-            this.scheduleRetry()
-          }
+          // A change may have been made while the flush awaited the server, or the session of a
+          // refused one confirmed
+          const isWaiting = this.queue.length > 0
+          if (isWaiting && this.isFlushDueAgain) this.scheduleFlush()
+          else if (isWaiting && !sent) this.scheduleRetry()
         }
       })
   }
@@ -561,90 +545,54 @@ class SettingSyncQueue {
     if (sessionUserId === undefined) return false
     if (sessionUserId !== currentUserId) return true
 
-    const changedDomainsByRemoteTab = {} as Partial<Record<RemoteSettingsTab, Set<SettingDomain>>>
-    const domainOverrides = {} as Partial<Record<SettingDomain, Record<string, unknown>>>
-    const referenceMap = {} as Partial<Record<RemoteSettingsTab, Set<SettingSyncQueueItem>>>
+    const itemsByRemoteTab = new Map<RemoteSettingsTab, SettingSyncQueueItem[]>()
     for (const item of this.queue) {
       const remoteTab = remoteTabMap[item.tab]
-      changedDomainsByRemoteTab[remoteTab] ||= new Set()
-      changedDomainsByRemoteTab[remoteTab].add(item.tab)
-
-      referenceMap[remoteTab] ||= new Set()
-      referenceMap[remoteTab].add(item)
-
-      domainOverrides[item.tab] = {
-        ...domainOverrides[item.tab],
-        ...payloadForRemote(item.tab, item.payload as unknown as Record<string, unknown>),
-      }
+      itemsByRemoteTab.set(remoteTab, [...(itemsByRemoteTab.get(remoteTab) ?? []), item])
     }
 
-    let remoteAppearancePayload = {} as Record<string, unknown>
-    if (changedDomainsByRemoteTab.appearance?.size) {
-      try {
-        remoteAppearancePayload = await this.fetchRemoteAppearancePayload()
-      } catch (error) {
-        if (isUnauthorizedError(error)) {
-          await this.clearQueueAndPersist(currentUserId)
-          return true
-        }
+    const answered = await Promise.all(
+      Array.from(itemsByRemoteTab, ([remoteTab, items]) => this.sendTab(remoteTab, items)),
+    )
+    if (answered.includes(false)) return false
+    this.retryAttempts = 0
+    return true
+  }
 
-        this.reportSyncError("flush", error)
-        return false
-      }
-    }
-
-    const promises = [] as Promise<any>[]
-    for (const tab in changedDomainsByRemoteTab) {
-      const remoteTab = tab as RemoteSettingsTab
-      const changedDomains = changedDomainsByRemoteTab[remoteTab]
-      const json =
-        remoteTab === "appearance"
-          ? // Preserve remote untouched appearance fields so spotlight-only syncs do not clobber them.
-            mergeAppearancePayloadWithLocalChanges(remoteAppearancePayload, {
-              appearancePayload: changedDomains?.has("appearance")
-                ? domainOverrides.appearance
-                : undefined,
-              spotlightSettings: changedDomains?.has("spotlight")
-                ? getLocalSpotlightSnapshot()
-                : undefined,
-            })
-          : domainOverrides[remoteTab]
-
-      if (!json || isEmptyObject(json)) {
-        continue
-      }
-
-      const promise = followClient.api.settings
-        .update({
-          tab: remoteTab as SettingsTab,
-          ...json,
-        })
-        .then(() => {
-          // remove from queue
-          for (const item of referenceMap[remoteTab] ?? []) {
-            const index = this.queue.indexOf(item)
-            if (index !== -1) {
-              this.queue.splice(index, 1)
-            }
-          }
-        })
-      // A tab that failed stays queued and is sent again by the retry
-      promises.push(promise)
-    }
-
+  /** Send the changes of a tab. Resolves to `false` when that has to be tried again later. */
+  private async sendTab(remoteTab: RemoteSettingsTab, items: SettingSyncQueueItem[]) {
     try {
-      await Promise.all(promises)
-      this.retryAttempts = 0
+      const payload = await this.buildRemotePayload(remoteTab, items)
+      if (!isEmptyObject(payload)) {
+        await followClient.api.settings.update({ tab: remoteTab as SettingsTab, ...payload })
+      }
+      this.queue = this.queue.filter((item) => !items.includes(item))
       return true
     } catch (error) {
-      if (isUnauthorizedError(error)) {
-        await this.clearQueueAndPersist(currentUserId)
-        return true
-      }
+      // The app asks whose session it is then. The change goes out again once that is known, or
+      // when the app comes back.
+      if (classifyTransactionError(error) === "pause") return true
 
       this.reportSyncError("flush", error)
       return false
     }
+  }
+
+  private async buildRemotePayload(remoteTab: RemoteSettingsTab, items: SettingSyncQueueItem[]) {
+    const changes = {} as Partial<Record<SettingDomain, Record<string, unknown>>>
+    for (const item of items) {
+      changes[item.tab] = {
+        ...changes[item.tab],
+        ...payloadForRemote(item.tab, item.payload as unknown as Record<string, unknown>),
+      }
+    }
+    if (remoteTab !== "appearance") return changes[remoteTab] ?? {}
+
+    // Preserve remote untouched appearance fields so spotlight-only syncs do not clobber them.
+    return mergeAppearancePayloadWithLocalChanges(await this.fetchRemoteAppearancePayload(), {
+      appearancePayload: changes.appearance,
+      spotlightSettings: changes.spotlight ? getLocalSpotlightSnapshot() : undefined,
+    })
   }
 
   replaceRemote(tab?: SettingSyncTab) {
@@ -700,12 +648,12 @@ class SettingSyncQueue {
     if (this.pendingPromise) {
       return this.pendingPromise
     }
-    const promise = followClient.api.settings.get()
-    this.pendingPromise = promise.finally(() => {
+    this.pendingPromise = followClient.api.settings.get().finally(() => {
       this.pendingPromise = null
     })
-    return promise
+    return this.pendingPromise
   }
+
   /**
    * @param rethrow let a failed request reach the caller. The sync engine needs it: a load
    * that did not happen must not count as done.
@@ -720,12 +668,7 @@ class SettingSyncQueue {
     try {
       remoteSettings = await this.fetchSettingRemote()
     } catch (error) {
-      if (isUnauthorizedError(error)) {
-        await this.clearQueueAndPersist(currentUserId)
-        return
-      }
-
-      this.reportSyncError("syncLocal", error)
+      if (classifyTransactionError(error) !== "pause") this.reportSyncError("syncLocal", error)
       if (options?.rethrow) throw error
       return
     }

@@ -1,3 +1,4 @@
+import { FollowAPIError } from "@follow-app/client-sdk"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 /**
@@ -183,6 +184,78 @@ describe("a change that was not sent yet", () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+  })
+})
+
+describe("a refused session", () => {
+  const unauthorized = () => new FollowAPIError("Unauthorized", 401)
+
+  it("keeps a change until it is known whose session it is", async () => {
+    await launch("me")
+    requests.update.mockRejectedValueOnce(unauthorized())
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(60_000)
+    // Asking again and again would not help
+    expect(sent()).toHaveLength(1)
+
+    // The app asks whose session it is after such an answer. It is still this account's
+    signIn("me")
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([
+      { tab: "general", unreadOnly: true },
+      { tab: "general", unreadOnly: true },
+    ])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sent()).toHaveLength(2)
+  })
+
+  it("keeps a change that was refused while another one is still on its way", async () => {
+    await launch("me")
+    let answer: (value: object) => void = () => {}
+    requests.update.mockImplementation(({ tab }: { tab: string }) =>
+      tab === "general"
+        ? Promise.reject(unauthorized())
+        : new Promise((resolve) => {
+            answer = resolve
+          }),
+    )
+    app.general.setGeneralSetting("unreadOnly", true)
+    app.ui.setUISetting("colorScheme", "dark")
+    await vi.advanceTimersByTimeAsync(5000)
+
+    requests.update.mockReset().mockResolvedValue({ code: 0 })
+    signIn("me")
+    await vi.advanceTimersByTimeAsync(5000)
+    answer({ code: 0 })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+  })
+
+  it("keeps a change until the account signs in again", async () => {
+    await launch("me")
+    requests.update.mockRejectedValue(unauthorized())
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(5000)
+    signIn(null)
+    await vi.advanceTimersByTimeAsync(5000)
+    await launch(null)
+
+    requests.update.mockReset().mockResolvedValue({ code: 0 })
+    signIn("me")
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+  })
+
+  it("keeps a change when the settings cannot be loaded, which counts as not loaded", async () => {
+    await launch("me")
+    requests.update.mockRejectedValue(unauthorized())
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(5000)
+
+    requests.get.mockRejectedValue(unauthorized())
+    await expect(app.settingSyncQueue.syncLocal({ rethrow: true })).rejects.toThrow()
+    await app.settingSyncQueue.syncLocal()
+    expect(app.settingSyncQueue.queue).toHaveLength(1)
   })
 })
 
