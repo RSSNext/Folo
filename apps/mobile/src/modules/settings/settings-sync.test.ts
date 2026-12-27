@@ -114,6 +114,22 @@ const loadFromServer = (settings: Record<string, object>, updated = "2026-12-27T
   return app.settingSyncQueue.syncLocal()
 }
 
+/** A row of the change log: the tab as the server has it since then, by the server's clock. */
+const log = (
+  id: number,
+  tab: string,
+  payload: Record<string, unknown>,
+  updatedAt = "2026-12-26T12:00:00.000Z",
+) =>
+  app.settingSyncQueue.applyRemoteChange({
+    id,
+    model: "setting",
+    modelId: tab,
+    action: "U",
+    data: { payload, updatedAt },
+    createdAt: updatedAt,
+  })
+
 const rule = {
   id: "rule-1",
   enabled: true,
@@ -175,6 +191,22 @@ describe("a change that was not sent yet", () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     expect(sent()).toEqual([{ tab: "general", unreadOnly: true, dimRead: true }])
+  })
+
+  it("is sent as well when the change log is faster than the start of the app", async () => {
+    requests.update.mockRejectedValue(new Error("fetch failed: offline"))
+    await launch("me")
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(3000)
+
+    requests.update.mockReset().mockResolvedValue({ code: 0 })
+    await launch("me", {
+      before: () => log(101, "general", { unreadOnly: false, dimRead: true }),
+    })
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+    expect(app.general.getGeneralSettings()).toMatchObject({ unreadOnly: true, dimRead: true })
   })
 
   it("does not get in the way when it cannot be read", async () => {
@@ -293,6 +325,104 @@ describe("a change that the server refuses", () => {
       { tab: "general", actionLanguage: "" },
       { tab: "general", dimRead: true },
     ])
+  })
+})
+
+describe("changes from other devices", () => {
+  const answered = (lastSyncId: number) => ({ code: 0, lastSyncId })
+  const general = () => app.general.getGeneralSettings()
+
+  it("count as newer by their place in the log, however fast the clock of this one is", async () => {
+    await launch("me")
+    requests.update.mockResolvedValue(answered(101))
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(5000)
+
+    await log(101, "general", { unreadOnly: true })
+    expect(general().unreadOnly).toBe(true)
+    await log(102, "general", { unreadOnly: false })
+    expect(general().unreadOnly).toBe(false)
+  })
+
+  it("arrive although a setting of the device was changed after them", async () => {
+    await launch("me")
+    app.general.setGeneralSetting("language", "ja")
+    await log(101, "general", { unreadOnly: true })
+
+    expect(general()).toMatchObject({ language: "ja", unreadOnly: true })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([])
+  })
+
+  it("wait for an own change of the same setting, and only for that", async () => {
+    await launch("me")
+    let answer: (value: object) => void = () => {}
+    requests.update.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    app.general.setGeneralSetting("unreadOnly", true)
+    // Not sent yet, then on its way, then answered with an id that the log has not reached
+    await log(101, "general", { unreadOnly: false, dimRead: true })
+    expect(general()).toMatchObject({ unreadOnly: true, dimRead: true })
+    await vi.advanceTimersByTimeAsync(5000)
+    await log(102, "general", { unreadOnly: false, dimRead: false })
+    expect(general()).toMatchObject({ unreadOnly: true, dimRead: false })
+    answer(answered(104))
+    await vi.advanceTimersByTimeAsync(0)
+    await log(103, "general", { unreadOnly: false, dimRead: true })
+    expect(general()).toMatchObject({ unreadOnly: true, dimRead: true })
+
+    await log(104, "general", { unreadOnly: true, dimRead: true })
+    await log(105, "general", { unreadOnly: false, dimRead: true })
+    expect(general().unreadOnly).toBe(false)
+  })
+
+  it("count when the log brought them before the answer to an older own change", async () => {
+    await launch("me")
+    let answer: (value: object) => void = () => {}
+    requests.update.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    app.general.setGeneralSetting("unreadOnly", true)
+    await vi.advanceTimersByTimeAsync(5000)
+    await log(101, "general", { unreadOnly: true })
+    await log(102, "general", { unreadOnly: false })
+    expect(general().unreadOnly).toBe(true)
+
+    answer(answered(101))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(general().unreadOnly).toBe(false)
+  })
+
+  it("are not undone by a change of another setting of the same tab", async () => {
+    await launch("me")
+    app.ui.setUISetting("colorScheme", "dark")
+    await vi.advanceTimersByTimeAsync(5000)
+
+    // Not the tab as this device knows it, with keys that others may have changed since
+    expect(sent()).toEqual([{ tab: "appearance", colorScheme: "dark" }])
+    expect(requests.get).not.toHaveBeenCalled()
+  })
+
+  it("bring Spotlight rules, and leave them alone when they say nothing of them", async () => {
+    await launch("me")
+    const rules = () => app.spotlight.getSpotlightSettings().spotlights
+    app.spotlight.setSpotlightSetting("spotlights", [rule])
+    const changedAt = Date.now()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([
+      { tab: "appearance", spotlights: [rule], spotlightsUpdated: changedAt },
+    ])
+
+    await log(101, "appearance", { colorScheme: "dark" })
+    expect(rules()).toEqual([rule])
+    expect(app.ui.getUISettings().colorScheme).toBe("dark")
+    await log(102, "appearance", { spotlights: [{ ...rule, enabled: false }] })
+    expect(rules()).toEqual([{ ...rule, enabled: false }])
   })
 })
 
