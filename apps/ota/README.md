@@ -25,6 +25,33 @@ Desktop release modes:
 - `build`: publish direct installer assets only
 - `ota`: publish renderer OTA assets and direct installer assets together
 
+## Running on Node
+
+The same service also runs on Node, as one container with one volume. It has files instead of KV and R2, and a clock of its own instead of the cron trigger. `src/node/main.ts` is the entry, and the routes are the Worker's.
+
+```bash
+pnpm --filter @follow/ota build:node
+docker build --platform linux/amd64 -t folo-ota apps/ota
+docker run -d -p 3000:3000 -v folo-ota:/data --env-file ota.env folo-ota
+```
+
+| Variable                       | Use                                                                                                             |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `GITHUB_TOKEN`                 | Required. Any valid token, also one without any rights, as the releases are public. GitHub refuses a wrong one. |
+| `OTA_SYNC_TOKEN`               | Required. `POST /internal/sync` asks for it.                                                                    |
+| `OTA_CODE_SIGNING_PRIVATE_KEY` | Required. The PEM-encoded PKCS#8 private key. Its line breaks may be written as `\n`.                           |
+| `PUBLIC_ORIGIN`                | The address in the URLs of manifests, whatever host a request was sent to. Defaults to `https://ota.folo.is`.   |
+| `PORT`, `DATA_DIR`             | Default to `3000` and `/data`.                                                                                  |
+
+`GITHUB_OWNER`, `GITHUB_REPO` and `OTA_SYNC_TOKEN_HEADER` have the values of `cloudflare.config.ts` unless they are set.
+
+- **The volume needs no backup.** With an empty one, the first sync gets all releases from GitHub, about 200 MB. `GET /health` answers 503 until they are there, and so does everything else, as the service would otherwise tell every app that there is no update.
+- **A proxy in front** has to set `X-Folo-Client-Country` or `CF-IPCountry` to the country of the client, and drop what clients send under these names. `/policy` needs it for the App Store.
+- **Values are files** under `/data/kv`, named by their key as `encodeURIComponent` writes it. To roll back, overwrite the `latest%3A…` files as described below.
+- **Memory:** 30 MB at rest, 65 MB with a hundred clients at once, a third of them downloading 25 MB files, and up to 100 MB while it takes in new releases, above all the first time. Give the container 192 MB. With 96 MB it never gets through its first sync. What the kernel holds for connections counts as well, up to 4 MB for each slow client, so bound it: `--sysctl net.ipv4.tcp_wmem="4096 16384 262144" --sysctl net.ipv4.tcp_rmem="4096 131072 262144"`.
+
+The tests in `src/__tests__` run twice: against the Worker, and over HTTP against the service on Node with its files.
+
 ## Request Shape
 
 `/manifest`:
