@@ -53,8 +53,8 @@ export interface TransactionKind<P, R = unknown> {
    */
   syncIdOf?: (result: R) => number | undefined
   /**
-   * Upper bound for how long an acknowledged transaction keeps its overlays. It is the only
-   * release condition when the server returned no sync id or the sync engine is unavailable.
+   * Upper bound for how long an acknowledged transaction keeps its overlays when the sync engine
+   * is unavailable, as nothing else tells then that they are not needed any more.
    */
   ackGraceMs?: number
   /**
@@ -702,8 +702,10 @@ class TransactionQueue {
     // that rebase server data never see a moment in which the transaction is in neither.
     this.removeFromQueue(batch)
     if (keepsAcknowledged && !isOver) {
-      const expiresAt =
-        Date.now() + (awaitsSync ? SYNC_WAIT_MS : (definition.ackGraceMs ?? DEFAULT_ACK_GRACE_MS))
+      // The grace period is for when no change log is followed. If one is, there is nothing in it to
+      // wait for without an id, so the transaction ends as soon as it is persisted
+      const graceMs = willSyncEngineDeliver() ? 0 : (definition.ackGraceMs ?? DEFAULT_ACK_GRACE_MS)
+      const expiresAt = Date.now() + (awaitsSync ? SYNC_WAIT_MS : graceMs)
       for (const record of batch) {
         this.acknowledged.push({ record, expiresAt, syncId, awaitsSync })
       }

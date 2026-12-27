@@ -677,11 +677,14 @@ describe("transactionQueue", () => {
     })
   })
 
-  it("settles at once when the engine is already past the acknowledged sync id", async () => {
+  it.each([
+    { name: "the engine is already past the acknowledged sync id", lastSyncId: 42 },
+    { name: "there is no sync id, as the server logged nothing", lastSyncId: undefined },
+  ])("settles at once when $name", async ({ lastSyncId }) => {
     setSyncEngineActive(true)
     transactionQueue.markSynced(50)
     const kind = createCounterKind({
-      execute: vi.fn(async () => ({ lastSyncId: 42 })),
+      execute: vi.fn(async () => ({ lastSyncId })),
       syncIdOf: (result) => (result as { lastSyncId?: number }).lastSyncId,
     })
     const settled = vi.fn()

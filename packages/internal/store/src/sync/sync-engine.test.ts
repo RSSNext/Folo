@@ -979,6 +979,43 @@ describe("syncEngine", () => {
 
         expect(isStarred()).toBe(true)
       })
+
+      describe("that is taken back here, though the server has none any more", () => {
+        const unstar = createRequest()
+        /** What was stored last is there after the next start. */
+        const isStored = () =>
+          collectionUpsertManyMock.mock.invocationCallOrder.at(-1)! >
+          collectionDeleteManyMock.mock.invocationCallOrder.at(-1)!
+
+        beforeEach(async () => {
+          await request.answer(21)
+          await pull(row(21, true))
+          apiContext.provide({ collections: { delete: unstar.send } } as never)
+          await collectionSyncService.unstarEntry({ entryId: "entry1" })
+          void transactionQueue.flush()
+          // An earlier try has done it, but its answer was lost
+          await pull(row(22, false))
+          return unstar.end
+        })
+
+        it("is there once another device gives it again", async () => {
+          await unstar.answer()
+          expect(isStarred()).toBe(false)
+
+          await pull(row(23, true))
+          expect(isStarred()).toBe(true)
+          expect(isStored()).toBe(true)
+        })
+
+        it("is there as well if the log brings that before the answer", async () => {
+          await pull(row(23, true))
+          expect(isStarred()).toBe(false)
+
+          await unstar.answer()
+          expect(isStarred()).toBe(true)
+          expect(isStored()).toBe(true)
+        })
+      })
     })
 
     describe("a change of what is followed", () => {
