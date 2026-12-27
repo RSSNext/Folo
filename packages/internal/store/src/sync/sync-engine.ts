@@ -28,6 +28,7 @@ import { whoami } from "../modules/user/getters"
 import { useUserStore } from "../modules/user/store"
 import { apiMorph } from "../morph/api"
 import { getSyncModelHandler, getSyncModelHandlers } from "./model-registry"
+import { getServerNow } from "./server-clock"
 import { registerSyncEngine, setSyncEngineActive, setSyncEngineBootstrapping } from "./sync-status"
 import { isNavigatorOnline, transactionQueue } from "./transaction-queue"
 import type {
@@ -77,6 +78,8 @@ const MAX_PAGES_PER_PULL = 20
  * half to two hours. After this time the log does not tell whether something came meanwhile.
  */
 const UNLOGGED_ENTRIES_AFTER_MS = 60 * 60_000
+/** Times of the server are named to the second, and by more than one machine. */
+const CLOCK_TOLERANCE_MS = 2000
 
 export type SyncPullReason = "launch" | "resume" | "interval" | "ack" | "manual"
 
@@ -108,6 +111,15 @@ const createPullSummary = (): PullSummary => ({
   pendingUnreadDeltas: {},
   pendingDirtyFeedIds: new Set(),
 })
+
+/**
+ * Whether what was noted at a time is less than so long ago. A time in the future counts as long
+ * ago: somebody has set the clock back since, and it can take days until it has caught up.
+ */
+const isRecent = (time: number, durationMs: number, now = Date.now()) => {
+  const passed = now - time
+  return passed > -CLOCK_TOLERANCE_MS && passed < durationMs
+}
 
 const isNewEntriesAction = (action: SyncAction) =>
   action.model === "timeline" && action.action === "N"
@@ -146,7 +158,7 @@ class SyncEngine implements Resetable {
   private pendingNewestEntryAt = 0
   /** Any list can have new entries that were not logged, as nobody asked for changes for long. */
   private hasUnloggedEntries = false
-  /** When the change log was fetched last in this session */
+  /** When the change log was fetched last in this session, by the clock of the server */
   private lastFetchedAt = 0
   private pulling: Promise<void> | null = null
   private applyingPage: Promise<void> | null = null
@@ -198,7 +210,7 @@ class SyncEngine implements Resetable {
   /** The network or the app came back: pull as soon as possible, unless that was just done. */
   resume() {
     // Coming back fires more than one event (focus, visibility); one pull covers them.
-    const isFresh = Date.now() - this.lastPullFinishedAt < FRESH_PULL_WINDOW_MS
+    const isFresh = isRecent(this.lastPullFinishedAt, FRESH_PULL_WINDOW_MS)
     if (this.pulling) {
       void this.pull("resume")
     } else if (this.hasPulled && isFresh) {
@@ -271,7 +283,7 @@ class SyncEngine implements Resetable {
    */
   async ensureSynced(): Promise<boolean> {
     if (this.unavailable || !whoami()) return false
-    if (this.pulling || Date.now() - this.lastPullFinishedAt > FRESH_PULL_WINDOW_MS) {
+    if (this.pulling || !isRecent(this.lastPullFinishedAt, FRESH_PULL_WINDOW_MS)) {
       await this.pull("manual")
     }
     return !this.unavailable && this.lastSyncId !== null
@@ -294,7 +306,7 @@ class SyncEngine implements Resetable {
    * minute: the usual cause is a list that is simply ahead of the next pull.
    */
   async requestUnreadCalibration() {
-    if (Date.now() - this.unreadCalibratedAt < REQUESTED_CALIBRATION_MIN_INTERVAL_MS) return
+    if (isRecent(this.unreadCalibratedAt, REQUESTED_CALIBRATION_MIN_INTERVAL_MS)) return
     await this.calibrateUnread()
   }
 
@@ -487,9 +499,9 @@ class SyncEngine implements Resetable {
   }
 
   private noteFetch() {
-    const now = Date.now()
+    const now = getServerNow()
     this.hasUnloggedEntries ||=
-      this.lastFetchedAt > 0 && now - this.lastFetchedAt > UNLOGGED_ENTRIES_AFTER_MS
+      this.lastFetchedAt > 0 && !isRecent(this.lastFetchedAt, UNLOGGED_ENTRIES_AFTER_MS, now)
     this.lastFetchedAt = now
   }
 
@@ -523,11 +535,13 @@ class SyncEngine implements Resetable {
   }
 
   private async finishPull(summary: PullSummary) {
-    const now = Date.now()
-    if (summary.refreshUnread || now - this.unreadCalibratedAt > UNREAD_CALIBRATION_INTERVAL_MS) {
+    if (
+      summary.refreshUnread ||
+      !isRecent(this.unreadCalibratedAt, UNREAD_CALIBRATION_INTERVAL_MS)
+    ) {
       await this.calibrateUnread()
     }
-    if (now - this.subscriptionsCalibratedAt > SUBSCRIPTIONS_CALIBRATION_INTERVAL_MS) {
+    if (!isRecent(this.subscriptionsCalibratedAt, SUBSCRIPTIONS_CALIBRATION_INTERVAL_MS)) {
       await this.calibrateSubscriptions()
     }
 

@@ -18,6 +18,7 @@ import { useUserStore } from "../modules/user/store"
 import type { FollowAPI } from "../types"
 import { clearAccountInSession, startSessionCheck } from "./account"
 import { registerSyncModel } from "./model-registry"
+import { trackServerTime } from "./server-clock"
 import { syncEngine } from "./sync-engine"
 import { isSyncEngineActive } from "./sync-status"
 import { transactionQueue } from "./transaction-queue"
@@ -2151,6 +2152,70 @@ describe("syncEngine", () => {
     expect(bootstrap).toHaveBeenCalledTimes(2)
     expect(syncMetaStore.get("bootstrapped:widget")).toBe("1")
     unregister()
+  })
+
+  describe("after somebody has set the clock of the device back", () => {
+    const HOUR = 60 * 60_000
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() })
+      seedCursor(150)
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 150 }))
+      await syncEngine.pull("interval")
+      deltaMock.mockClear()
+      return () => {
+        vi.useRealTimers()
+      }
+    })
+    const setClock = (by: number) => vi.setSystemTime(Date.now() + by)
+
+    it.each([
+      { name: "on a return", ask: () => syncEngine.resume() },
+      { name: "for who needs them", ask: () => void syncEngine.ensureSynced() },
+    ])("asks for changes $name, although it was just done by the clock", async ({ ask }) => {
+      setClock(-24 * HOUR)
+      ask()
+      await vi.waitFor(() => expect(deltaMock).toHaveBeenCalledTimes(1))
+    })
+
+    it("counts what is unread once, instead of when the clock has caught up", async () => {
+      readsGetMock.mockClear()
+      setClock(-24 * HOUR)
+      await syncEngine.pull("interval")
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+      await syncEngine.pull("interval")
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("has the lists asked for that may lack entries which the server did not log", async () => {
+      setClock(-24 * HOUR)
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith({})
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("goes by that of the server, if its answers name the time", async () => {
+      let answer!: (ctx: { response: Response }) => Response
+      trackServerTime({ addResponseInterceptor: (interceptor) => (answer = interceptor) })
+      let serverTime = Date.now()
+      deltaMock.mockImplementation(async () => {
+        const date = new Date(serverTime).toUTCString()
+        answer({ response: new Response(null, { headers: { date } }) })
+        return deltaResponse([], { lastSyncId: 150 })
+      })
+      const comeBackAfter = async (time: number, clockMovesBy: number) => {
+        serverTime += time
+        setClock(clockMovesBy)
+        await syncEngine.pull("resume")
+      }
+      await syncEngine.pull("resume")
+      await comeBackAfter(HOUR / 2, -24 * HOUR)
+      await comeBackAfter(HOUR / 2, 24 * HOUR)
+      expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+      await comeBackAfter(1.5 * HOUR, HOUR / 2)
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith({})
+    })
   })
 
   describe("new entries for the lists on the screen", () => {
