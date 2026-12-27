@@ -1,31 +1,8 @@
 import { fileURLToPath } from 'node:url'
 
 import vinext from 'vinext'
-import type { Plugin, PluginOption, RunnableDevEnvironment } from 'vite'
+import type { Plugin, RunnableDevEnvironment } from 'vite'
 import { defineConfig } from 'vite'
-
-/**
- * vinext takes a cloudflare.config.ts for the sign of a Worker and refuses to build without the
- * Cloudflare plugin. This site runs no code there: cf only uploads the exported files (see
- * cloudflare.config.ts). The check is the last thing the hook does, so nothing else is skipped.
- */
-const withoutWorkerCheck = (plugin: PluginOption): PluginOption => {
-  const { configResolved } = (plugin ?? {}) as Plugin
-  if (typeof configResolved !== 'function') return plugin
-
-  return {
-    ...(plugin as Plugin),
-    async configResolved(config) {
-      try {
-        await configResolved.call(this, config)
-      } catch (error) {
-        const { message } = error as Error
-        if (!message.startsWith('[vinext] Missing @cloudflare/vite-plugin'))
-          throw error
-      }
-    },
-  }
-}
 
 /**
  * For `vinext dev`: in this workspace the RSC plugin has a copy of Vite of its own, and takes the
@@ -42,10 +19,7 @@ const environmentRunner: Plugin = {
 }
 
 export default defineConfig({
-  plugins: [
-    ...vinext().map((plugin) => withoutWorkerCheck(plugin)),
-    environmentRunner,
-  ],
+  plugins: [vinext(), environmentRunner],
   environments: {
     // For `vinext dev`: a CommonJS package behind `ai` that only Node itself can load
     ssr: { resolve: { external: ['@vercel/oidc'] } },
