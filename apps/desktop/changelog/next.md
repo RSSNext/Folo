@@ -1,27 +1,28 @@
 # What's new in vNEXT_VERSION
 
-## Shiny new things
-
-- When your plan stops an action, a dialog says which limit was reached and which plan lifts it, and opens the plan page with that plan selected
-- Free accounts in the AI translation trial get the articles they open translated, two a day; it is on by default and can be turned off in Settings → General
-- Feed details tell free accounts when the free plan updates a feed only every 12 hours, with a link to faster updates
-
 ## Improvements
 
-- The plan page shows each plan's feed refresh range (Basic every 2–6 hours, Plus and Pro every 1–2 hours), the trial you can still start, and an unpaid renewal with its invoice
-- Plan links from emails and the onboarding feed open the plan page in the app
-- Cookies are now encrypted with a key kept by the system keychain
-- Removed the AI onboarding chat
+- Unfollow, edit, move and rename feeds and categories without a connection; the changes are sent when it is back
+- When a change can't be saved, the app says so and undoes it, also for categories
+- The web app loads faster: browsers no longer need a second round trip for every request
+- When an RSSHub instance can't be added, the message says why and what to check
+- The notice about used-up AI summaries opens the plan that lifts the limit
 
 ## No longer broken
 
-- Article content can no longer inject markup through embedded style elements
-- Fixed other tabs staying blank after Rebuild Database or signing out
-- Fixed dollar signs in custom integration values being changed
-- Fixed links in plain text taking the punctuation after the URL, such as Chinese commas
-- Fixed podcast durations sent as plain seconds, such as "4000", showing the wrong length
-- Fixed images that fail to load on the free plan not trying another source
+- "Mark Above as Read" and "Mark Below as Read" leave entries unread that arrived after the list was loaded, and no longer skip entries published at the same time
+- Selecting "Custom Filters" again in an action rule keeps its conditions
+- Marking Articles as read no longer shows inbox mails as read
+- Read marks and stars changed on two devices at about the same time no longer end up wrong
+- Unread counts no longer jump back after a refresh, and a feed you unfollow keeps its count if one of your lists has it
+- New entries no longer push into the list you are reading; they appear when you come back to the window, also after hours away
+- Deleting or moving one of your lists can no longer stop halfway, and a lost connection no longer makes a second list
+- Feeds moved to another view and stars from other devices show up in lists that were open before
+- Fixed feeds without a folder missing from the sidebar after an import
+- Fixed the unread total leaving out inbox mails after signing in
+- Fixed the plan dialog not naming the limit you reached
+- Fixed counts just below a million showing as 1000.0K
 
 ## Thanks
 
-Special thanks to volunteer contributors @bardrop, @Dev-next-gen and @JayPokale for their valuable contributions
+Special thanks to volunteer contributors @farisbasha and @zealous1 for their valuable contributions

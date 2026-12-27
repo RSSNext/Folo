@@ -1,15 +1,19 @@
 import { t } from "i18next"
+import { useEffect } from "react"
 import { Alert } from "react-native"
 
-// Modal screens whose form has edits that leaving would drop, by route id
+// Screens with edits that leaving would drop, by route id
 const screensWithUnsavedChanges = new Set<string>()
 
-export const setScreenHasUnsavedChanges = (screenId: string, hasUnsavedChanges: boolean) => {
-  if (hasUnsavedChanges) {
+/** Lets the Android back button ask before it leaves the screen, as its header button does */
+export const useScreenHasUnsavedChanges = (screenId: string, hasUnsavedChanges: boolean) => {
+  useEffect(() => {
+    if (!hasUnsavedChanges) return
     screensWithUnsavedChanges.add(screenId)
-  } else {
-    screensWithUnsavedChanges.delete(screenId)
-  }
+    return () => {
+      screensWithUnsavedChanges.delete(screenId)
+    }
+  }, [hasUnsavedChanges, screenId])
 }
 
 export const screenHasUnsavedChanges = (screenId: string) => screensWithUnsavedChanges.has(screenId)

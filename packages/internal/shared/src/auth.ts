@@ -91,9 +91,9 @@ export class Auth {
       baseURL: `${this.options.apiURL}/better-auth`,
       plugins,
       fetchOptions: {
+        // Not with `cache: "no-store"`, or Chrome asks before every request whether it may send it
         ...this.options.fetchOptions,
         credentials: "include",
-        cache: "no-store",
         onRequest: (context) => {
           const referralCode = localStorage.getItem(getStorageNS("referral-code"))
           if (referralCode) {

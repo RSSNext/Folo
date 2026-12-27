@@ -30,19 +30,15 @@ export const useDeleteSubscription = ({ onSuccess }: { onSuccess?: () => void } 
 
       if (!subscription) return
 
-      // Awaited so a failed request reaches onError; the store rolls the unfollow back
       const [feed] = await subscriptionSyncService.unsubscribe([
         subscription.feedId,
         subscription.listId,
       ])
-      // Already applied locally; only servers without a change log need the full list.
-      void subscriptionSyncService.refresh()
-
       if (!feed) return
 
       const undo = async () => {
         try {
-          await subscriptionSyncService.subscribe({
+          await subscriptionSyncService.undoUnsubscribe({
             url: feed.type === "feed" ? feed.url : undefined,
             listId: feed.type === "list" ? feed.id : undefined,
             view: subscription.view,

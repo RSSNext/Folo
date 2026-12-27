@@ -127,14 +127,14 @@ const FilterSection: React.FC<{
           label={t("actions.action_card.all")}
           selected={!hasCustomFilters}
           onPress={() => {
-            actionActions.toggleRuleFilter(index)
+            actionActions.setRuleFilter(index, "all")
           }}
         />
         <GroupedInsetListActionCellRadio
           label={t("actions.action_card.custom_filters")}
           selected={hasCustomFilters}
           onPress={() => {
-            actionActions.toggleRuleFilter(index)
+            actionActions.setRuleFilter(index, "custom")
           }}
         />
       </GroupedInsetListCard>

@@ -2,16 +2,47 @@ import type { SummarySchema } from "@follow/database/schemas/types"
 import { summaryService } from "@follow/database/services/summary"
 import type { SupportedActionLanguage } from "@follow/shared"
 import { toApiSupportedActionLanguage } from "@follow/shared"
+import type { UpgradeRequirement } from "@follow/utils/upgrade"
+import { AI_NO_ACCESS_ERROR_CODE, getUpgradeRequirement } from "@follow/utils/upgrade"
+import { FollowAPIError } from "@follow-app/client-sdk"
 
 import { api } from "../../context"
 import type { Hydratable, Resetable } from "../../lib/base"
 import { createImmerSetter, createTransaction, createZustandStore } from "../../lib/helper"
 import { getEntry } from "../entry/getter"
+import { useUserStore } from "../user/store"
 import { SummaryGeneratingStatus } from "./enum"
 import type { StatusID } from "./utils"
 import { getGenerateSummaryStatusId } from "./utils"
 
 type SummaryModel = Omit<SummarySchema, "createdAt">
+
+const SUMMARY_DAILY_LIMIT = "MAX_AI_ENTRY_SUMMARY_PER_DAY"
+
+/**
+ * The day an account's daily summary quota ran out, and the plan it ran out on. The server counts
+ * summaries per UTC day, so until the day ends every summary the account asks for is refused too:
+ * the desktop's AI panel asks for one for each article opened.
+ */
+export interface SummaryLimit {
+  /** The UTC day, such as 2026-12-14 */
+  day: string
+  role: string | null
+  requirement: UpgradeRequirement
+}
+
+const utcDay = (now = new Date()) => now.toISOString().slice(0, 10)
+
+/**
+ * The daily quota a refused summary ran into. The summary route refuses only for it, and the SDK
+ * keeps only the body's `data`, so the limit's name is often missing from the error.
+ */
+const getSummaryQuotaRefusal = (error: unknown): UpgradeRequirement | null => {
+  const requirement = getUpgradeRequirement(error)
+  if (!requirement || requirement.code === AI_NO_ACCESS_ERROR_CODE) return null
+  if (requirement.feature && requirement.feature !== SUMMARY_DAILY_LIMIT) return null
+  return { ...requirement, feature: SUMMARY_DAILY_LIMIT }
+}
 
 interface SummaryData {
   summary: string
@@ -27,12 +58,15 @@ interface SummaryState {
   data: Record<string, Partial<Record<SupportedActionLanguage, SummaryData>>>
 
   generatingStatus: Record<StatusID, SummaryGeneratingStatus>
+
+  limit: SummaryLimit | null
 }
 const emptyDataSet: Record<string, Partial<Record<SupportedActionLanguage, SummaryData>>> = {}
 
 export const useSummaryStore = createZustandStore<SummaryState>("summary")(() => ({
   data: emptyDataSet,
   generatingStatus: {},
+  limit: null,
 }))
 
 const get = useSummaryStore.getState
@@ -87,6 +121,7 @@ class SummaryActions implements Resetable, Hydratable {
       set({
         data: emptyDataSet,
         generatingStatus: {},
+        limit: null,
       })
     })
     tx.persist(() => {
@@ -98,6 +133,28 @@ class SummaryActions implements Resetable, Hydratable {
 }
 
 export const summaryActions = new SummaryActions()
+
+/** The apps restore an account's limit across reloads, and clear it with null */
+export const setSummaryLimit = (limit: SummaryLimit | null) => {
+  set({ limit })
+}
+
+/** The limit that still holds: the same UTC day, and the plan the account is still on */
+export const getActiveSummaryLimit = (now = new Date()) => {
+  const { limit } = get()
+  if (!limit || limit.day !== utcDay(now)) return null
+  return limit.role === useUserStore.getState().role ? limit : null
+}
+
+/** The refusal the server would answer, for the upgrade prompts that read it from the error */
+const createSummaryLimitError = ({ requirement }: SummaryLimit) =>
+  new FollowAPIError("Daily AI summary quota exceeded", 402, undefined, {
+    code: requirement.code,
+    action: "upgrade",
+    feature: SUMMARY_DAILY_LIMIT,
+    limitValue: requirement.limitValue,
+    role: requirement.role,
+  })
 
 class SummarySyncService {
   private pendingPromises: Record<StatusID, Promise<string | null>> = {}
@@ -126,6 +183,10 @@ class SummarySyncService {
     const statusID = getGenerateSummaryStatusId(entryId, actionLanguage, target)
     if (state.generatingStatus[statusID] === SummaryGeneratingStatus.Pending)
       return this.pendingPromises[statusID] || null
+
+    // The server refuses every summary until the day ends, so asking would only add a refusal
+    const limit = getActiveSummaryLimit()
+    if (limit) throw createSummaryLimitError(limit)
 
     immerSet((state) => {
       state.generatingStatus[statusID] = SummaryGeneratingStatus.Pending
@@ -171,8 +232,12 @@ class SummarySyncService {
         return generatedSummary
       })
       .catch((error) => {
+        const requirement = getSummaryQuotaRefusal(error)
         immerSet((state) => {
           state.generatingStatus[statusID] = SummaryGeneratingStatus.Error
+          if (requirement) {
+            state.limit = { day: utcDay(), role: useUserStore.getState().role, requirement }
+          }
         })
 
         throw error

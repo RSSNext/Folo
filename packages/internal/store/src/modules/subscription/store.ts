@@ -2,6 +2,7 @@ import { FeedViewType } from "@follow/constants"
 import { SubscriptionService } from "@follow/database/services/subscription"
 import { tracker } from "@follow/tracker"
 import type { WithLastSyncId } from "@follow-app/client-sdk"
+import { FollowAPIError } from "@follow-app/client-sdk"
 import { omit } from "es-toolkit"
 import { t } from "i18next"
 
@@ -10,44 +11,38 @@ import type { Hydratable, Resetable } from "../../lib/base"
 import { createImmerSetter, createTransaction, createZustandStore } from "../../lib/helper"
 import { apiMorph } from "../../morph/api"
 import { dbStoreMorph } from "../../morph/db-store"
-import { buildSubscriptionDbId, storeDbMorph } from "../../morph/store-db"
+import { storeDbMorph } from "../../morph/store-db"
 import {
-  isSubscriptionOverlayKey,
-  parseOverlayKey,
-  subscriptionOverlayKey,
-} from "../../sync/overlay-keys"
-import { catchUpThroughEngine, ensureSyncedThroughEngine } from "../../sync/sync-status"
-import type { AcknowledgedChangeKind } from "../../sync/transaction-queue"
-import { transactionQueue } from "../../sync/transaction-queue"
+  catchUpThroughEngine,
+  ensureSyncedThroughEngine,
+  isSyncEngineActive,
+  willSyncEngineDeliver,
+} from "../../sync/sync-status"
+import type {
+  AcknowledgedChangeKind,
+  TransactionKind,
+  TransactionPersistContext,
+  TransactionRecord,
+} from "../../sync/transaction-queue"
+import {
+  classifyTransactionError,
+  defineTransactionKind,
+  transactionQueue,
+} from "../../sync/transaction-queue"
 import { invalidateEntriesQuery } from "../entry/hooks"
 import { getFeedById, getFeedServerId } from "../feed/getter"
 import { feedActions } from "../feed/store"
 import { inboxActions } from "../inbox/store"
-import { getListById } from "../list/getters"
+import { getListById, getListFeedIds } from "../list/getters"
 import { listActions } from "../list/store"
 import { unreadActions } from "../unread/store"
 import { whoami } from "../user/getters"
 import { getCategoryFeedIds } from "./getter"
-import type { SubscriptionForm, SubscriptionModel } from "./types"
-import { getDefaultCategory, getSubscriptionDBId, getSubscriptionStoreId } from "./utils"
+import type { SubscriptionForm, SubscriptionModel, SubscriptionRows } from "./types"
+import { getSubscriptionDBId, getSubscriptionStoreId } from "./utils"
 
 type FeedId = string
 type ListId = string
-
-/** Enough for a delta pull; a slow network does not hold a rename back for longer. */
-const CATCH_UP_BEFORE_RENAME_MS = 2000
-
-/** Pull the change log, but give up waiting for it after a moment. */
-const catchUpBeforeRename = async () => {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  await Promise.race([
-    catchUpThroughEngine(0),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(() => resolve(), CATCH_UP_BEFORE_RENAME_MS)
-    }),
-  ])
-  clearTimeout(timer)
-}
 
 export interface SubscriptionState {
   /**
@@ -100,21 +95,6 @@ const defaultState: SubscriptionState = {
   categoryOpenStateByView: { ...emptyCategoryOpenStateByView },
 }
 
-// The All view merges same-named folders across views, so a folder changed there also changes the
-// categories of every view its feeds belong to
-const getCategoryViews = (
-  state: Pick<SubscriptionState, "data">,
-  feedIds: string[],
-  view: FeedViewType,
-) => {
-  const views = new Set<FeedViewType>([view])
-  for (const feedId of feedIds) {
-    const subscription = state.data[feedId]
-    if (subscription) views.add(subscription.view)
-  }
-  return views
-}
-
 const invalidateViews = (...views: (FeedViewType | undefined)[]) => {
   const viewSet = new Set<FeedViewType>()
 
@@ -139,26 +119,74 @@ const get = useSubscriptionStore.getState
 
 const immerSet = createImmerSetter(useSubscriptionStore)
 
-// Feeds followed only through an unfollowed list no longer count as unread
-const clearUnreadOfFeedsOnlyInLists = (unfollowedLists: SubscriptionModel[]) => {
-  if (unfollowedLists.length === 0) return
-  const stillFollowed = new Set<string>()
-  for (const subscription of Object.values(get().data)) {
-    if (subscription.feedId) stillFollowed.add(subscription.feedId)
-    if (subscription.listId) {
-      for (const feedId of getListById(subscription.listId)?.feedIds ?? []) {
-        stillFollowed.add(feedId)
+/** What is followed: a feed itself, or the feeds of a list */
+type FollowedIds = Pick<SubscriptionModel, "feedId" | "listId">
+
+const getFeedIds = ({ feedId, listId }: FollowedIds) =>
+  feedId ? [feedId] : listId ? (getListFeedIds(listId) ?? []) : []
+
+/**
+ * The feeds of what was unfollowed, but for those that a followed list has as well, or that are
+ * followed besides the list: the server goes on counting their entries.
+ */
+const getEndedFeedIds = (unfollowed: FollowedIds[]) => {
+  const followedIds = new Set(Object.values(get().data).flatMap(getFeedIds))
+  return unfollowed.flatMap(getFeedIds).filter((feedId) => !followedIds.has(feedId))
+}
+
+/**
+ * The feeds that ended with what was unfollowed no longer count as unread.
+ *
+ * Returns whether that were all of them. Some entries of a feed that is still followed may have
+ * come with the ended subscription alone, and are gone with it. Only a recount can tell.
+ */
+export const clearUnreadOfUnfollowed = async (unfollowed: FollowedIds[]) => {
+  const endedIds = getEndedFeedIds(unfollowed)
+  await Promise.all(endedIds.map((feedId) => unreadActions.updateById(feedId, 0)))
+  return endedIds.length === unfollowed.flatMap(getFeedIds).length
+}
+
+const getIndexByView = (state: SubscriptionState, { type }: SubscriptionModel) =>
+  type === "feed" ? state.feedIdByView : type === "list" ? state.listIdByView : undefined
+
+/** Replace subscriptions in memory, and keep the sets by view and category in step. */
+const setInSession = (rows: SubscriptionRows) => {
+  const { data: previous } = get()
+  const changed = [...rows].filter(([id, next]) => next !== (previous[id] ?? null))
+  if (changed.length === 0) return
+
+  const data = { ...previous }
+  for (const [id, next] of changed) {
+    if (next) data[id] = next
+    else delete data[id]
+  }
+
+  immerSet((draft) => {
+    draft.data = data
+    /** One of the subscriptions that left a category, for each of these */
+    const left = new Map<string, SubscriptionModel>()
+    for (const [id, next] of changed) {
+      const current = previous[id]
+      if (current && current.view !== next?.view) {
+        getIndexByView(draft, current)?.[current.view]?.delete(id)
+      }
+      if (current && !next) {
+        getIndexByView(draft, current)?.[FeedViewType.All]?.delete(id)
+        draft.subscriptionIdSet.delete(getSubscriptionDBId(current))
+      }
+      if (current && (current.category !== next?.category || current.view !== next?.view)) {
+        left.set(`${current.view}/${current.category}`, current)
+      }
+      if (next) {
+        const indexByView = getIndexByView(draft, next)
+        indexByView?.[next.view]?.add(id)
+        indexByView?.[FeedViewType.All]?.add(id)
+        draft.subscriptionIdSet.add(getSubscriptionDBId(next))
+        if (next.type === "feed" && next.category) draft.categories[next.view]?.add(next.category)
       }
     }
-  }
-  for (const list of unfollowedLists) {
-    if (!list.listId) continue
-    for (const feedId of getListById(list.listId)?.feedIds ?? []) {
-      if (!stillFollowed.has(feedId)) {
-        unreadActions.updateById(feedId, 0)
-      }
-    }
-  }
+    for (const { category, view } of left.values()) dropUnusedCategory(draft, category, view)
+  })
 }
 
 /**
@@ -192,27 +220,18 @@ const KNOWN_VIEWS = new Set<number>(
 const isKnownView = (view: unknown): view is FeedViewType =>
   typeof view === "number" && KNOWN_VIEWS.has(view)
 
-// Put back subscriptions whose unfollow the server refused
-const restoreInSession = (subscriptions: SubscriptionModel[]) => {
-  immerSet((draft) => {
-    for (const subscription of subscriptions) {
-      draft.data[getSubscriptionStoreId(subscription)] = subscription
-
-      draft.subscriptionIdSet.add(getSubscriptionDBId(subscription))
-      if (subscription.feedId) {
-        draft.feedIdByView[subscription.view]!.add(subscription.feedId)
-        draft.feedIdByView[FeedViewType.All]!.add(subscription.feedId)
-      }
-      if (subscription.listId) {
-        draft.listIdByView[subscription.view]!.add(subscription.listId)
-        draft.listIdByView[FeedViewType.All]!.add(subscription.listId)
-      }
-      if (subscription.category) {
-        draft.categories[subscription.view]!.add(subscription.category)
-        draft.categories[FeedViewType.All]!.add(subscription.category)
-      }
+const toRows = (subscriptions: SubscriptionModel[]): SubscriptionRows => {
+  const rows: SubscriptionRows = new Map()
+  for (const subscription of subscriptions) {
+    if (isKnownView(subscription.view)) {
+      rows.set(getSubscriptionStoreId(subscription), subscription)
+    } else {
+      console.warn(
+        `[subscription] Skipped ${getSubscriptionStoreId(subscription)} in unknown view ${subscription.view}`,
+      )
     }
-  })
+  }
+  return rows
 }
 
 type EditableSubscriptionField = "view" | "category" | "isPrivate" | "hideFromTimeline" | "title"
@@ -235,220 +254,339 @@ const editableSubscriptionFields: Record<
 /**
  * The fields an edit really changes. A form fills every field from the local copy, which can
  * be a pull behind an edit made on another device, so sending the fields the user left alone
- * would write their old values back over that edit.
+ * would write their old values back over that edit. What a form does not have is `undefined`.
  */
 export const getSubscriptionChanges = (current: SubscriptionModel, next: SubscriptionModel) => {
   const changes: Partial<Record<EditableSubscriptionField, unknown>> = {}
   for (const field of Object.keys(editableSubscriptionFields) as EditableSubscriptionField[]) {
     const normalize = editableSubscriptionFields[field]
-    if (normalize(next[field]) !== normalize(current[field])) {
+    if (next[field] !== undefined && normalize(next[field]) !== normalize(current[field])) {
       changes[field] = next[field]
     }
   }
   return changes as Partial<Pick<SubscriptionModel, EditableSubscriptionField>>
 }
 
-/** A follow or unfollow of a feed or list that the server confirmed to this device. */
-export interface ConfirmedSubscriptionChange {
-  /** The followed subscription, or null once it was unfollowed */
-  subscription: SubscriptionModel | null
-  /** The change-log id of the change, when the server named it */
-  syncId?: number
+// ---------------------------------------------------------------------------
+// Changes of this device
+// ---------------------------------------------------------------------------
+
+const changeRows = (
+  rows: SubscriptionRows,
+  ids: Iterable<string>,
+  changes: Partial<SubscriptionModel>,
+) => {
+  for (const id of ids) {
+    const subscription = rows.get(id)
+    if (subscription) rows.set(id, { ...subscription, ...changes })
+  }
 }
 
-interface ConfirmedSubscriptionChanges {
-  /** Keyed by feed id or list id */
-  changes: Array<{ id: string; subscription: SubscriptionModel | null }>
-  syncId?: number
+interface ChangePayload {
+  /** The views that have other entries once the server has the change */
+  views: FeedViewType[]
 }
 
 /**
- * The change log and the subscription list are served from replicas that lag behind the
- * response of a follow or unfollow, so for a moment they still describe the state before it.
- * The confirmed change wins over them until the sync engine has applied its sync id.
+ * A change to what is followed, which is shown at once, kept until the server has answered, and
+ * sent in one order with all other changes. The callbacks add to what all of them do.
  */
-const confirmedSubscriptionChangeKind: AcknowledgedChangeKind<ConfirmedSubscriptionChanges> = {
-  kind: "subscriptions.confirmed",
-  overlays: ({ changes, syncId }) =>
-    changes.map(({ id, subscription }) => ({
-      key: subscriptionOverlayKey(id),
-      value: { subscription, syncId } satisfies ConfirmedSubscriptionChange,
-    })),
+const defineSubscriptionChange = <P extends ChangePayload>({
+  send,
+  onAcknowledged,
+  isByName,
+  ...change
+}: Pick<TransactionKind<P>, "kind" | "rebaseSubscriptions" | "rebaseUnread" | "isSilentRejection"> &
+  Partial<Pick<TransactionKind<P>, "apply" | "rollback">> & {
+    send: (payload: P) => Promise<WithLastSyncId>
+    onAcknowledged?: (payload: P) => Promise<unknown>
+    /** It covers whatever has a name at the server, so what it did is for the change log to tell. */
+    isByName?: (payload: P) => boolean
+  }) => {
+  const finish = async (payload: P, isInLog: boolean) => {
+    if (isInLog || (isByName?.(payload) && willSyncEngineDeliver())) releaseChanges()
+    else await subscriptionActions.commitChange(change, payload)
+    await onAcknowledged?.(payload)
+    invalidateViews(...payload.views)
+  }
+  const definition = {
+    ...change,
+    apply(payload: P) {
+      subscriptionActions.showChanges()
+      change.apply?.(payload)
+    },
+    rollback(payload: P) {
+      subscriptionActions.showChanges()
+      return change.rollback?.(payload)
+    },
+    execute: ([payload]: P[]) => send(payload!),
+    syncIdOf: ({ lastSyncId }: WithLastSyncId) => lastSyncId,
+    persist: ([payload]: P[], _answer: WithLastSyncId, { isInLog }: TransactionPersistContext) =>
+      finish(payload!, isInLog),
+    canBeGivenUp: true,
+  }
+  defineTransactionKind<P, WithLastSyncId>(definition)
+  return { ...definition, finish }
 }
 
-const trackConfirmedChanges = (
-  changes: ConfirmedSubscriptionChanges["changes"],
-  response: WithLastSyncId,
+/** Changes of this device are over, and what the server says counts again. */
+const releaseChanges = () => {
+  subscriptionActions.releaseChanges()
+  unreadActions.syncDisplayedCounts()
+}
+
+/** The server made such a change with its answer to another request. */
+const acknowledge = async <P extends ChangePayload>(
+  change: ReturnType<typeof defineSubscriptionChange<P>>,
+  payload: P,
+  { lastSyncId }: WithLastSyncId,
 ) => {
-  if (changes.length === 0) return
-  const syncId = response.lastSyncId
-  transactionQueue.trackAcknowledged(confirmedSubscriptionChangeKind, { changes, syncId }, syncId)
+  const isInLog = await transactionQueue.isInLog(lastSyncId)
+  transactionQueue.trackAcknowledged(change, payload, lastSyncId)
+  change.apply(payload)
+  await change.finish(payload, isInLog)
 }
 
-/** The confirmed follow or unfollow of a feed or list that the change log has not caught up with. */
-export const getConfirmedSubscriptionChange = (id: string) =>
-  transactionQueue.getOverlays().get(subscriptionOverlayKey(id)) as
-    ConfirmedSubscriptionChange | undefined
+const isSubscriptionChange = ({ kind }: TransactionRecord) => kind.startsWith("subscriptions.")
 
-/** Keep the confirmed follows and unfollows in a subscription list fetched from the server. */
-const keepConfirmedChanges = (subscriptions: SubscriptionModel[], view?: FeedViewType) => {
-  const changes = new Map<string, ConfirmedSubscriptionChange>()
-  for (const [key, value] of transactionQueue.getOverlays()) {
-    const id = isSubscriptionOverlayKey(key) ? parseOverlayKey(key)?.id : undefined
-    if (id) changes.set(id, value as ConfirmedSubscriptionChange)
-  }
-  if (changes.size === 0) return subscriptions
+/**
+ * Send the changes that were made before a form. To follow what one follows changes nothing at
+ * the server, for instance, so an unfollow that came after it would take the feed away.
+ */
+export const sendSubscriptionChanges = () => transactionQueue.sendFirst(isSubscriptionChange)
 
-  const kept = subscriptions.filter(
-    (subscription) => changes.get(getSubscriptionStoreId(subscription))?.subscription !== null,
-  )
-  const keptIds = new Set(kept.map((subscription) => getSubscriptionStoreId(subscription)))
-  for (const [id, { subscription }] of changes) {
-    if (!subscription || keptIds.has(id)) continue
-    if (typeof view === "number" && subscription.view !== view) continue
-    kept.push(subscription)
-  }
-  return kept
+/** The caller sends a follow itself, as only its answer says what is followed then. */
+const followChange: AcknowledgedChangeKind<SubscriptionModel> = {
+  kind: "subscriptions.follow",
+  rebaseSubscriptions(followed, rows) {
+    const id = getSubscriptionStoreId(followed)
+    if (rows.get(id) === null) rows.set(id, followed)
+  },
 }
 
+interface UnfollowPayload extends ChangePayload {
+  feedIds: string[]
+  listIds: string[]
+}
+
+const toFollowedIds = ({ feedIds, listIds }: UnfollowPayload): FollowedIds[] => [
+  ...feedIds.map((feedId) => ({ feedId, listId: null })),
+  ...listIds.map((listId) => ({ feedId: null, listId })),
+]
+
+const unfollowTransaction = defineSubscriptionChange<UnfollowPayload>({
+  kind: "subscriptions.unfollow",
+  rebaseSubscriptions({ feedIds, listIds }, rows) {
+    for (const id of [...feedIds, ...listIds]) {
+      if (rows.has(id)) rows.set(id, null)
+    }
+  },
+  rebaseUnread(payload, counts) {
+    for (const feedId of getEndedFeedIds(toFollowedIds(payload))) counts[feedId] = 0
+  },
+  apply: () => unreadActions.syncDisplayedCounts(),
+  rollback: () => unreadActions.syncDisplayedCounts(),
+  // One request unfollows the feeds and the lists together, or nothing of them
+  send: ({ feedIds, listIds }) =>
+    api().subscriptions.delete({
+      ...(feedIds.length > 0 && { feedIdList: feedIds }),
+      ...(listIds.length > 0 && { listIdList: listIds }),
+    }),
+  onAcknowledged: (payload) => clearUnreadOfUnfollowed(toFollowedIds(payload)),
+})
+
+interface EditPayload extends ChangePayload {
+  ids: string[]
+  changes: ReturnType<typeof getSubscriptionChanges>
+}
+
+const changeFields = ({ ids, changes }: EditPayload, rows: SubscriptionRows) =>
+  changeRows(rows, ids, changes)
+
+const editTransaction = defineSubscriptionChange<EditPayload & { isList: boolean }>({
+  kind: "subscriptions.edit",
+  rebaseSubscriptions: changeFields,
+  send: ({ ids: [id], changes, isList }) =>
+    api().subscriptions.update({ ...changes, ...(isList ? { listId: id } : { feedId: id }) }),
+  // It is not followed any more, and the change log says so as well
+  isSilentRejection: (error) => error instanceof FollowAPIError && error.status === 404,
+})
+
+const editFeedsTransaction = defineSubscriptionChange<EditPayload>({
+  kind: "subscriptions.edit-feeds",
+  rebaseSubscriptions: changeFields,
+  send: ({ ids, changes }) => api().subscriptions.batchUpdate({ ...changes, feedIds: ids }),
+})
+
+const deleteCategoryTransaction = defineSubscriptionChange<EditPayload>({
+  kind: "subscriptions.delete-category",
+  rebaseSubscriptions: changeFields,
+  send: ({ ids }) => api().categories.delete({ feedIdList: ids, deleteSubscriptions: false }),
+})
+
+interface RenameCategoryPayload extends ChangePayload {
+  from: string
+  to: string
+  view: FeedViewType
+  /**
+   * The feeds of a folder that was made from a website. It has no name on the server. Otherwise
+   * the name covers whatever is filed under it, also what another device files there only now.
+   */
+  feedIds?: string[]
+}
+
+const isInCategory = (
+  row: SubscriptionModel | null,
+  { from, view }: Pick<RenameCategoryPayload, "from" | "view">,
+) =>
+  row?.type === "feed" &&
+  row.category === from &&
+  // The All view merges same-named folders of all views
+  (view === FeedViewType.All || row.view === view)
+
+const renameCategoryTransaction = defineSubscriptionChange<RenameCategoryPayload>({
+  kind: "subscriptions.rename-category",
+  isByName: ({ feedIds }) => !feedIds,
+  rebaseSubscriptions(payload, rows) {
+    const ids =
+      payload.feedIds ?? [...rows].filter(([, row]) => isInCategory(row, payload)).map(([id]) => id)
+    changeRows(rows, ids, { category: payload.to })
+  },
+  send: ({ from, to, view, feedIds }) =>
+    api().categories.update(feedIds ? { feedIdList: feedIds, category: to } : { from, to, view }),
+  apply: ({ from, to, view }) => subscriptionActions.moveCategoryOpenState(view, from, to),
+  rollback: ({ from, to, view }) => subscriptionActions.moveCategoryOpenState(view, to, from),
+})
+
+/**
+ * Like the unread counts, what is followed has two layers:
+ *
+ * - what the server says, by the change log and by its answers, those to changes of this device
+ *   included. That is in the database, and kept here only for what such changes override;
+ * - `data`, what the UI shows: the same with the changes of this device on top, in the order they
+ *   were made in, until the change log has them.
+ *
+ * So neither a row from before a change nor an older answer undoes it on the screen. If the
+ * server refuses it, what other devices did meanwhile is there. Changes without an answer are in
+ * the outbox, from which they are applied again after a restart.
+ */
 class SubscriptionActions implements Hydratable, Resetable {
+  private overridden: SubscriptionRows = new Map()
+
   async hydrate() {
     const subscriptions = await SubscriptionService.getSubscriptionAll()
-    subscriptionActions.upsertManyInSession(
-      subscriptions.map((s) => dbStoreMorph.toSubscriptionModel(s)),
-    )
+    this.upsertManyInSession(subscriptions.map((s) => dbStoreMorph.toSubscriptionModel(s)))
   }
-  async upsertManyInSession(subscriptions: SubscriptionModel[]) {
-    immerSet((draft) => {
-      for (const subscription of subscriptions) {
-        if (!isKnownView(subscription.view)) {
-          console.warn(
-            `[subscription] Skipped ${getSubscriptionStoreId(subscription)} in unknown view ${subscription.view}`,
-          )
-          continue
-        }
-        const subscriptionSetId = getSubscriptionDBId(subscription)
-        const subscriptionStoreId = getSubscriptionStoreId(subscription)
 
-        draft.data[subscriptionStoreId] = subscription
-        draft.subscriptionIdSet.add(subscriptionSetId)
-
-        if (subscription.feedId && subscription.type === "feed") {
-          draft.feedIdByView[subscription.view]!.add(subscription.feedId)
-          draft.feedIdByView[FeedViewType.All]!.add(subscription.feedId)
-          if (subscription.category) {
-            draft.categories[subscription.view]!.add(subscription.category)
-          }
-        }
-        if (subscription.listId && subscription.type === "list") {
-          draft.listIdByView[subscription.view]!.add(subscription.listId)
-          draft.listIdByView[FeedViewType.All]!.add(subscription.listId)
-        }
-      }
-    })
-  }
-  async upsertMany(
-    subscriptions: SubscriptionModel[],
-    options: { resetBeforeUpsert?: boolean | FeedViewType } = {},
-  ) {
-    const tx = createTransaction()
-    tx.store(() => {
-      if (options.resetBeforeUpsert !== undefined) {
-        if (typeof options.resetBeforeUpsert === "boolean") {
-          this.reset()
-        } else {
-          this.resetByView(options.resetBeforeUpsert)
-        }
-      }
-      this.upsertManyInSession(subscriptions)
-    })
-
-    tx.persist(() => {
-      return SubscriptionService.upsertMany(
-        subscriptions.map((s) => storeDbMorph.toSubscriptionSchema(s)),
-      )
-    })
-
-    await tx.run()
+  upsertManyInSession(subscriptions: SubscriptionModel[]) {
+    setInSession(toRows(subscriptions))
   }
 
   /**
-   * Apply a partial update that the server already confirmed, keeping the per-view indexes
-   * consistent. Undefined fields in the patch are ignored.
+   * Take in subscriptions from the server. With `resetBeforeUpsert` they are all there are, or all
+   * in a view: what is missing is not followed any more.
    */
-  patchInSession(storeId: string, patch: Partial<SubscriptionModel>) {
-    immerSet((draft) => {
-      const current = draft.data[storeId]
-      if (!current) return
-
-      const definedPatch = Object.fromEntries(
-        Object.entries(patch).filter(
-          ([key, value]) => value !== undefined && (key !== "view" || isKnownView(value)),
-        ),
-      ) as Partial<SubscriptionModel>
-      const next: SubscriptionModel = { ...current, ...definedPatch }
-
-      if (current.type === "feed" && current.feedId) {
-        if (current.view !== next.view) {
-          draft.feedIdByView[current.view]?.delete(current.feedId)
-          draft.feedIdByView[next.view]?.add(current.feedId)
-        }
-        if (next.category) {
-          draft.categories[next.view]?.add(next.category)
-        }
+  async upsertMany(
+    subscriptions: SubscriptionModel[],
+    { resetBeforeUpsert }: { resetBeforeUpsert?: true | FeedViewType } = {},
+  ) {
+    const rows: SubscriptionRows = new Map()
+    if (resetBeforeUpsert !== undefined) {
+      for (const [id, row] of this.getServerRows()) {
+        if (resetBeforeUpsert === true || row?.view === resetBeforeUpsert) rows.set(id, null)
       }
-
-      if (current.type === "list" && current.listId && current.view !== next.view) {
-        draft.listIdByView[current.view]?.delete(current.listId)
-        draft.listIdByView[next.view]?.add(current.listId)
-      }
-
-      draft.data[storeId] = next
-      // A rename made on another device arrives as a category change of each of its feeds.
-      if (current.category !== next.category || current.view !== next.view) {
-        dropUnusedCategory(draft, current.category, current.view)
-      }
-    })
+    }
+    for (const [id, subscription] of toRows(subscriptions)) rows.set(id, subscription)
+    await this.takeIn(rows)
   }
 
-  /** Drop subscriptions from memory together with their index entries. */
-  removeManyInSession(storeIds: string[]) {
-    immerSet((draft) => {
-      for (const id of storeIds) {
-        const subscription = draft.data[id]
-        if (!subscription) continue
-        draft.subscriptionIdSet.delete(getSubscriptionDBId(subscription))
-        if (subscription.feedId) {
-          draft.feedIdByView[subscription.view]!.delete(subscription.feedId)
-          draft.feedIdByView[FeedViewType.All]!.delete(subscription.feedId)
-        }
-        if (subscription.listId) {
-          draft.listIdByView[subscription.view]!.delete(subscription.listId)
-          draft.listIdByView[FeedViewType.All]!.delete(subscription.listId)
-        }
-        if (subscription.category) {
-          draft.categories[subscription.view]!.delete(subscription.category)
-          draft.categories[FeedViewType.All]!.delete(subscription.category)
-        }
-        delete draft.data[id]
-      }
-    })
+  /** Take in fields of a subscription from the server. Undefined ones are ignored. */
+  async patch(storeId: string, patch: Partial<SubscriptionModel>) {
+    const rows: SubscriptionRows = new Map([[storeId, this.getServerRow(storeId)]])
+    const fields = Object.entries(patch).filter(
+      ([key, value]) => value !== undefined && (key !== "view" || isKnownView(value)),
+    )
+    changeRows(rows, [storeId], Object.fromEntries(fields))
+    await this.takeIn(rows)
   }
 
-  resetByView(view: FeedViewType) {
-    immerSet((draft) => {
-      // Only this view is refetched, so the other views keep their subscriptions, and the ones
-      // the server no longer returns for this view are dropped
-      for (const [storeId, subscription] of Object.entries(draft.data)) {
-        if (subscription.view !== view) continue
-        delete draft.data[storeId]
-        draft.subscriptionIdSet.delete(getSubscriptionDBId(subscription))
-        if (subscription.feedId) draft.feedIdByView[FeedViewType.All]!.delete(subscription.feedId)
-        if (subscription.listId) draft.listIdByView[FeedViewType.All]!.delete(subscription.listId)
-      }
-      draft.feedIdByView[view] = new Set()
-      draft.listIdByView[view] = new Set()
-      draft.categories[view] = new Set()
+  /** The server says that these are not followed any more. */
+  async removeMany(storeIds: string[]) {
+    await this.takeIn(new Map(storeIds.map((id) => [id, null])))
+  }
+
+  /** Show the changes of this device as they are in the queue now. */
+  showChanges() {
+    this.show(this.getServerRows())
+  }
+
+  /**
+   * The server has a change of this device, so it is a part of what the server says from now on.
+   * Rows from before it can still come. It stays on top of them until the change log has it.
+   */
+  async commitChange<P>(
+    { rebaseSubscriptions }: Pick<TransactionKind<P>, "rebaseSubscriptions">,
+    payload: P,
+  ) {
+    const current = this.getServerRows()
+    const rows = new Map(current)
+    rebaseSubscriptions?.(payload, rows)
+    await this.takeIn(new Map([...rows].filter(([id, row]) => row !== current.get(id))))
+  }
+
+  /** Changes of this device are over. What the server says of the same things is shown now. */
+  releaseChanges() {
+    const { data: previous } = get()
+    const ids = [...this.overridden.keys()]
+    this.show(new Map(this.overridden))
+
+    // Another device may have moved one since, which only shows now
+    const { data } = get()
+    const moved = ids.filter((id) => previous[id]?.view !== data[id]?.view)
+    invalidateViews(...moved.flatMap((id) => [previous[id]?.view, data[id]?.view]))
+  }
+
+  private getServerRow(id: string) {
+    const overridden = this.overridden.get(id)
+    return overridden === undefined ? (get().data[id] ?? null) : overridden
+  }
+
+  private getServerRows(): SubscriptionRows {
+    return new Map<string, SubscriptionModel | null>([
+      ...Object.entries(get().data),
+      ...this.overridden,
+    ])
+  }
+
+  /** Show what the server says, with the changes on top that the change log does not have yet. */
+  private show(rows: SubscriptionRows) {
+    const shown = new Map(rows)
+    transactionQueue.rebaseSubscriptions(shown)
+
+    for (const [id, row] of rows) {
+      if (shown.get(id) === row) this.overridden.delete(id)
+      else this.overridden.set(id, row)
+    }
+    setInSession(shown)
+  }
+
+  private async takeIn(rows: SubscriptionRows) {
+    const ended = [...rows].flatMap(([id, row]) => (row ? [] : (this.getServerRow(id) ?? [])))
+    this.show(rows)
+
+    const followed = [...rows.values()].filter((row) => row !== null)
+    await SubscriptionService.upsertMany(followed.map((s) => storeDbMorph.toSubscriptionSchema(s)))
+    if (ended.length > 0) {
+      await SubscriptionService.delete(ended.map((s) => getSubscriptionDBId(s)))
+    }
+  }
+
+  moveCategoryOpenState(view: FeedViewType, from: string, to: string) {
+    immerSet((state) => {
+      const openState = state.categoryOpenStateByView[view]!
+      if (typeof openState[from] !== "boolean") return
+      openState[to] = openState[from]
+      delete openState[from]
     })
   }
 
@@ -476,6 +614,7 @@ class SubscriptionActions implements Hydratable, Resetable {
   async reset() {
     const tx = createTransaction()
     tx.store(() => {
+      this.overridden.clear()
       // set(defaultState)
       immerSet((draft) => {
         Object.assign(draft, omit(defaultState, ["categoryOpenStateByView"]))
@@ -499,7 +638,7 @@ class SubscriptionSyncService {
     const { subscriptions, collections } = apiMorph.toSubscription(data)
 
     feedActions.upsertMany(collections.feeds)
-    subscriptionActions.upsertMany(keepConfirmedChanges(subscriptions, view), {
+    subscriptionActions.upsertMany(subscriptions, {
       resetBeforeUpsert: typeof view === "number" ? view : true,
     })
     listActions.upsertMany(collections.lists)
@@ -521,87 +660,34 @@ class SubscriptionSyncService {
    */
   async refresh(view?: FeedViewType, options?: { afterServerChange?: boolean }) {
     const synced = options?.afterServerChange
-      ? await catchUpThroughEngine()
+      ? // If the change log cannot be fetched now, the next pull has it
+        (await catchUpThroughEngine()) || isSyncEngineActive()
       : await ensureSyncedThroughEngine()
     if (synced) return
     await this.fetch(view)
   }
 
   async edit(subscription: SubscriptionModel) {
-    const subscriptionId = getSubscriptionStoreId(subscription)
-    const current = get().data[subscriptionId]
-    if (!current) {
-      return
-    }
+    const id = getSubscriptionStoreId(subscription)
+    const current = get().data[id]
+    if (!current) return
     const changes = getSubscriptionChanges(current, subscription)
-    if (Object.keys(changes).length === 0) {
-      return
-    }
-    const next: SubscriptionModel = { ...current, ...changes }
-    const tx = createTransaction(current)
+    if (Object.keys(changes).length === 0) return
 
-    let addNewCategory = false
-    tx.store(() => {
-      immerSet((draft) => {
-        if (next.category && !draft.categories[next.view]!.has(next.category)) {
-          addNewCategory = true
-          draft.categories[next.view]!.add(next.category)
-        }
-
-        if (next.type === "feed") {
-          draft.feedIdByView[current.view]!.delete(current.feedId!)
-          draft.feedIdByView[next.view]!.add(next.feedId!)
-        }
-        if (next.type === "list") {
-          draft.listIdByView[current.view]!.delete(current.listId!)
-          draft.listIdByView[next.view]!.add(next.listId!)
-        }
-
-        draft.data[subscriptionId] = next
-        if (current.category !== next.category || current.view !== next.view) {
-          dropUnusedCategory(draft, current.category, current.view)
-        }
-      })
+    await transactionQueue.enqueue(editTransaction, {
+      ids: [id],
+      changes,
+      isList: current.type === "list",
+      views: [current.view, changes.view ?? current.view],
     })
-    tx.rollback((current) => {
-      immerSet((draft) => {
-        if (addNewCategory && next.category) {
-          draft.categories[next.view]!.delete(next.category)
-        }
-        if (current.category) {
-          draft.categories[current.view]!.add(current.category)
-        }
-
-        if (next.type === "feed") {
-          draft.feedIdByView[next.view]!.delete(next.feedId!)
-          draft.feedIdByView[current.view]!.add(current.feedId!)
-        }
-        if (next.type === "list") {
-          draft.listIdByView[next.view]!.delete(next.listId!)
-          draft.listIdByView[current.view]!.add(current.listId!)
-        }
-
-        draft.data[subscriptionId] = current
-      })
-    })
-    tx.request(async () => {
-      await api().subscriptions.update({
-        ...changes,
-        feedId: current.feedId ?? undefined,
-        listId: current.listId ?? undefined,
-      })
-    })
-
-    tx.persist(() => {
-      return SubscriptionService.patch(storeDbMorph.toSubscriptionSchema(next))
-    })
-
-    await tx.run()
-
-    invalidateViews(current.view, next.view)
   }
 
   async subscribe(subscription: SubscriptionForm) {
+    await sendSubscriptionChanges()
+    await this.follow(subscription)
+  }
+
+  private async follow(subscription: SubscriptionForm) {
     const body: SubscriptionForm = {
       ...subscription,
       // A feed the server has not stored yet is followed by its URL, not by its nonce id
@@ -632,10 +718,6 @@ class SubscriptionSyncService {
       tracker.subscribe({ listId: data.list.id, view: subscription.view })
     }
 
-    if (data.unread) {
-      unreadActions.upsertMany(data.unread)
-    }
-
     // Insert to subscription
     const followed: SubscriptionModel = {
       ...subscription,
@@ -649,274 +731,97 @@ class SubscriptionSyncService {
       inboxId: null,
       userId: whoami()?.id ?? "",
     }
+    const isInLog = await transactionQueue.isInLog(data.lastSyncId)
     if (followed.feedId || followed.listId) {
-      trackConfirmedChanges(
-        [{ id: getSubscriptionStoreId(followed), subscription: followed }],
-        data,
-      )
+      transactionQueue.trackAcknowledged(followChange, followed, data.lastSyncId)
     }
-    await subscriptionActions.upsertMany([followed])
+    if (!isInLog) {
+      await subscriptionActions.upsertMany([followed])
+      // Once it is followed: what is not has no unread entries
+      if (data.unread) await unreadActions.upsertMany(data.unread)
+    }
 
     invalidateViews(subscription.view)
   }
 
   async unsubscribe(id: string | undefined | null | (string | undefined | null)[]) {
-    const normalizedIds = (Array.isArray(id) ? id : [id]).filter((i) => typeof i === "string")
-    const subscriptionList = normalizedIds.map((id) => get().data[id]).filter((i) => !!i)
-    const feedsAndLists = normalizedIds
-      .map((id) => getFeedById(id) ?? getListById(id))
-      .filter((i) => !!i)
-    if (subscriptionList.length === 0) return feedsAndLists
+    const ids = (Array.isArray(id) ? id : [id]).filter((i) => typeof i === "string")
+    const subscriptions = ids.map((id) => get().data[id]).filter((i) => !!i)
+    const feedsAndLists = ids.map((id) => getFeedById(id) ?? getListById(id)).filter((i) => !!i)
 
-    subscriptionActions.removeManyInSession(normalizedIds)
-
-    // One request unfollows the feeds and the lists together, or nothing of them
-    const feedSubscriptions = subscriptionList.filter((i) => i.type === "feed" && !!i.feedId)
-    const listSubscriptions = subscriptionList.filter((i) => i.type === "list" && !!i.listId)
-    const requested = [...feedSubscriptions, ...listSubscriptions]
-    let requestError: unknown
-    let failed = false
-    if (requested.length > 0) {
-      try {
-        const response = await api().subscriptions.delete({
-          ...(feedSubscriptions.length > 0 && {
-            feedIdList: feedSubscriptions.map((s) => s.feedId!),
-          }),
-          ...(listSubscriptions.length > 0 && {
-            listIdList: listSubscriptions.map((s) => s.listId!),
-          }),
-        })
-        trackConfirmedChanges(
-          requested.map((subscription) => ({
-            id: getSubscriptionStoreId(subscription),
-            subscription: null,
-          })),
-          response,
-        )
-      } catch (error) {
-        restoreInSession(requested)
-        requestError = error
-        failed = true
-      }
+    const feedIds = subscriptions.flatMap((i) => (i.type === "feed" && i.feedId) || [])
+    const listIds = subscriptions.flatMap((i) => (i.type === "list" && i.listId) || [])
+    if (feedIds.length > 0 || listIds.length > 0) {
+      await transactionQueue.enqueue(unfollowTransaction, {
+        feedIds,
+        listIds,
+        views: subscriptions.map((i) => i.view),
+      })
     }
-    const unfollowed = failed
-      ? subscriptionList.filter((subscription) => !requested.includes(subscription))
-      : subscriptionList
-
-    if (unfollowed.length > 0) {
-      await SubscriptionService.delete(unfollowed.map((i) => buildSubscriptionDbId(i)))
-      invalidateViews(...unfollowed.map((i) => i.view))
-
-      for (const subscription of unfollowed) {
-        if (subscription.type === "feed") unreadActions.updateById(subscription.feedId, 0)
-      }
-      clearUnreadOfFeedsOnlyInLists(unfollowed.filter((i) => i.type === "list"))
-    }
-
-    if (failed) throw requestError
     return feedsAndLists
+  }
+
+  /** Take an unfollow back. If the server has it, or may have it, the same is followed again. */
+  async undoUnsubscribe(form: SubscriptionForm) {
+    const id = form.feedId ?? form.listId
+    const unfollow = await transactionQueue.withdraw(({ kind, payload }) => {
+      if (kind !== unfollowTransaction.kind) return false
+      const { feedIds, listIds } = payload as UnfollowPayload
+      return [...feedIds, ...listIds].every((other) => other === id)
+    })
+    if (unfollow === "unsent") return
+    // No other change that waits is about it, so none has to be sent first
+    await this.follow(form).catch((error) => {
+      // If this gets no answer either, the server has most likely not got the unfollow
+      if (unfollow === "answered" || classifyTransactionError(error) !== "retry") throw error
+    })
   }
 
   async batchUpdateSubscription({
     feedIds,
-    category: newCategory,
-    view: newView,
+    category,
+    view,
   }: {
     feedIds: string[]
+    /** `null` takes the feeds out of their category, `undefined` leaves it as it is */
     category?: string | null
     view: FeedViewType
   }) {
-    const current = feedIds
-      .map((id) => get().data[id])
-      .map((i) =>
-        i
-          ? {
-              view: i.view,
-              category: i.category,
-            }
-          : null,
-      )
-
-    const tx = createTransaction()
-    tx.store(() => {
-      immerSet((draft) => {
-        for (const feedId of feedIds) {
-          const subscription = draft.data[feedId]
-          if (!subscription) continue
-
-          const currentView = subscription.view
-          draft.feedIdByView[currentView]!.delete(feedId)
-          draft.feedIdByView[newView]!.add(feedId)
-          subscription.view = newView
-
-          // `null` takes the feeds out of their category, `undefined` leaves it as it is
-          if (newCategory !== undefined) {
-            if (newCategory) {
-              draft.categories[newView]!.add(newCategory)
-            }
-            subscription.category = newCategory
-          }
-        }
-
-        // Drop the categories the moved feeds left empty
-        for (const previous of current) {
-          if (!previous?.category) continue
-          const { category, view } = previous
-          const isStillUsed = Object.values(draft.data).some(
-            (subscription) => subscription.view === view && subscription.category === category,
-          )
-          if (!isStillUsed) {
-            draft.categories[view]!.delete(category)
-          }
-        }
-      })
+    if (feedIds.length === 0) return
+    const { data } = get()
+    // A new category alone changes no list of entries
+    const leftViews = feedIds.flatMap((id) => data[id]?.view ?? []).filter((left) => left !== view)
+    await transactionQueue.enqueue(editFeedsTransaction, {
+      ids: feedIds,
+      changes: { view, ...(category !== undefined && { category }) },
+      views: leftViews.length > 0 ? [...leftViews, view] : [],
     })
-
-    tx.request(async () => {
-      await api().subscriptions.batchUpdate({
-        feedIds,
-        category: newCategory,
-        view: newView,
-      })
-    })
-
-    tx.rollback(() => {
-      immerSet((draft) => {
-        for (const [index, feedId] of feedIds.entries()) {
-          const subscription = draft.data[feedId]
-          if (!subscription) continue
-          if (!current[index]) continue
-
-          subscription.view = current[index].view
-          draft.feedIdByView[newView]!.delete(feedId)
-          draft.feedIdByView[current[index]!.view]!.add(feedId)
-
-          if (newCategory !== undefined) {
-            subscription.category = current[index].category
-          }
-          const previousCategory = current[index].category
-          if (previousCategory) {
-            draft.categories[current[index].view]!.add(previousCategory)
-          }
-        }
-      })
-    })
-
-    tx.persist(() => {
-      return SubscriptionService.patchMany({
-        feedIds,
-        data: {
-          view: newView,
-          category: newCategory,
-        },
-      })
-    })
-
-    await tx.run()
   }
 
-  async changeListView({ listId, view }: { listId: string; view: FeedViewType }) {
+  /** The server moved a list, and with it the subscriptions of everybody who follows it. */
+  async moveWithList(listId: string, view: FeedViewType, answer: WithLastSyncId) {
     const current = get().data[listId]
-    if (!current) {
-      return
-    }
+    if (!current) return
+    const payload = { ids: [listId], isList: true, changes: { view }, views: [current.view, view] }
+    await acknowledge(editTransaction, payload, answer)
+  }
 
-    const currentView = current.view
-    const newView = view
-
-    const tx = createTransaction(current)
-    tx.store(() => {
-      immerSet((draft) => {
-        if (!draft.data[listId]) {
-          return
-        }
-
-        draft.data[listId]!.view = newView
-        draft.listIdByView[currentView]!.delete(listId)
-        draft.listIdByView[newView]!.add(listId)
-      })
-    })
-
-    tx.request(async () => {
-      await api().subscriptions.update({
-        view,
-        listId,
-      })
-    })
-
-    tx.rollback((current) => {
-      immerSet((draft) => {
-        if (!draft.data[listId]) {
-          return
-        }
-
-        draft.data[listId]!.view = current.view
-        draft.listIdByView[newView]!.delete(listId)
-        draft.listIdByView[currentView]!.add(listId)
-      })
-    })
-
-    tx.persist(() => {
-      return SubscriptionService.patch(
-        storeDbMorph.toSubscriptionSchema({
-          ...current,
-          view,
-        }),
-      )
-    })
-
-    await tx.run()
+  /** The server deleted a list, and with it the subscriptions of everybody who follows it. */
+  async endWithList(listId: string, answer: WithLastSyncId) {
+    const current = get().data[listId]
+    if (!current) return
+    const payload = { feedIds: [], listIds: [listId], views: [current.view] }
+    await acknowledge(unfollowTransaction, payload, answer)
   }
 
   async deleteCategory({ category, view }: { category: string; view: FeedViewType }) {
-    const feedIds = getCategoryFeedIds(category, view)
-    const categoryViews = getCategoryViews(get(), feedIds, view)
-
-    const tx = createTransaction()
-    tx.store(() => {
-      immerSet((draft) => {
-        for (const feedId of feedIds) {
-          const subscription = draft.data[feedId]
-          if (!subscription) continue
-          subscription.category = null
-        }
-        for (const categoryView of categoryViews) {
-          draft.categories[categoryView]!.delete(category)
-        }
-      })
+    const ids = getCategoryFeedIds(category, view)
+    if (ids.length === 0) return
+    await transactionQueue.enqueue(deleteCategoryTransaction, {
+      ids,
+      changes: { category: null },
+      views: [],
     })
-
-    tx.request(async () => {
-      await api().categories.delete({
-        feedIdList: feedIds,
-        deleteSubscriptions: false,
-      })
-    })
-
-    tx.rollback(() => {
-      immerSet((draft) => {
-        for (const feedId of feedIds) {
-          const subscription = draft.data[feedId]
-          if (!subscription) continue
-          subscription.category = category
-        }
-
-        for (const categoryView of categoryViews) {
-          draft.categories[categoryView]!.add(category)
-        }
-      })
-    })
-
-    tx.persist(() => {
-      return SubscriptionService.patchMany({
-        feedIds,
-        data: {
-          category: null,
-        },
-      })
-    })
-
-    await tx.run()
   }
 
   async changeCategoryView({
@@ -928,14 +833,10 @@ class SubscriptionSyncService {
     currentView: FeedViewType
     newView: FeedViewType
   }) {
-    const folderFeedIds = getCategoryFeedIds(category, currentView)
-
     await this.batchUpdateSubscription({
-      feedIds: folderFeedIds,
+      feedIds: getCategoryFeedIds(category, currentView),
       view: newView,
     })
-
-    invalidateViews(currentView, newView)
   }
 
   async renameCategory({
@@ -947,98 +848,23 @@ class SubscriptionSyncService {
     newCategory: string
     view: FeedViewType
   }) {
-    // Updated once the change log was pulled, below.
-    const feedIds = [...getCategoryFeedIds(lastCategory, view)]
-    const categoryViews = getCategoryViews(get(), feedIds, view)
-    // A folder the feeds are filed under by name is renamed by name. An auto-grouped folder also
-    // holds feeds by their site, which have no category on the server, so those are named.
-    const isFiledByName = (ids: string[]) =>
-      ids.every((id) => get().data[id]?.category === lastCategory)
-    let renameByName = isFiledByName(feedIds)
-
-    const renameInSession = (ids: string[], views: Iterable<FeedViewType>) => {
-      immerSet((draft) => {
-        for (const id of ids) {
-          const subscription = draft.data[id]
-          if (!subscription) continue
-          subscription.category = newCategory
-        }
-        for (const categoryView of views) {
-          draft.categories[categoryView]!.add(newCategory)
-          draft.categories[categoryView]!.delete(lastCategory)
-        }
-      })
-    }
-
-    const tx = createTransaction()
-    tx.store(() => {
-      renameInSession(feedIds, categoryViews)
-      immerSet((draft) => {
-        const lastCategoryOpenState = draft.categoryOpenStateByView[view]![lastCategory]
-        if (typeof lastCategoryOpenState === "boolean") {
-          draft.categoryOpenStateByView[view]![newCategory] = lastCategoryOpenState
-          delete draft.categoryOpenStateByView[view]![lastCategory]
-        }
-      })
+    const { data } = get()
+    // A folder that was made from a website can also have feeds that are filed under its name
+    const feedIds = getCategoryFeedIds(lastCategory, view)
+    const isNamed = feedIds.every((id) => data[id]?.category === lastCategory)
+    await transactionQueue.enqueue(renameCategoryTransaction, {
+      from: lastCategory,
+      to: newCategory,
+      view,
+      ...(!isNamed && { feedIds }),
+      views: [],
     })
-
-    tx.request(async () => {
-      // Another device may have moved a feed into the category since the last pull, or out of
-      // it. Pull first, so this device shows the feeds that are in the category now. A rename
-      // by name also takes the feeds moved in after the pull; one by the feeds names only
-      // those, and a feed moved in later would keep the old name and split the category.
-      await catchUpBeforeRename()
-      const { data } = get()
-      const stillNamedBefore = getCategoryFeedIds(lastCategory, view)
-      renameByName &&= isFiledByName(stillNamedBefore)
-      const renamed = feedIds.filter((id) => data[id]?.category === newCategory)
-      feedIds.splice(0, feedIds.length, ...new Set([...renamed, ...stillNamedBefore]))
-      if (stillNamedBefore.length > 0) {
-        const views = getCategoryViews(get(), stillNamedBefore, view)
-        for (const categoryView of views) categoryViews.add(categoryView)
-        renameInSession(stillNamedBefore, views)
-      }
-
-      await api().categories.update(
-        renameByName
-          ? { from: lastCategory, to: newCategory, view }
-          : { feedIdList: feedIds, category: newCategory },
-      )
-    })
-
-    tx.rollback(() => {
-      immerSet((draft) => {
-        for (const id of feedIds) {
-          const subscription = draft.data[id]
-          if (!subscription) continue
-          const defaultCategory = getDefaultCategory(subscription)
-          subscription.category = lastCategory !== defaultCategory ? lastCategory : null
-        }
-        for (const categoryView of categoryViews) {
-          draft.categories[categoryView]!.delete(newCategory)
-          draft.categories[categoryView]!.add(lastCategory)
-        }
-
-        const lastCategoryOpenState = draft.categoryOpenStateByView[view]![newCategory]
-        if (typeof lastCategoryOpenState === "boolean") {
-          draft.categoryOpenStateByView[view]![lastCategory] = lastCategoryOpenState
-          delete draft.categoryOpenStateByView[view]![newCategory]
-        }
-      })
-    })
-
-    tx.persist(() => {
-      return SubscriptionService.patchMany({
-        feedIds,
-        data: {
-          category: newCategory,
-        },
-      })
-    })
-
-    await tx.run()
   }
 }
 
 export const subscriptionActions = new SubscriptionActions()
 export const subscriptionSyncService = new SubscriptionSyncService()
+
+transactionQueue.onSettled(({ records }) => {
+  if (records.some(isSubscriptionChange)) releaseChanges()
+})

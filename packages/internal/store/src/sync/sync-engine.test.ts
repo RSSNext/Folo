@@ -3,12 +3,20 @@ import { FollowAPIError } from "@follow-app/client-sdk"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { apiContext, syncApiContext } from "../context"
-import { useCollectionStore } from "../modules/collection/store"
+import {
+  collectionActions,
+  collectionSyncService,
+  useCollectionStore,
+} from "../modules/collection/store"
 import { useEntryStore } from "../modules/entry/store"
 import type { EntryModel } from "../modules/entry/types"
 import { useInboxStore } from "../modules/inbox/store"
 import { useListStore } from "../modules/list/store"
-import { useSubscriptionStore } from "../modules/subscription/store"
+import {
+  subscriptionActions,
+  subscriptionSyncService,
+  useSubscriptionStore,
+} from "../modules/subscription/store"
 import { unreadActions, unreadSyncService, useUnreadStore } from "../modules/unread/store"
 import { useUserStore } from "../modules/user/store"
 import type { FollowAPI } from "../types"
@@ -24,7 +32,7 @@ const {
   syncMetaGetMock,
   syncMetaSetMock,
   entryPatchManyMock,
-  subscriptionPatchMock,
+  subscriptionUpsertManyMock,
   subscriptionDeleteMock,
   collectionUpsertManyMock,
   collectionDeleteManyMock,
@@ -44,8 +52,8 @@ const {
       syncMetaStore.set(key, value)
     }),
     entryPatchManyMock: vi.fn(async () => {}),
-    subscriptionPatchMock: vi.fn(async () => {}),
-    subscriptionDeleteMock: vi.fn(async () => {}),
+    subscriptionUpsertManyMock: vi.fn(async (_rows: { id: string }[]) => {}),
+    subscriptionDeleteMock: vi.fn(async (_ids: string[]) => {}),
     collectionUpsertManyMock: vi.fn(async () => {}),
     collectionDeleteManyMock: vi.fn(async () => {}),
     listDeleteMock: vi.fn(async () => {}),
@@ -87,8 +95,7 @@ vi.mock("@follow/database/services/entry", () => ({
 vi.mock("@follow/database/services/subscription", () => ({
   SubscriptionService: {
     getSubscriptionAll: vi.fn(async () => []),
-    upsertMany: vi.fn(async () => {}),
-    patch: subscriptionPatchMock,
+    upsertMany: subscriptionUpsertManyMock,
     delete: subscriptionDeleteMock,
     reset: vi.fn(async () => {}),
   },
@@ -184,11 +191,12 @@ describe("syncEngine", () => {
   const subscriptionsGetMock = vi.fn()
   const readsGetMock = vi.fn()
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
     syncMetaStore.clear()
     syncEngine.clearInSession()
     transactionQueue.clearInSession()
+    await subscriptionActions.reset()
 
     useUserStore.setState((state) => ({ ...state, whoami: { id: "user-1" } as never }))
     clearAccountInSession()
@@ -298,7 +306,6 @@ describe("syncEngine", () => {
 
   it("applies list membership changes and list deletion", async () => {
     seedCursor(40)
-    const { subscriptionActions } = await import("../modules/subscription/store")
     const { listActions } = await import("../modules/list/store")
     listActions.upsertManyInSession([
       {
@@ -468,7 +475,6 @@ describe("syncEngine", () => {
 
   it("applies subscription updates and deletes from the delta", async () => {
     seedCursor(10)
-    const { subscriptionActions } = await import("../modules/subscription/store")
     subscriptionActions.upsertManyInSession([
       {
         feedId: "feed-1",
@@ -519,14 +525,62 @@ describe("syncEngine", () => {
     expect(state.feedIdByView[FeedViewType.Videos].has("feed-1")).toBe(true)
     expect(state.feedIdByView[FeedViewType.Articles].has("feed-1")).toBe(false)
     expect(state.data["feed-2"]).toBeUndefined()
-    expect(subscriptionPatchMock).toHaveBeenCalledWith({
-      id: "feed/feed-1",
-      view: FeedViewType.Videos,
-      category: "Clips",
-    })
+    expect(subscriptionUpsertManyMock).toHaveBeenCalledWith([
+      expect.objectContaining({ id: "feed/feed-1", view: FeedViewType.Videos, category: "Clips" }),
+    ])
     expect(subscriptionDeleteMock).toHaveBeenCalledWith(["feed/feed-2"])
     expect(syncEngine.getLastSyncId()).toBe(12)
     expect(invalidateEntriesQueryMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the count of a feed unfollowed on another device that a followed list has as well", async () => {
+    seedCursor(10)
+    const { listActions } = await import("../modules/list/store")
+    const subscription = {
+      feedId: null,
+      listId: null,
+      inboxId: null,
+      userId: "user-1",
+      view: FeedViewType.Articles,
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: null,
+      category: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    }
+    subscriptionActions.upsertManyInSession([
+      { ...subscription, feedId: "feed-1", type: "feed" },
+      { ...subscription, feedId: "feed-2", type: "feed" },
+      { ...subscription, listId: "list-1", type: "list" },
+    ])
+    listActions.upsertManyInSession([{ id: "list-1", feedIds: ["feed-1"] } as never])
+    unreadActions.upsertManyInSession([
+      { id: "feed-1", count: 3 },
+      { id: "feed-2", count: 5 },
+    ])
+    deltaMock.mockResolvedValueOnce(
+      deltaResponse([
+        createAction({ id: 11, model: "subscription", modelId: "feed-2", action: "D" }),
+      ]),
+    )
+    await syncEngine.pull("interval")
+    expect(useUnreadStore.getState().data).toMatchObject({ "feed-1": 3, "feed-2": 0 })
+    expect(readsGetMock).not.toHaveBeenCalled()
+
+    // The entries are gone that only the subscription had brought
+    readsGetMock.mockImplementation(async () => {
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+      return { data: { "feed-1": 2 } }
+    })
+    deltaMock.mockResolvedValueOnce(
+      deltaResponse([
+        createAction({ id: 12, model: "subscription", modelId: "feed-1", action: "D" }),
+      ]),
+    )
+    await syncEngine.pull("interval")
+    expect(useSubscriptionStore.getState().data["feed-1"]).toBeUndefined()
+    expect(readsGetMock).toHaveBeenCalledTimes(1)
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(2)
   })
 
   it("keeps an unfollow and its undo against older rows that the delta still returns", async () => {
@@ -534,8 +588,6 @@ describe("syncEngine", () => {
     deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 10 }))
     await syncEngine.pull("interval")
 
-    const { subscriptionActions, subscriptionSyncService } =
-      await import("../modules/subscription/store")
     const { listActions } = await import("../modules/list/store")
     const list = {
       id: "list-1",
@@ -589,6 +641,7 @@ describe("syncEngine", () => {
     } as unknown as FollowAPI)
 
     await subscriptionSyncService.unsubscribe("list-1")
+    await transactionQueue.flush()
     // The delta lags behind the unfollow and still returns the follow before it.
     deltaMock.mockResolvedValueOnce(deltaResponse([followRow(11)]))
     await syncEngine.pull("manual")
@@ -635,8 +688,6 @@ describe("syncEngine", () => {
     deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 10 }))
     await syncEngine.pull("interval")
 
-    const { subscriptionActions, subscriptionSyncService } =
-      await import("../modules/subscription/store")
     const feedSubscription = {
       feedId: "feed-1",
       listId: null,
@@ -665,6 +716,7 @@ describe("syncEngine", () => {
     } as unknown as FollowAPI)
 
     await subscriptionSyncService.unsubscribe("feed-1")
+    await transactionQueue.flush()
     await subscriptionSyncService.fetch()
     expect(useSubscriptionStore.getState().data["feed-1"]).toBeUndefined()
 
@@ -679,50 +731,42 @@ describe("syncEngine", () => {
     expect(useSubscriptionStore.getState().data["feed-1"]?.feedId).toBe("feed-1")
   })
 
-  it("confirms nothing for a failed unfollow and keeps the cursor when the delta lags behind it", async () => {
+  it("keeps the cursor and an unfollow when the delta lags behind both", async () => {
     seedCursor(20)
     deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 20 }))
     await syncEngine.pull("interval")
 
-    const { getConfirmedSubscriptionChange, subscriptionActions, subscriptionSyncService } =
-      await import("../modules/subscription/store")
-    subscriptionActions.upsertManyInSession([
-      {
-        feedId: "feed-2",
-        listId: null,
-        inboxId: null,
-        userId: "user-1",
-        view: FeedViewType.Articles,
-        isPrivate: false,
-        hideFromTimeline: null,
-        title: null,
-        category: null,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        type: "feed",
-      },
-    ])
-    const deleteMock = vi.fn(async (): Promise<{ code: 0; lastSyncId: number }> => {
-      throw new TypeError("Failed to fetch")
-    })
+    const subscription = {
+      feedId: "feed-2",
+      listId: null,
+      inboxId: null,
+      userId: "user-1",
+      view: FeedViewType.Articles,
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: null,
+      category: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      type: "feed" as const,
+    }
+    const isShown = () => !!useSubscriptionStore.getState().data["feed-2"]
+    subscriptionActions.upsertManyInSession([subscription])
     apiContext.provide({
-      subscriptions: { get: subscriptionsGetMock, delete: deleteMock },
+      subscriptions: {
+        get: subscriptionsGetMock,
+        delete: vi.fn(async () => ({ code: 0, lastSyncId: 21 })),
+      },
       reads: { get: readsGetMock },
     } as unknown as FollowAPI)
-
-    // Offline: the unfollow is rolled back, and nothing overrides the change log
-    await expect(subscriptionSyncService.unsubscribe("feed-2")).rejects.toThrow("Failed to fetch")
-    expect(useSubscriptionStore.getState().data["feed-2"]?.feedId).toBe("feed-2")
-    expect(getConfirmedSubscriptionChange("feed-2")).toBeUndefined()
-
-    deleteMock.mockImplementation(async () => ({ code: 0, lastSyncId: 21 }))
     await subscriptionSyncService.unsubscribe("feed-2")
-    expect(getConfirmedSubscriptionChange("feed-2")).toEqual({ subscription: null, syncId: 21 })
+    await transactionQueue.flush()
 
     // A replica behind the cursor answers with an older id: the cursor and the unfollow stay
     deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 18 }))
     await syncEngine.pull("manual")
     expect(syncEngine.getLastSyncId()).toBe(20)
-    expect(getConfirmedSubscriptionChange("feed-2")).toBeDefined()
+    await subscriptionActions.upsertMany([subscription])
+    expect(isShown()).toBe(false)
 
     deltaMock.mockResolvedValueOnce(
       deltaResponse([
@@ -732,8 +776,10 @@ describe("syncEngine", () => {
     await syncEngine.pull("manual")
     expect(deltaMock).toHaveBeenLastCalledWith({ lastSyncId: 20 })
     expect(syncEngine.getLastSyncId()).toBe(21)
-    expect(getConfirmedSubscriptionChange("feed-2")).toBeUndefined()
-    expect(useSubscriptionStore.getState().data["feed-2"]).toBeUndefined()
+    expect(isShown()).toBe(false)
+    // Whatever the server says from now on is newer
+    await subscriptionActions.upsertMany([subscription])
+    expect(isShown()).toBe(true)
   })
 
   it("applies collection and read-state changes while pending local marks win", async () => {
@@ -786,12 +832,626 @@ describe("syncEngine", () => {
     expect(useEntryStore.getState().data.entry2?.read).toBe(false)
     expect(entryPatchManyMock).toHaveBeenCalledWith({
       entry: { read: true },
-      entryIds: ["entry1"],
+      // The database has what the server said. The own mark is applied to it again at a start
+      entryIds: ["entry1", "entry2"],
     })
     expect(collectionUpsertManyMock).toHaveBeenCalledTimes(1)
     expect(collectionDeleteManyMock).toHaveBeenCalledWith(["entry1"])
     expect(useCollectionStore.getState().collections.entry1).toBeUndefined()
     expect(readsGetMock).toHaveBeenCalledTimes(1)
+  })
+
+  describe("a change of another device to what this one changed as well", () => {
+    /** Answers a request when it is told to. */
+    const createRequest = () => {
+      let settle!: { resolve: (value: object) => void; reject: (error: unknown) => void }
+      const send = vi.fn(
+        () =>
+          new Promise<object>((resolve, reject) => {
+            settle = { resolve, reject }
+          }),
+      )
+      return {
+        send,
+        /** The server names no id if it had nothing to change. */
+        answer: async (lastSyncId?: number) => {
+          settle.resolve({ code: 0, lastSyncId })
+          await transactionQueue.flush()
+        },
+        refuse: async () => {
+          settle.reject(new FollowAPIError("No", 422))
+          await transactionQueue.flush()
+        },
+        /** Nothing may wait for an answer when the test is over. */
+        end: async () => {
+          transactionQueue.clearInSession()
+          settle.reject(new Error("The test is over"))
+          await transactionQueue.flush()
+        },
+      }
+    }
+    const pull = async (...actions: SyncAction[]) => {
+      deltaMock.mockResolvedValueOnce(deltaResponse(actions))
+      await syncEngine.pull("interval")
+    }
+
+    describe("a mark", () => {
+      const request = createRequest()
+      const row = (id: number, read: boolean) =>
+        createAction({ id, data: { entryIds: ["entry1"], read, isInbox: false, feeds: {} } })
+      const isRead = () => useEntryStore.getState().data.entry1?.read
+
+      beforeEach(async () => {
+        seedCursor(20)
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: { entry1: createEntry("entry1", "feed-1") },
+          entryIdSet: new Set(["entry1"]),
+        }))
+        apiContext.provide({ reads: { get: readsGetMock, markAsRead: request.send } } as never)
+        await unreadSyncService.markEntriesAsRead(["entry1"])
+        void transactionQueue.flush()
+        return request.end
+      })
+
+      it("wins if it is newer, when the log brings both at once", async () => {
+        await request.answer(21)
+        await pull(row(21, true), row(22, false))
+
+        expect(isRead()).toBe(false)
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read: false },
+          entryIds: ["entry1"],
+        })
+      })
+
+      it("wins if it is newer, when the log brings both before the answer", async () => {
+        await pull(row(21, true), row(22, false))
+        expect(isRead()).toBe(true)
+
+        await request.answer(21)
+        await vi.waitFor(() => expect(isRead()).toBe(false))
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read: false },
+          entryIds: ["entry1"],
+        })
+      })
+
+      it("does not win if it is older", async () => {
+        await pull(row(21, true), row(22, false))
+        await request.answer(23)
+        expect(isRead()).toBe(true)
+
+        await pull(row(23, true))
+        expect(isRead()).toBe(true)
+      })
+
+      it("is there when the own one is refused", async () => {
+        await pull(row(21, true))
+        await request.refuse()
+
+        expect(isRead()).toBe(true)
+      })
+    })
+
+    describe("a star", () => {
+      const request = createRequest()
+      const star = { entryId: "entry1", feedId: "feed-1", view: FeedViewType.Articles }
+      const row = (id: number, isStarred: boolean) =>
+        createAction({
+          id,
+          model: "collection",
+          modelId: "entry1",
+          action: isStarred ? "I" : "D",
+          data: isStarred ? { ...star, createdAt: "2026-09-16T00:00:00.000Z" } : null,
+        })
+      const isStarred = () => !!useCollectionStore.getState().collections.entry1
+
+      beforeEach(async () => {
+        seedCursor(20)
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: { entry1: createEntry("entry1", "feed-1") },
+          entryIdSet: new Set(["entry1"]),
+        }))
+        apiContext.provide({ collections: { post: request.send } } as never)
+        await collectionSyncService.starEntry(star)
+        void transactionQueue.flush()
+        return request.end
+      })
+
+      it("does not win while the own one is not sent", async () => {
+        await pull(row(21, false))
+        expect(isStarred()).toBe(true)
+
+        await request.answer(22)
+        await pull(row(22, true))
+        expect(isStarred()).toBe(true)
+      })
+
+      it("wins if it is newer, when the log brings both at once", async () => {
+        await request.answer(21)
+        await pull(row(21, true), row(22, false))
+
+        expect(isStarred()).toBe(false)
+        expect(collectionDeleteManyMock).toHaveBeenLastCalledWith(["entry1"])
+      })
+
+      it("is there when the own one is refused", async () => {
+        await pull(row(21, true))
+        await request.refuse()
+
+        expect(isStarred()).toBe(true)
+      })
+
+      describe("that is taken back here, though the server has none any more", () => {
+        const unstar = createRequest()
+        /** What was stored last is there after the next start. */
+        const isStored = () =>
+          collectionUpsertManyMock.mock.invocationCallOrder.at(-1)! >
+          collectionDeleteManyMock.mock.invocationCallOrder.at(-1)!
+
+        beforeEach(async () => {
+          await request.answer(21)
+          await pull(row(21, true))
+          apiContext.provide({ collections: { delete: unstar.send } } as never)
+          await collectionSyncService.unstarEntry({ entryId: "entry1" })
+          void transactionQueue.flush()
+          // An earlier try has done it, but its answer was lost
+          await pull(row(22, false))
+          return unstar.end
+        })
+
+        it("is there once another device gives it again", async () => {
+          await unstar.answer()
+          expect(isStarred()).toBe(false)
+
+          await pull(row(23, true))
+          expect(isStarred()).toBe(true)
+          expect(isStored()).toBe(true)
+        })
+
+        it("is there as well if the log brings that before the answer", async () => {
+          await pull(row(23, true))
+          expect(isStarred()).toBe(false)
+
+          await unstar.answer()
+          expect(isStarred()).toBe(true)
+          expect(isStored()).toBe(true)
+        })
+      })
+    })
+
+    describe("a change of what is followed", () => {
+      const { Articles, Videos, Pictures } = FeedViewType
+      const request = createRequest()
+      const followed = {
+        feedId: "feed-1",
+        listId: null,
+        inboxId: null,
+        userId: "user-1",
+        view: Articles,
+        isPrivate: false,
+        hideFromTimeline: null,
+        title: null,
+        category: "Daily",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        type: "feed" as const,
+      }
+      const row = (id: number, data: SyncAction["data"]) =>
+        createAction({ id, model: "subscription", modelId: "feed-1", data })
+      const followRow = (id: number, feedId = "feed-1") =>
+        createAction({
+          id,
+          model: "subscription",
+          modelId: feedId,
+          action: "I",
+          data: {
+            ...followed,
+            feedId,
+            feeds: { id: feedId, url: `https://example.com/${feedId}.xml`, title: feedId },
+          },
+        })
+      const unfollowRow = (id: number, feedId = "feed-1") =>
+        createAction({ id, model: "subscription", modelId: feedId, action: "D" })
+      const getShown = () => useSubscriptionStore.getState().data["feed-1"]
+      /** What the database has, by its ids. */
+      const stored = new Map<string, unknown>()
+      /** The server answers a follow with this id. */
+      const follow = async (syncId: number, feedId = "feed-1") => {
+        createMock.mockResolvedValueOnce({
+          code: 0,
+          feed: { type: "feed", id: feedId, url: `https://example.com/${feedId}.xml` },
+          list: null,
+          unread: {},
+          lastSyncId: syncId,
+        })
+        await subscriptionSyncService.subscribe({
+          url: undefined,
+          feedId,
+          listId: undefined,
+          view: Articles,
+          category: "Daily",
+          isPrivate: false,
+          hideFromTimeline: null,
+          title: null,
+        })
+      }
+      const createMock = vi.fn()
+      /** The own change, which the server answers with this id. */
+      const change = async (make: () => Promise<unknown>, syncId?: number) => {
+        const made = make()
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalled())
+        await request.answer(syncId)
+        await made
+      }
+      const rename = () =>
+        subscriptionSyncService.renameCategory({
+          lastCategory: "Daily",
+          newCategory: "Morning",
+          view: Articles,
+        })
+
+      beforeEach(async () => {
+        seedCursor(100)
+        deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 100 }))
+        await syncEngine.pull("interval")
+        subscriptionActions.upsertManyInSession([followed])
+        stored.clear()
+        stored.set("feed/feed-1", followed)
+        subscriptionUpsertManyMock.mockImplementation(async (rows) => {
+          for (const one of rows) stored.set(one.id, one)
+        })
+        subscriptionDeleteMock.mockImplementation(async (ids) => {
+          for (const id of ids) stored.delete(id)
+        })
+        apiContext.provide({
+          subscriptions: {
+            get: subscriptionsGetMock,
+            create: createMock,
+            update: request.send,
+            batchUpdate: request.send,
+            delete: request.send,
+          },
+          categories: { update: request.send, delete: request.send },
+          reads: { get: readsGetMock },
+        } as never)
+        return request.end
+      })
+
+      it.each([
+        {
+          name: "the name of its category",
+          make: rename,
+          older: { category: "Daily", title: "The Daily" },
+          shown: { category: "Morning", title: "The Daily" },
+        },
+        {
+          name: "its title",
+          make: () => subscriptionSyncService.edit({ ...followed, title: "Mine" }),
+          older: { category: "World", title: "Theirs" },
+          shown: { category: "World", title: "Mine" },
+        },
+        {
+          name: "the view of its category",
+          make: () =>
+            subscriptionSyncService.changeCategoryView({
+              category: "Daily",
+              currentView: Articles,
+              newView: Videos,
+            }),
+          older: { view: Articles, title: "The Daily" },
+          shown: { view: Videos, title: "The Daily", category: "Daily" },
+        },
+        {
+          name: "that it is in no category",
+          make: () => subscriptionSyncService.deleteCategory({ category: "Daily", view: Articles }),
+          older: { category: "Daily", title: "The Daily" },
+          shown: { category: null, title: "The Daily" },
+        },
+      ])("does not win if it is older: $name", async ({ make, older, shown }) => {
+        await change(make, 103)
+        await pull(row(101, older))
+        expect(getShown()).toMatchObject(shown)
+
+        const { feedIdByView } = useSubscriptionStore.getState()
+        expect(feedIdByView[Articles].has("feed-1")).toBe(getShown()?.view === Articles)
+        expect(feedIdByView[Videos].has("feed-1")).toBe(getShown()?.view === Videos)
+      })
+
+      it("does not win if it is older, in an answer with all that is followed", async () => {
+        await change(rename, 103)
+        const feeds = { id: "feed-1", url: "https://example.com/feed.xml", title: "Example" }
+        subscriptionsGetMock.mockResolvedValue({ data: [{ ...followed, title: "New", feeds }] })
+        await subscriptionSyncService.fetch()
+
+        expect(getShown()).toMatchObject({ category: "Morning", title: "New" })
+      })
+
+      it("wins if it is newer, when the log brings both at once", async () => {
+        await change(rename, 103)
+        await pull(row(103, { category: "Morning" }), row(104, { category: "Evening" }))
+
+        expect(getShown()?.category).toBe("Evening")
+      })
+
+      it("wins if it is newer, when the log brings both before the answer", async () => {
+        await subscriptionSyncService.edit({ ...followed, view: Videos })
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalled())
+        await pull(row(101, { view: Videos }), row(102, { view: Pictures }))
+        // The answer has to say first which row is the own one
+        expect(getShown()?.view).toBe(Videos)
+
+        await request.answer(101)
+        await vi.waitFor(() => expect(getShown()?.view).toBe(Pictures))
+        await vi.waitFor(() =>
+          expect(subscriptionUpsertManyMock).toHaveBeenLastCalledWith([
+            expect.objectContaining({ id: "feed/feed-1", view: Pictures }),
+          ]),
+        )
+        // The lists of both views have other entries now
+        expect(invalidateEntriesQueryMock).toHaveBeenCalledWith({
+          views: expect.arrayContaining([Videos, Pictures]),
+        })
+      })
+
+      it("is there when the own one is refused", async () => {
+        await rename()
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalled())
+        await pull(row(101, { title: "Theirs", category: "World" }))
+        expect(getShown()).toMatchObject({ title: "Theirs", category: "World" })
+        await pull(row(102, { category: "Daily" }))
+        expect(getShown()).toMatchObject({ title: "Theirs", category: "Morning" })
+
+        await request.refuse()
+        expect(getShown()).toMatchObject({ title: "Theirs", category: "Daily" })
+      })
+
+      it("stays when the server had nothing to log about the own one", async () => {
+        await change(() => subscriptionSyncService.edit({ ...followed, title: "Mine" }), 100)
+        await syncEngine.pull("interval")
+        expect(getShown()?.title).toBe("Mine")
+        // Nothing overrides what the server says any more
+        await subscriptionActions.upsertMany([followed])
+        expect(getShown()?.title).toBe(null)
+      })
+
+      // As when the answer to the first try was lost
+      describe("when the server had nothing to change, and names no id", () => {
+        it("does not hide what is followed again after an unfollow", async () => {
+          await change(() => subscriptionSyncService.unsubscribe("feed-1"))
+          expect(getShown()).toBeUndefined()
+          expect(stored.has("feed/feed-1")).toBe(false)
+
+          await follow(104)
+          expect(getShown()).toBeDefined()
+          await pull(followRow(104))
+          expect(getShown()).toBeDefined()
+          expect(stored.has("feed/feed-1")).toBe(true)
+        })
+
+        it("wins if it is newer", async () => {
+          await change(() =>
+            subscriptionSyncService.deleteCategory({ category: "Daily", view: Articles }),
+          )
+          expect(getShown()?.category).toBe(null)
+          expect(stored.get("feed/feed-1")).toMatchObject({ category: null })
+
+          await pull(row(101, { category: "Daily" }))
+          expect(getShown()?.category).toBe("Daily")
+          expect(stored.get("feed/feed-1")).toMatchObject({ category: "Daily" })
+        })
+
+        it("wins if the log has brought it before the answer", async () => {
+          const made = rename()
+          void transactionQueue.flush()
+          await vi.waitFor(() => expect(request.send).toHaveBeenCalled())
+          await pull(row(101, { category: "Morning" }), row(102, { category: "Daily" }))
+          await request.answer()
+          await made
+
+          await vi.waitFor(() => expect(getShown()?.category).toBe("Daily"))
+          expect(stored.get("feed/feed-1")).toMatchObject({ category: "Daily" })
+        })
+      })
+
+      it("wins if it is newer, when the answer arrives while the log is stored", async () => {
+        await subscriptionSyncService.edit({ ...followed, title: "Mine" })
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalled())
+        let store!: () => void
+        subscriptionUpsertManyMock.mockImplementationOnce(async () => {})
+        subscriptionUpsertManyMock.mockImplementationOnce(
+          () => new Promise<void>((resolve) => (store = resolve)),
+        )
+        const pulled = pull(row(101, { title: "Mine" }), row(102, { title: "Theirs" }))
+        await vi.waitFor(() => expect(store).toBeDefined())
+        const answered = request.answer(101)
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0)
+        })
+        store()
+        await Promise.all([pulled, answered])
+
+        expect(getShown()?.title).toBe("Theirs")
+        await subscriptionActions.patch("feed-1", { hideFromTimeline: true })
+        expect(stored.get("feed/feed-1")).toMatchObject({ title: "Theirs" })
+      })
+
+      it("wins if it is newer, when the answer arrives while all is loaded anew", async () => {
+        await subscriptionSyncService.edit({ ...followed, title: "Mine" })
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalled())
+        stateMock.mockResolvedValue({ code: 0, data: { lastSyncId: 110 } })
+        const feeds = { id: "feed-1", url: "https://example.com/feed.xml", title: "Example" }
+        subscriptionsGetMock.mockResolvedValue({ data: [{ ...followed, title: "Theirs", feeds }] })
+        let count!: (value: object) => void
+        readsGetMock.mockReturnValueOnce(new Promise((resolve) => (count = resolve)))
+        deltaMock.mockResolvedValueOnce(deltaResponse([], { reset: true }))
+        const pulled = syncEngine.pull("interval")
+        await vi.waitFor(() => expect(stored.get("feed/feed-1")).toMatchObject({ title: "Theirs" }))
+        const answered = request.answer(101)
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0)
+        })
+        count({ data: {}, lastSyncId: 110 })
+        await Promise.all([pulled, answered])
+
+        expect(getShown()?.title).toBe("Theirs")
+        expect(stored.get("feed/feed-1")).toMatchObject({ title: "Theirs" })
+      })
+
+      it("wins if it is newer than a follow, when the log is faster than the answer", async () => {
+        const answer = { lastSyncId: 101, feed: { type: "feed", id: "feed-2", url: "https://b.c" } }
+        createMock.mockImplementationOnce(async () => {
+          await pull(followRow(101, "feed-2"), unfollowRow(102, "feed-2"))
+          return { code: 0, list: null, unread: {}, ...answer }
+        })
+        await subscriptionSyncService.subscribe({
+          url: undefined,
+          feedId: "feed-2",
+          listId: undefined,
+          view: Articles,
+          category: null,
+          isPrivate: false,
+          hideFromTimeline: null,
+          title: null,
+        })
+        expect(useSubscriptionStore.getState().data["feed-2"]).toBeUndefined()
+        expect(stored.has("feed/feed-2")).toBe(false)
+      })
+
+      describe("the new name of a category", () => {
+        const shownCategories = () =>
+          Object.values(useSubscriptionStore.getState().data).map(({ category }) => category)
+        const storedCategories = () =>
+          [...stored.values()].map((one) => (one as { category: string }).category)
+
+        it("does not cover what gets the old one after it", async () => {
+          await subscriptionActions.upsertMany([
+            { ...followed, feedId: "feed-2", category: "Weekly" },
+          ])
+          await change(rename, 103)
+          request.send.mockClear()
+          const renameNext = () =>
+            subscriptionSyncService.renameCategory({
+              lastCategory: "Weekly",
+              newCategory: "Daily",
+              view: Articles,
+            })
+          await change(renameNext, 104)
+          expect(shownCategories()).toEqual(["Morning", "Daily"])
+
+          const nextRow = { model: "subscription", modelId: "feed-2", data: { category: "Daily" } }
+          await pull(row(103, { category: "Morning" }), createAction({ id: 104, ...nextRow }))
+          expect(shownCategories()).toEqual(["Morning", "Daily"])
+          expect(storedCategories()).toEqual(["Morning", "Daily"])
+        })
+
+        it.each([
+          { name: "others were", syncId: 103 },
+          { name: "nothing was", syncId: undefined },
+        ])(
+          "does not cover what was not there any more at the server: $name",
+          async ({ syncId }) => {
+            await change(rename, syncId)
+            // Another device had moved it, so the server has not renamed it
+            const data = { category: "Morning" }
+            const others = { id: 103, model: "subscription", modelId: "feed-9", data } as const
+            await pull(row(101, { view: Videos }), ...(syncId ? [createAction(others)] : []))
+            expect(getShown()).toMatchObject({ view: Videos, category: "Daily" })
+            expect(stored.get("feed/feed-1")).toMatchObject({ view: Videos, category: "Daily" })
+          },
+        )
+      })
+
+      it("leaves nothing in the database of what was followed and unfollowed at once", async () => {
+        await follow(101, "feed-2")
+        expect(stored.has("feed/feed-2")).toBe(true)
+        const unfollowed = subscriptionSyncService.unsubscribe("feed-2")
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalled())
+        // The log is faster than the answer
+        await pull(followRow(101, "feed-2"), unfollowRow(102, "feed-2"))
+        await request.answer(102)
+        await unfollowed
+
+        expect(useSubscriptionStore.getState().data["feed-2"]).toBeUndefined()
+        expect(stored.has("feed/feed-2")).toBe(false)
+      })
+
+      it("has its entries counted if it is to follow what was unfollowed here", async () => {
+        unreadActions.upsertManyInSession([{ id: "feed-1", count: 3 }])
+        await change(() => subscriptionSyncService.unsubscribe("feed-1"), 103)
+        readsGetMock.mockResolvedValue({ data: { "feed-1": 7 }, lastSyncId: 104 })
+        await pull(unfollowRow(103), followRow(104))
+
+        expect(getShown()).toBeDefined()
+        expect(useUnreadStore.getState().data["feed-1"]).toBe(7)
+      })
+
+      it("has its count as well when the log is faster than the answer to the unfollow", async () => {
+        unreadActions.upsertManyInSession([{ id: "feed-1", count: 3 }])
+        const unfollowed = subscriptionSyncService.unsubscribe("feed-1")
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalled())
+        readsGetMock.mockResolvedValue({ data: { "feed-1": 7 }, lastSyncId: 102 })
+        await pull(unfollowRow(101), followRow(102))
+        // Which of the rows is the own one is not known yet
+        expect(getShown()).toBeUndefined()
+        await request.answer(101)
+        await unfollowed
+
+        expect(getShown()).toBeDefined()
+        expect(useUnreadStore.getState().data["feed-1"]).toBe(7)
+      })
+
+      it("stays until the server says otherwise when the log does not bring the own one", async () => {
+        await change(() => subscriptionSyncService.unsubscribe("feed-1"), 103)
+        const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000)
+        try {
+          transactionQueue.getOverlays()
+          expect(getShown()).toBeUndefined()
+
+          // Nothing overrides what the server says any more
+          await subscriptionActions.upsertMany([followed])
+          expect(getShown()).toBeDefined()
+        } finally {
+          now.mockRestore()
+        }
+      })
+    })
+  })
+
+  it("asks again for the starred entries when another device changes a star", async () => {
+    seedCursor(20)
+    let id = 20
+    const pull = async (action: "I" | "D", entryId: string) => {
+      invalidateEntriesQueryMock.mockClear()
+      const data =
+        action === "I" ? { entryId, feedId: "feed-1", view: FeedViewType.Articles } : null
+      deltaMock.mockResolvedValue(
+        deltaResponse([
+          createAction({ id: ++id, model: "collection", modelId: entryId, action, data }),
+        ]),
+      )
+      await syncEngine.pull("manual")
+      return invalidateEntriesQueryMock.mock.calls
+    }
+
+    expect(await pull("I", "entry1")).toEqual([[{ collection: true }]])
+    expect(await pull("D", "entry1")).toEqual([[{ collection: true }]])
+
+    // What this device did itself comes back in the log
+    collectionActions.upsertManyInSession([
+      { entryId: "entry2", feedId: "feed-1", view: FeedViewType.Articles, createdAt: null },
+    ])
+    expect(await pull("I", "entry2")).toEqual([])
+    collectionActions.deleteInSession("entry2")
+    expect(await pull("D", "entry2")).toEqual([])
   })
 
   it("marks feeds dirty and refreshes unread counts on new entries, paging through the delta", async () => {
@@ -931,6 +1591,47 @@ describe("syncEngine", () => {
     expect(readsGetMock).not.toHaveBeenCalled()
   })
 
+  it("counts anew after a start if the app was ended while it applied changes", async () => {
+    seedCursor(80)
+    unreadActions.upsertManyInSession([{ id: "feed-1", count: 1 }])
+    const page = deltaResponse([
+      createAction({
+        id: 81,
+        modelId: "feed-1",
+        action: "N",
+        data: { feedId: "feed-1", count: 2, unread: 2, from: ["feed"] },
+      }),
+    ])
+    // What the database has once the counts are stored, but not the cursor
+    let stored = new Map<string, string>()
+    unreadUpsertManyMock.mockImplementationOnce(async () => {
+      stored = new Map(syncMetaStore)
+    })
+    deltaMock.mockResolvedValueOnce(page)
+    await syncEngine.pull("interval")
+    expect(stored.get("lastSyncId")).toBe("80")
+
+    // An ordinary start after that needs no recount
+    const restart = async (database: Map<string, string>) => {
+      syncEngine.clearInSession()
+      transactionQueue.clearInSession()
+      syncMetaStore.clear()
+      for (const [key, value] of database) syncMetaStore.set(key, value)
+      await syncEngine.pull("launch")
+    }
+    deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 81 }))
+    await restart(new Map(syncMetaStore))
+    expect(readsGetMock).not.toHaveBeenCalled()
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+
+    // Ended in between, the same page comes again
+    readsGetMock.mockResolvedValue({ data: { "feed-1": 3 } })
+    deltaMock.mockResolvedValueOnce(page)
+    await restart(stored)
+    expect(readsGetMock).toHaveBeenCalledTimes(1)
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+  })
+
   it("writes the counters of consecutive new-entry actions once, in order with other actions", async () => {
     seedCursor(80)
     unreadActions.upsertManyInSession([
@@ -1044,6 +1745,99 @@ describe("syncEngine", () => {
     expect(setFeedUnreadDirtyMock).toHaveBeenCalledWith("feed-1")
   })
 
+  describe("a count that takes long to arrive", () => {
+    const counts = (count: number, lastSyncId: number) => ({
+      data: { "feed-1": count },
+      lastSyncId,
+    })
+    const readRow = (id: number) =>
+      createAction({
+        id,
+        data: { entryIds: [`entry${id}`], read: true, isInbox: false, feeds: { "feed-1": 1 } },
+      })
+    let answer!: (value: object) => void
+
+    beforeEach(async () => {
+      seedCursor(20)
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 20 }))
+      await syncEngine.pull("interval")
+      unreadActions.upsertManyInSession([{ id: "feed-1", count: 5 }])
+      readsGetMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+      )
+    })
+
+    it("does not bring back what the log took off meanwhile", async () => {
+      readsGetMock.mockResolvedValue(counts(3, 22))
+      const recount = unreadSyncService.resetFromRemote()
+      deltaMock.mockResolvedValueOnce(deltaResponse([readRow(21)]))
+      await syncEngine.pull("interval")
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(4)
+
+      answer(counts(5, 20))
+      await recount
+      // It was asked for again, as it was older than what is here
+      expect(readsGetMock).toHaveBeenCalledTimes(2)
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+    })
+
+    it("is left out when it is older again", async () => {
+      readsGetMock.mockResolvedValue(counts(5, 20))
+      const recount = unreadSyncService.resetFromRemote()
+      deltaMock.mockResolvedValueOnce(deltaResponse([readRow(21)]))
+      await syncEngine.pull("interval")
+
+      answer(counts(5, 20))
+      await recount
+      expect(readsGetMock).toHaveBeenCalledTimes(2)
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(4)
+    })
+
+    it("waits until the changes are applied that are being applied", async () => {
+      let store!: () => void
+      entryPatchManyMock.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          store = resolve
+        }),
+      )
+      readsGetMock.mockResolvedValue(counts(3, 22))
+      const recount = unreadSyncService.resetFromRemote()
+      deltaMock.mockResolvedValueOnce(deltaResponse([readRow(21)]))
+      const pull = syncEngine.pull("interval")
+      await vi.waitFor(() => expect(entryPatchManyMock).toHaveBeenCalledTimes(1))
+
+      // The log is at 21 already, but its count has not been taken off yet
+      answer(counts(5, 20))
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0)
+      })
+      store()
+      await Promise.all([pull, recount])
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(3)
+    })
+  })
+
+  it("takes the counts of a server that has deleted the rows which were applied here", async () => {
+    const daysAgo = Date.now() - 4 * 24 * 60 * 60 * 1000
+    seedCursor(300, daysAgo)
+    unreadActions.upsertManyInSession([{ id: "feed-1", count: 2 }])
+    // New entries are only kept in the log for three days, so the last id is a lower one now
+    stateMock.mockResolvedValue({ code: 0, data: { lastSyncId: 250 } })
+    readsGetMock.mockResolvedValue({ data: { "feed-1": 30 }, lastSyncId: 250 })
+    deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 300 }))
+    await syncEngine.pull("launch")
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(30)
+
+    const data = { feedId: "feed-1", count: 2, unread: 2, latestPublishedAt: null, from: ["feed"] }
+    deltaMock.mockResolvedValueOnce(
+      deltaResponse([createAction({ id: 900, action: "N", modelId: "feed-1", data })]),
+    )
+    await syncEngine.pull("interval")
+    expect(useUnreadStore.getState().data["feed-1"]).toBe(32)
+  })
+
   it("takes the snapshot id from the recount answer and keeps it across restarts", async () => {
     seedCursor(300, Date.now() - 2 * 60 * 60 * 1000)
     deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 300 }))
@@ -1144,6 +1938,30 @@ describe("syncEngine", () => {
     stateMock.mockRejectedValue(new FollowAPIError("not found", 404))
     expect(await syncEngine.ensureSynced()).toBe(false)
     expect(await syncEngine.catchUp(0)).toBe(false)
+  })
+
+  it("says whether it could catch up with the change log", async () => {
+    seedCursor(20)
+    deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 20 }))
+    await syncEngine.pull("interval")
+    expect(await syncEngine.catchUp(0)).toBe(true)
+
+    deltaMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    expect(await syncEngine.catchUp(0)).toBe(false)
+    expect(await syncEngine.catchUp(0)).toBe(true)
+  })
+
+  it("does not blame a change for errors that the change log brings as well", async () => {
+    seedCursor(20)
+    const forgetServerErrors = vi.spyOn(transactionQueue, "forgetServerErrors")
+    deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 20 }))
+    await syncEngine.pull("interval")
+    expect(forgetServerErrors).not.toHaveBeenCalled()
+
+    deltaMock.mockRejectedValueOnce(new FollowAPIError("Internal error", 500))
+    await syncEngine.pull("interval")
+    expect(forgetServerErrors).toHaveBeenCalledTimes(1)
+    forgetServerErrors.mockRestore()
   })
 
   it("drops the prediction of a local mark once the change log reports the real effect", async () => {
@@ -1332,6 +2150,21 @@ describe("syncEngine", () => {
     unregister()
   })
 
+  it("loads a model again that the app has lost", async () => {
+    const bootstrap = vi.fn(async () => {})
+    const stop = registerSyncModel("lost", { bootstrap, apply: () => {} })
+    seedCursor(10)
+    deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 10 }))
+    await syncEngine.pull("interval")
+    await syncEngine.pull("interval")
+    expect(bootstrap).toHaveBeenCalledTimes(1)
+
+    await syncEngine.reloadModel("lost")
+    await syncEngine.pull("interval")
+    expect(bootstrap).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
   it("loads registered models during the first bootstrap and retries a failed one", async () => {
     const bootstrap = vi
       .fn<() => Promise<void>>()
@@ -1352,56 +2185,218 @@ describe("syncEngine", () => {
     unregister()
   })
 
-  it("brings lists up to date on the next return for entries that arrived while reading", async () => {
-    seedCursor(150)
-    useSubscriptionStore.setState((state) => ({
-      ...state,
-      data: {
-        ...state.data,
-        "feed-1": {
+  describe("new entries for the lists on the screen", () => {
+    const newEntries = (id: number, createdAt = "2026-09-18T09:00:00.000Z") =>
+      createAction({
+        id,
+        model: "timeline",
+        modelId: "feed-1",
+        action: "N",
+        createdAt,
+        data: {
           feedId: "feed-1",
-          type: "feed",
-          view: FeedViewType.Articles,
-          userId: "user-1",
-        } as never,
-      },
-    }))
-    deltaMock.mockResolvedValueOnce(
-      deltaResponse([
-        createAction({
-          id: 151,
-          model: "timeline",
-          modelId: "feed-1",
-          action: "N",
-          createdAt: "2026-09-18T09:00:00.000Z",
-          data: {
-            feedId: "feed-1",
-            count: 1,
-            unread: 1,
-            latestPublishedAt: "2026-09-18T09:00:00.000Z",
-            from: ["feed"],
-          },
-        }),
-      ]),
-    )
-    await syncEngine.pull("interval")
-    expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
-
-    // Nothing new in the log, but the entries from before are still owed to the lists.
-    deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 151 }))
-    await syncEngine.pull("resume")
-
-    expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
-    expect(refreshEntriesHeadMock).toHaveBeenCalledWith({
+          count: 1,
+          unread: 1,
+          latestPublishedAt: createdAt,
+          from: ["feed"],
+        },
+      })
+    const refreshOfArticles = {
       views: expect.arrayContaining([FeedViewType.Articles, FeedViewType.All]),
       since: Date.parse("2026-09-18T09:00:00.000Z"),
+    }
+    /** What the log has from now on: these rows once, and then nothing. */
+    const log = (...actions: SyncAction[]) =>
+      deltaMock.mockResolvedValueOnce(deltaResponse(actions))
+
+    beforeEach(() => {
+      seedCursor(150)
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 150 }))
+      useSubscriptionStore.setState((state) => ({
+        ...state,
+        data: {
+          ...state.data,
+          "feed-1": {
+            feedId: "feed-1",
+            type: "feed",
+            view: FeedViewType.Articles,
+            userId: "user-1",
+          } as never,
+        },
+      }))
     })
 
-    deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 151 }))
-    syncEngine.clearInSession()
-    seedCursor(151)
-    await syncEngine.pull("resume")
-    expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+    it("are asked for on the next return if they arrived while reading", async () => {
+      log(newEntries(151))
+      await syncEngine.pull("interval")
+      expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+      // Nothing new in the log, but the entries from before are still owed to the lists.
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+
+      syncEngine.clearInSession()
+      seedCursor(151)
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      {
+        name: "a wrong count or a page that is opened",
+        ask: () => syncEngine.ensureSynced(),
+      },
+      { name: "a change that the server made", ask: () => syncEngine.catchUp(0) },
+    ])("wait for the next return if $name has the app ask for changes", async ({ ask }) => {
+      await syncEngine.pull("interval")
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000)
+      log(newEntries(151))
+      expect(await ask()).toBe(true)
+      now.mockRestore()
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(1)
+      expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+    })
+
+    describe("that the server did not log, as nobody asked for changes", () => {
+      const HOUR = 60 * 60_000
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"], now: Date.now() })
+        return () => {
+          vi.useRealTimers()
+        }
+      })
+      const passTime = (milliseconds: number) => vi.setSystemTime(Date.now() + milliseconds)
+      const unreachable = () => deltaMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+
+      it("are asked for in all lists on a return after more than an hour", async () => {
+        await syncEngine.pull("interval")
+        passTime(50 * 60_000)
+        await syncEngine.pull("resume")
+        expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+        // The requests of this time got no answer
+        for (let i = 0; i < 3; i++) {
+          passTime(HOUR)
+          unreachable()
+          await syncEngine.pull("interval")
+        }
+        await syncEngine.pull("resume")
+        expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith({})
+
+        await syncEngine.pull("resume")
+        expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+      })
+
+      it("wait for the next return if the app asks by itself after that time", async () => {
+        await syncEngine.pull("interval")
+        passTime(2 * HOUR)
+        // As in the background
+        await syncEngine.pull("interval")
+        expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+        passTime(60_000)
+        await syncEngine.pull("resume")
+        expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith({})
+      })
+
+      it("are not asked for at a start, which loads the lists by itself", async () => {
+        await syncEngine.pull("launch")
+        expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+      })
+    })
+
+    it("are asked for once more on the next return if that failed", async () => {
+      log(newEntries(151))
+      refreshEntriesHeadMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(2)
+      expect(refreshEntriesHeadMock).toHaveBeenLastCalledWith(refreshOfArticles)
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("are asked for on a return right after the app asked for changes", async () => {
+      log(newEntries(151))
+      await syncEngine.pull("interval")
+
+      // A return brings more than one event
+      syncEngine.resume()
+      syncEngine.resume()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+      expect(deltaMock).toHaveBeenCalledTimes(1)
+    })
+
+    /** Comes back while the app asks for changes, which ends as it is told then. */
+    const comeBackMeanwhile = async (
+      end: () => ReturnType<typeof deltaResponse>,
+      come: () => void = () => {
+        // A return brings more than one event
+        syncEngine.resume()
+        syncEngine.resume()
+      },
+    ) => {
+      let answer: () => void = () => {}
+      deltaMock.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => (answer = resolve))
+        return end()
+      })
+      void syncEngine.pull("interval")
+      await vi.waitFor(() => expect(deltaMock).toHaveBeenCalled())
+      come()
+      answer()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const cutOff = () => {
+      throw new TypeError("Failed to fetch")
+    }
+
+    it.each([
+      { name: "a return", come: undefined },
+      { name: "a start", come: () => void syncEngine.pull("launch") },
+    ])("are asked for on $name while the app asks for changes", async ({ come }) => {
+      await comeBackMeanwhile(() => deltaResponse([newEntries(151)]), come)
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+      expect(deltaMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("are asked for on a return whose request was cut off in the background", async () => {
+      // It asks once more at once
+      const more = vi.fn(async () => deltaResponse([newEntries(151)]))
+      await comeBackMeanwhile(() => {
+        deltaMock.mockImplementationOnce(more)
+        return cutOff()
+      })
+      expect(more).toHaveBeenCalledTimes(1)
+      expect(deltaMock).toHaveBeenCalledTimes(2)
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+    })
+
+    it("are asked for with the next answer if the return got none", async () => {
+      await comeBackMeanwhile(() => {
+        deltaMock.mockImplementationOnce(async () => cutOff())
+        return cutOff()
+      })
+      expect(deltaMock).toHaveBeenCalledTimes(2)
+      expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+      log(newEntries(151))
+      await syncEngine.pull("interval")
+      await vi.waitFor(() => expect(refreshEntriesHeadMock).toHaveBeenCalled())
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith(refreshOfArticles)
+
+      // The return is over then
+      log(newEntries(152))
+      await syncEngine.pull("interval")
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("bootstraps again when the server asks for a reset", async () => {

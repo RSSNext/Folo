@@ -1,25 +1,26 @@
 import { FeedViewType } from "@follow/constants"
+import { FollowAPIError } from "@follow-app/client-sdk"
 import { QueryClient } from "@tanstack/react-query"
-import { beforeEach, describe, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 
 import { apiContext, queryClientContext } from "../../context"
+import { clearAccountInSession, startSessionCheck } from "../../sync/account"
 import type { SyncEngineHandle } from "../../sync/sync-status"
-import { registerSyncEngine } from "../../sync/sync-status"
+import { registerSyncEngine, setSyncEngineActive } from "../../sync/sync-status"
+import type { TransactionRecord } from "../../sync/transaction-queue"
+import { transactionQueue } from "../../sync/transaction-queue"
 import type { FollowAPI } from "../../types"
+import { useEntryStore } from "../entry/store"
+import type { EntryModel } from "../entry/types"
 import { getFeedByIdOrUrl } from "../feed/getter"
 import { feedSyncServices, useFeedStore } from "../feed/store"
 import type { FeedModel } from "../feed/types"
 import { useListStore } from "../list/store"
 import type { ListModel } from "../list/types"
-import { useUnreadStore } from "../unread/store"
+import { unreadActions, unreadSyncService, useUnreadStore } from "../unread/store"
 import { getSortedGroupedSubscriptionSelector, getSubscriptionByFeedId } from "./getter"
-import {
-  getConfirmedSubscriptionChange,
-  subscriptionActions,
-  subscriptionSyncService,
-  useSubscriptionStore,
-} from "./store"
-import type { SubscriptionModel } from "./types"
+import { subscriptionActions, subscriptionSyncService, useSubscriptionStore } from "./store"
+import type { SubscriptionForm, SubscriptionModel } from "./types"
 
 const mocks = vi.hoisted(() => ({
   upsertSubscriptionRows: vi.fn(),
@@ -28,11 +29,10 @@ const mocks = vi.hoisted(() => ({
   unreadUpsertMany: vi.fn(),
   batchUpdate: vi.fn(),
   update: vi.fn(),
-  patch: vi.fn(),
   updateCategory: vi.fn(),
   deleteCategory: vi.fn(),
-  patchMany: vi.fn(),
   create: vi.fn(),
+  outbox: [] as Array<Omit<TransactionRecord, "createdAt"> & { createdAt: Date }>,
 }))
 
 vi.mock("i18next", async (importOriginal) => ({
@@ -57,10 +57,41 @@ vi.mock("@follow/database/services/subscription", () => ({
   SubscriptionService: {
     upsertMany: mocks.upsertSubscriptionRows,
     delete: mocks.deleteSubscriptionRows,
-    patch: mocks.patch,
-    patchMany: mocks.patchMany,
+    reset: vi.fn(async () => {}),
   },
 }))
+
+vi.mock("@follow/database/services/sync-transaction", () => ({
+  SyncTransactionService: {
+    insert: vi.fn(async (row: (typeof mocks.outbox)[number]) => {
+      // As in the database, where it is JSON
+      mocks.outbox.push({ ...row, payload: JSON.parse(JSON.stringify(row.payload)) })
+    }),
+    deleteMany: vi.fn(async (ids: string[]) => {
+      mocks.outbox = mocks.outbox.filter(({ id }) => !ids.includes(id))
+    }),
+    getAll: vi.fn(async () => [...mocks.outbox]),
+    reset: vi.fn(async () => {}),
+  },
+}))
+
+vi.mock("@follow/database/services/sync-meta", () => ({
+  SyncMetaService: {
+    get: vi.fn(async () => null),
+    set: vi.fn(async () => {}),
+    delete: vi.fn(async () => {}),
+  },
+}))
+
+/** All changes that wait were sent, and answered. */
+const send = () => transactionQueue.flush()
+
+const createListSubscription = (listId: string): SubscriptionModel => ({
+  ...createSubscription("", FeedViewType.Articles, null),
+  feedId: null,
+  listId,
+  type: "list",
+})
 
 const createSubscription = (
   feedId: string,
@@ -106,18 +137,22 @@ const seed = (subscriptions: SubscriptionModel[]) => {
 }
 
 describe("subscriptionSyncService", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
+    mocks.outbox = []
+    transactionQueue.clearInSession()
+    await subscriptionActions.reset()
+    unreadActions.upsertManyInSession([], { reset: true })
+    clearAccountInSession()
+    startSessionCheck().confirm("user")
     mocks.batchUpdate.mockResolvedValue({})
     mocks.updateCategory.mockResolvedValue({})
     mocks.deleteCategory.mockResolvedValue({})
-    mocks.patchMany.mockResolvedValue(undefined)
     mocks.update.mockResolvedValue({})
     mocks.deleteSubscriptions.mockResolvedValue({})
     mocks.deleteSubscriptionRows.mockResolvedValue(undefined)
     mocks.upsertSubscriptionRows.mockResolvedValue(undefined)
     mocks.unreadUpsertMany.mockResolvedValue(undefined)
-    mocks.patch.mockResolvedValue(undefined)
     queryClientContext.provide(new QueryClient())
     apiContext.provide({
       subscriptions: {
@@ -130,7 +165,12 @@ describe("subscriptionSyncService", () => {
     } as unknown as FollowAPI)
   })
 
-  test("skips a subscription in a view the app has no list for, keeping the others", () => {
+  afterEach(() => {
+    transactionQueue.clearInSession()
+    vi.useRealTimers()
+  })
+
+  test("skips a subscription in a view the app has no list for, keeping the others", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {})
     seed([])
 
@@ -145,7 +185,7 @@ describe("subscriptionSyncService", () => {
     expect([...state.feedIdByView[FeedViewType.All]].sort()).toEqual(["a", "b"])
 
     // A change to such a view keeps the subscription where it is
-    subscriptionActions.patchInSession("a", { view: 99 as FeedViewType, title: "Renamed" })
+    await subscriptionActions.patch("a", { view: 99 as FeedViewType, title: "Renamed" })
     expect(useSubscriptionStore.getState().data.a).toMatchObject({
       view: FeedViewType.Articles,
       title: "Renamed",
@@ -186,6 +226,53 @@ describe("subscriptionSyncService", () => {
     expect(state.data.a!.category).toBe("Tech")
   })
 
+  test("asks again for the entries of the views that feeds are moved between, and of no other", async () => {
+    const client = new QueryClient()
+    queryClientContext.provide(client)
+    const { All, Articles, SocialMedia, Pictures, Videos } = FeedViewType
+    const views = [All, Articles, SocialMedia, Pictures, Videos]
+    const keyOf = (view: FeedViewType) => ["entries", undefined, undefined, undefined, view]
+    const staleAfter = async (change: Promise<void>) => {
+      await change
+      await transactionQueue.flush()
+      const stale = views.filter((view) => client.getQueryState(keyOf(view))?.isInvalidated)
+      // Entries that were asked for again are no longer stale
+      for (const view of views) client.setQueryData(keyOf(view), [])
+      return stale
+    }
+    await staleAfter(Promise.resolve())
+    seed([
+      createSubscription("a", Articles, null),
+      createSubscription("b", Articles, "Tech"),
+      createSubscription("c", Pictures, "Tech"),
+    ])
+
+    expect(
+      await staleAfter(
+        subscriptionSyncService.batchUpdateSubscription({
+          feedIds: ["a", "b"],
+          category: "Tech",
+          view: Articles,
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      await staleAfter(
+        subscriptionSyncService.batchUpdateSubscription({ feedIds: ["a", "c"], view: Pictures }),
+      ),
+    ).toEqual([All, Articles, Pictures])
+    // A folder of the All view, whose feeds come from several views
+    expect(
+      await staleAfter(
+        subscriptionSyncService.changeCategoryView({
+          category: "Tech",
+          currentView: All,
+          newView: Videos,
+        }),
+      ),
+    ).toEqual([All, Articles, Pictures, Videos])
+  })
+
   test("renames a folder of the All view in every view it spans", async () => {
     seed([
       createSubscription("a", FeedViewType.Articles, "Tech"),
@@ -203,6 +290,7 @@ describe("subscriptionSyncService", () => {
     expect(state.data.b!.category).toBe("Science")
     expect([...state.categories[FeedViewType.Articles]]).toEqual(["Science"])
     expect([...state.categories[FeedViewType.Pictures]]).toEqual(["Science"])
+    await send()
     expect(mocks.updateCategory).toHaveBeenCalledWith({
       from: "Tech",
       to: "Science",
@@ -233,13 +321,17 @@ describe("subscriptionSyncService", () => {
       createSubscription("b", FeedViewType.Articles, "Example.com"),
     ])
 
+    // Which feeds get the new name is known then, also without a word from the change log
+    setSyncEngineActive(true)
     try {
       await subscriptionSyncService.renameCategory({
         lastCategory: "Example.com",
         newCategory: "Blogs",
         view: FeedViewType.Articles,
       })
+      await send()
     } finally {
+      setSyncEngineActive(false)
       useFeedStore.setState({ feeds: {} })
     }
 
@@ -257,6 +349,7 @@ describe("subscriptionSyncService", () => {
       ...createSubscription("a", FeedViewType.Articles, "World"),
       title: "BBC W",
     })
+    await send()
 
     expect(mocks.update).toHaveBeenCalledTimes(1)
     expect(mocks.update).toHaveBeenCalledWith({ title: "BBC W", feedId: "a", listId: undefined })
@@ -273,6 +366,7 @@ describe("subscriptionSyncService", () => {
       ...createSubscription("a", FeedViewType.Articles, "News"),
       category: "Blogs",
     })
+    await send()
 
     expect(mocks.update).toHaveBeenCalledWith({ category: "Blogs", feedId: "a", listId: undefined })
     const state = useSubscriptionStore.getState()
@@ -291,110 +385,46 @@ describe("subscriptionSyncService", () => {
       isPrivate: false,
     })
 
-    expect(mocks.update).not.toHaveBeenCalled()
+    expect(transactionQueue.getPendingCount()).toBe(0)
     expect(useSubscriptionStore.getState().data.a!.category).toBeNull()
   })
 
-  test("renames the feeds another device moved into the category since the last pull", async () => {
+  test("renames also what another device files under the old name before that is sent", async () => {
     seed([
       createSubscription("a", FeedViewType.Articles, "CatB2"),
       createSubscription("b", FeedViewType.Articles, null),
+      createSubscription("c", FeedViewType.Articles, "CatB2"),
+      createSubscription("other view", FeedViewType.Pictures, "CatB2"),
     ])
-    const catchUp = vi.fn(async () => {
-      // The pull brings the other device's move of "b" into the category.
-      subscriptionActions.patchInSession("b", { category: "CatB2" })
-      return true
-    })
-    registerSyncEngine({ catchUp } as unknown as SyncEngineHandle)
-
-    try {
-      await subscriptionSyncService.renameCategory({
-        lastCategory: "CatB2",
-        newCategory: "CatB3",
-        view: FeedViewType.Articles,
-      })
-    } finally {
-      registerSyncEngine(null)
-    }
-
-    expect(catchUp).toHaveBeenCalledTimes(1)
-    // By name, so the server also renames a feed moved in after the pull
-    expect(mocks.updateCategory).toHaveBeenCalledWith({
-      from: "CatB2",
-      to: "CatB3",
+    await subscriptionSyncService.renameCategory({
+      lastCategory: "CatB2",
+      newCategory: "CatB3",
       view: FeedViewType.Articles,
     })
-    const state = useSubscriptionStore.getState()
-    expect(state.data.b!.category).toBe("CatB3")
-  })
+    await subscriptionActions.patch("b", { category: "CatB2" })
+    // It was taken out of the category before that
+    await subscriptionActions.patch("c", { category: "Other" })
 
-  test("leaves out a feed another device took out of the category since the last pull", async () => {
-    seed([
-      createSubscription("a", FeedViewType.Articles, "Tech"),
-      createSubscription("c", FeedViewType.Articles, "Tech"),
+    const { data, categories } = useSubscriptionStore.getState()
+    expect(Object.values(data).map((s) => s.category)).toEqual(["CatB3", "CatB3", "Other", "CatB2"])
+    expect([...categories[FeedViewType.Articles]].sort()).toEqual(["CatB3", "Other"])
+    // The database has what the server says until it has answered
+    expect(mocks.upsertSubscriptionRows).toHaveBeenCalledWith([
+      expect.objectContaining({ id: "feed/b", category: "CatB2" }),
     ])
-    registerSyncEngine({
-      catchUp: async () => {
-        subscriptionActions.patchInSession("c", { category: "Other" })
-        return true
-      },
-    } as unknown as SyncEngineHandle)
 
-    try {
-      await subscriptionSyncService.renameCategory({
-        lastCategory: "Tech",
-        newCategory: "Science",
-        view: FeedViewType.Articles,
-      })
-    } finally {
-      registerSyncEngine(null)
-    }
-
-    expect(mocks.updateCategory).toHaveBeenCalledWith({
-      from: "Tech",
-      to: "Science",
-      view: FeedViewType.Articles,
-    })
-    const state = useSubscriptionStore.getState()
-    expect(state.data.c!.category).toBe("Other")
-    expect(mocks.patchMany).toHaveBeenCalledWith({
-      feedIds: ["a"],
-      data: { category: "Science" },
-    })
+    await send()
+    // By name, so the server renames all of them as well
+    expect(mocks.updateCategory.mock.calls).toEqual([
+      [{ from: "CatB2", to: "CatB3", view: FeedViewType.Articles }],
+    ])
+    expect(mocks.upsertSubscriptionRows).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: "feed/a", category: "CatB3" }),
+      expect.objectContaining({ id: "feed/b", category: "CatB3" }),
+    ])
   })
 
-  test("renames at once and does not wait long for the pull on a slow network", async () => {
-    vi.useFakeTimers()
-    seed([createSubscription("a", FeedViewType.Articles, "Tech")])
-    registerSyncEngine({
-      catchUp: () => new Promise<boolean>(() => {}),
-    } as unknown as SyncEngineHandle)
-
-    try {
-      const rename = subscriptionSyncService.renameCategory({
-        lastCategory: "Tech",
-        newCategory: "Science",
-        view: FeedViewType.Articles,
-      })
-      await vi.advanceTimersByTimeAsync(0)
-      expect(useSubscriptionStore.getState().data.a!.category).toBe("Science")
-      expect(mocks.updateCategory).not.toHaveBeenCalled()
-
-      await vi.advanceTimersByTimeAsync(2000)
-      await rename
-    } finally {
-      registerSyncEngine(null)
-      vi.useRealTimers()
-    }
-
-    expect(mocks.updateCategory).toHaveBeenCalledWith({
-      from: "Tech",
-      to: "Science",
-      view: FeedViewType.Articles,
-    })
-  })
-
-  test("forgets a category renamed on another device once no feed uses it", () => {
+  test("forgets a category renamed on another device once no feed uses it", async () => {
     seed([
       createSubscription("a", FeedViewType.Articles, "CatB4"),
       createSubscription("b", FeedViewType.Articles, "CatB4"),
@@ -402,18 +432,18 @@ describe("subscriptionSyncService", () => {
     ])
 
     // The change log delivers the rename as one category change per feed.
-    subscriptionActions.patchInSession("a", { category: "CatB5" })
+    await subscriptionActions.patch("a", { category: "CatB5" })
     let { categories } = useSubscriptionStore.getState()
     expect(categories[FeedViewType.Articles].has("CatB4")).toBe(true)
 
-    subscriptionActions.patchInSession("b", { category: "CatB5" })
+    await subscriptionActions.patch("b", { category: "CatB5" })
     categories = useSubscriptionStore.getState().categories
     expect([...categories[FeedViewType.Articles]]).toEqual(["CatB5"])
     // Another view still has a folder of that name.
     expect(categories[FeedViewType.Pictures].has("CatB4")).toBe(true)
     expect(categories[FeedViewType.All].has("CatB4")).toBe(true)
 
-    subscriptionActions.patchInSession("c", { category: "CatB5" })
+    await subscriptionActions.patch("c", { category: "CatB5" })
     categories = useSubscriptionStore.getState().categories
     expect(categories[FeedViewType.All].has("CatB4")).toBe(false)
   })
@@ -432,12 +462,7 @@ describe("subscriptionSyncService", () => {
   })
 
   test("moves a list to its new view when the list is edited", async () => {
-    const list: SubscriptionModel = {
-      ...createSubscription("", FeedViewType.Articles, null),
-      feedId: null,
-      listId: "list1",
-      type: "list",
-    }
+    const list = createListSubscription("list1")
     const state = useSubscriptionStore.getState()
     useSubscriptionStore.setState({
       data: { list1: list },
@@ -456,97 +481,480 @@ describe("subscriptionSyncService", () => {
   })
 
   test("clears the unread counts of feeds followed only through an unfollowed list", async () => {
-    const list: SubscriptionModel = {
-      ...createSubscription("", FeedViewType.Articles, null),
-      feedId: null,
-      listId: "list1",
-      type: "list",
-    }
     seed([createSubscription("direct", FeedViewType.Articles, null)])
-    useSubscriptionStore.setState((state) => ({ data: { ...state.data, list1: list } }))
+    subscriptionActions.upsertManyInSession([createListSubscription("list1")])
     useListStore.setState({
       lists: { list1: { id: "list1", feedIds: ["direct", "listOnly"] } as ListModel },
     })
-    useUnreadStore.setState({ data: { direct: 3, listOnly: 5 } })
+    await unreadActions.upsertMany({ direct: 3, listOnly: 5 })
 
     await subscriptionSyncService.unsubscribe("list1")
-    await vi.waitFor(() => expect(useUnreadStore.getState().data.listOnly).toBe(0))
-    expect(useUnreadStore.getState().data.direct).toBe(3)
+    expect(useUnreadStore.getState().data).toEqual({ direct: 3, listOnly: 0 })
+    // It counts as read for good once the server has the unfollow
+    expect(mocks.unreadUpsertMany).toHaveBeenCalledTimes(1)
+    await send()
+    expect(mocks.unreadUpsertMany.mock.lastCall![0]).toEqual([{ id: "listOnly", count: 0 }])
+    expect(useUnreadStore.getState().data).toEqual({ direct: 3, listOnly: 0 })
+  })
+
+  test("keeps the unread count of an unfollowed feed that a followed list has as well", async () => {
+    seed([
+      createSubscription("inList", FeedViewType.Articles, null),
+      createSubscription("alone", FeedViewType.Articles, null),
+    ])
+    subscriptionActions.upsertManyInSession([createListSubscription("list1")])
+    useListStore.setState({
+      lists: { list1: { id: "list1", feedIds: ["inList"] } as ListModel },
+    })
+    await unreadActions.upsertMany({ inList: 3, alone: 5 })
+
+    await subscriptionSyncService.unsubscribe(["inList", "alone"])
+    await send()
+    expect(useUnreadStore.getState().data).toEqual({ inList: 3, alone: 0 })
   })
 
   test("unfollows the selected feeds and lists in one request", async () => {
-    const createList = (listId: string): SubscriptionModel => ({
-      ...createSubscription("", FeedViewType.Articles, null),
-      feedId: null,
-      listId,
-      type: "list",
-    })
-    seed([
+    const feeds = [
       createSubscription("feed1", FeedViewType.Articles, null),
       createSubscription("feed2", FeedViewType.Articles, null),
-    ])
-    useSubscriptionStore.setState((state) => ({
-      data: { ...state.data, list1: createList("list1"), list2: createList("list2") },
-      listIdByView: {
-        ...state.listIdByView,
-        [FeedViewType.All]: new Set(["list1", "list2"]),
-        [FeedViewType.Articles]: new Set(["list1", "list2"]),
-      },
-    }))
-    let syncId = 40
-    mocks.deleteSubscriptions.mockImplementation(async () => ({ code: 0, lastSyncId: ++syncId }))
+    ]
+    const lists = [createListSubscription("list1"), createListSubscription("list2")]
+    subscriptionActions.upsertManyInSession([...feeds, ...lists])
+    mocks.deleteSubscriptions.mockResolvedValue({ code: 0 })
 
     await subscriptionSyncService.unsubscribe(["feed1", "list1", "feed2", "list2"])
+    const getIds = () => {
+      const { data, listIdByView, feedIdByView, subscriptionIdSet } =
+        useSubscriptionStore.getState()
+      return [Object.keys(data), feedIdByView, listIdByView, subscriptionIdSet].flatMap((ids) =>
+        Array.isArray(ids) ? ids : ids instanceof Set ? [...ids] : [...ids[FeedViewType.Articles]],
+      )
+    }
+    expect(getIds()).toEqual([])
+    // The database keeps them until the server has the unfollow
+    expect(mocks.deleteSubscriptionRows).not.toHaveBeenCalled()
 
+    await send()
     expect(mocks.deleteSubscriptions.mock.calls).toEqual([
       [{ feedIdList: ["feed1", "feed2"], listIdList: ["list1", "list2"] }],
     ])
-    const state = useSubscriptionStore.getState()
-    expect(Object.keys(state.data)).toEqual([])
-    expect([...state.listIdByView[FeedViewType.Articles]]).toEqual([])
     expect(mocks.deleteSubscriptionRows).toHaveBeenCalledWith([
       "feed/feed1",
-      "list/list1",
       "feed/feed2",
+      "list/list1",
       "list/list2",
     ])
-    // The unfollows stay confirmed until the change log reaches the request's sync id
-    expect(getConfirmedSubscriptionChange("feed2")).toEqual({ subscription: null, syncId: 41 })
-    expect(getConfirmedSubscriptionChange("list1")).toEqual({ subscription: null, syncId: 41 })
-    expect(getConfirmedSubscriptionChange("list2")).toEqual({ subscription: null, syncId: 41 })
+
+    // An answer with everything that is followed can be from before the unfollow
+    await subscriptionActions.upsertMany([...feeds, ...lists], { resetBeforeUpsert: true })
+    expect(getIds()).toEqual([])
   })
 
-  test("puts the selection back when its unfollow failed", async () => {
-    const list: SubscriptionModel = {
-      ...createSubscription("", FeedViewType.Articles, null),
-      feedId: null,
-      listId: "failingList",
-      type: "list",
-    }
-    seed([createSubscription("leaving", FeedViewType.Articles, null)])
-    useSubscriptionStore.setState((state) => ({
-      data: { ...state.data, failingList: list },
-      listIdByView: {
-        ...state.listIdByView,
-        [FeedViewType.All]: new Set(["failingList"]),
-        [FeedViewType.Articles]: new Set(["failingList"]),
-      },
-    }))
-    const error = new Error("Network error")
+  test("puts back what the server refused to unfollow", async () => {
+    subscriptionActions.upsertManyInSession([
+      createSubscription("leaving", FeedViewType.Articles, "News"),
+      createListSubscription("failingList"),
+    ])
+    await unreadActions.upsertMany({ leaving: 3 })
+    const onFailure = vi.fn()
+    const stopListening = transactionQueue.onFailure(onFailure)
+    const error = new FollowAPIError("No", 422)
     // The server unfollows the feeds and lists of one request together, or none of them
     mocks.deleteSubscriptions.mockRejectedValue(error)
 
-    await expect(subscriptionSyncService.unsubscribe(["leaving", "failingList"])).rejects.toBe(
-      error,
-    )
+    await subscriptionSyncService.unsubscribe(["leaving", "failingList"])
+    expect(useSubscriptionStore.getState().data).toEqual({})
+    expect(useUnreadStore.getState().data).toEqual({ leaving: 0 })
+    await send()
+    stopListening()
 
     const state = useSubscriptionStore.getState()
     expect(Object.keys(state.data).sort()).toEqual(["failingList", "leaving"])
     expect(state.listIdByView[FeedViewType.Articles].has("failingList")).toBe(true)
     expect(state.feedIdByView[FeedViewType.Articles].has("leaving")).toBe(true)
+    expect(state.categories[FeedViewType.Articles].has("News")).toBe(true)
+    expect(useUnreadStore.getState().data).toEqual({ leaving: 3 })
     expect(mocks.deleteSubscriptionRows).not.toHaveBeenCalled()
-    expect(getConfirmedSubscriptionChange("failingList")).toBeUndefined()
-    expect(getConfirmedSubscriptionChange("leaving")).toBeUndefined()
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error }))
+  })
+
+  describe("without an answer", () => {
+    const offline = new TypeError("Failed to fetch")
+    const broken = new FollowAPIError("Internal error", 500)
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      subscriptionActions.upsertManyInSession([
+        createSubscription("a", FeedViewType.Articles, "News"),
+        createSubscription("b", FeedViewType.Articles, "News"),
+        createSubscription("c", FeedViewType.Articles, null),
+      ])
+      for (const request of [
+        mocks.update,
+        mocks.batchUpdate,
+        mocks.updateCategory,
+        mocks.deleteCategory,
+        mocks.deleteSubscriptions,
+      ]) {
+        request.mockRejectedValue(offline)
+      }
+    })
+
+    /** What each is filed under, with its view. */
+    const getShown = () =>
+      Object.fromEntries(
+        Object.entries(useSubscriptionStore.getState().data).map(
+          ([id, { view, category, title }]) => [id, [view, category, title]],
+        ),
+      )
+
+    const { Articles, Videos } = FeedViewType
+    const changes = [
+      {
+        name: "an unfollow",
+        make: () => subscriptionSyncService.unsubscribe("a"),
+        request: mocks.deleteSubscriptions,
+        shown: { b: [Articles, "News", null], c: [Articles, null, null] },
+      },
+      {
+        name: "an edit",
+        make: () =>
+          subscriptionSyncService.edit({
+            ...createSubscription("a", Videos, "Clips"),
+            title: "Mine",
+          }),
+        request: mocks.update,
+        shown: {
+          a: [Videos, "Clips", "Mine"],
+          b: [Articles, "News", null],
+          c: [Articles, null, null],
+        },
+      },
+      {
+        name: "a new name of a category",
+        make: () =>
+          subscriptionSyncService.renameCategory({
+            lastCategory: "News",
+            newCategory: "Daily",
+            view: Articles,
+          }),
+        request: mocks.updateCategory,
+        shown: {
+          a: [Articles, "Daily", null],
+          b: [Articles, "Daily", null],
+          c: [Articles, null, null],
+        },
+      },
+      {
+        name: "another view of a category",
+        make: () =>
+          subscriptionSyncService.changeCategoryView({
+            category: "News",
+            currentView: Articles,
+            newView: Videos,
+          }),
+        request: mocks.batchUpdate,
+        shown: {
+          a: [Videos, "News", null],
+          b: [Videos, "News", null],
+          c: [Articles, null, null],
+        },
+      },
+      {
+        name: "the end of a category",
+        make: () => subscriptionSyncService.deleteCategory({ category: "News", view: Articles }),
+        request: mocks.deleteCategory,
+        shown: {
+          a: [Articles, null, null],
+          b: [Articles, null, null],
+          c: [Articles, null, null],
+        },
+      },
+    ]
+
+    test.each(changes)("keeps $name, and sends it again", async ({ make, request, shown }) => {
+      await make()
+      await send()
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(getShown()).toEqual(shown)
+
+      request.mockRejectedValue(broken)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(request.mock.calls.length).toBeGreaterThan(1)
+      expect(getShown()).toEqual(shown)
+
+      request.mockResolvedValue({ code: 0, lastSyncId: 7 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+      expect(getShown()).toEqual(shown)
+    })
+
+    test.each(changes)("has $name again after a restart", async ({ make, request, shown }) => {
+      const stored = Object.values(useSubscriptionStore.getState().data)
+      await make()
+      await send()
+      expect(mocks.outbox).toHaveLength(1)
+
+      transactionQueue.clearInSession()
+      await subscriptionActions.reset()
+      subscriptionActions.upsertManyInSession(stored)
+      await transactionQueue.restore()
+      expect(getShown()).toEqual(shown)
+
+      const [body] = request.mock.calls[0]!
+      request.mockClear()
+      request.mockResolvedValue({ code: 0, lastSyncId: 7 })
+      await send()
+      expect(request.mock.calls).toEqual([[body]])
+      expect(mocks.outbox).toEqual([])
+      expect(getShown()).toEqual(shown)
+    })
+
+    test("sends changes that build on each other in their order", async () => {
+      const rename = (lastCategory: string, newCategory: string, view: FeedViewType) =>
+        subscriptionSyncService.renameCategory({ lastCategory, newCategory, view })
+      await rename("News", "Morning", Articles)
+      await subscriptionSyncService.changeCategoryView({
+        category: "Morning",
+        currentView: Articles,
+        newView: Videos,
+      })
+      await rename("Morning", "Evening", Videos)
+      await subscriptionSyncService.unsubscribe("b")
+      const shown = { a: [Videos, "Evening", null], c: [Articles, null, null] }
+      expect(getShown()).toEqual(shown)
+
+      const sent: unknown[] = []
+      for (const [name, request] of Object.entries({
+        updateCategory: mocks.updateCategory,
+        batchUpdate: mocks.batchUpdate,
+        deleteSubscriptions: mocks.deleteSubscriptions,
+      })) {
+        request.mockImplementation(async (body: unknown) => {
+          sent.push([name, body])
+          expect(getShown()).toEqual(shown)
+          return { code: 0, lastSyncId: sent.length }
+        })
+      }
+      await send()
+      expect(sent).toEqual([
+        ["updateCategory", { from: "News", to: "Morning", view: Articles }],
+        ["batchUpdate", { feedIds: ["a", "b"], view: Videos }],
+        ["updateCategory", { from: "Morning", to: "Evening", view: Videos }],
+        ["deleteSubscriptions", { feedIdList: ["b"] }],
+      ])
+      expect(getShown()).toEqual(shown)
+    })
+
+    test("takes back one that is refused, and keeps those after it", async () => {
+      await subscriptionSyncService.renameCategory({
+        lastCategory: "News",
+        newCategory: "Daily",
+        view: Articles,
+      })
+      await subscriptionSyncService.edit({ ...createSubscription("c", Videos, null), title: "C" })
+      // Another device gave it a title meanwhile
+      await subscriptionActions.patch("a", { title: "Theirs" })
+
+      mocks.updateCategory.mockRejectedValue(new FollowAPIError("No", 422))
+      await send()
+      expect(getShown()).toEqual({
+        a: [Articles, "News", "Theirs"],
+        b: [Articles, "News", null],
+        c: [Videos, null, "C"],
+      })
+    })
+
+    test("says nothing about an edit of what is not followed any more", async () => {
+      const onFailure = vi.fn()
+      const stopListening = transactionQueue.onFailure(onFailure)
+      mocks.update.mockRejectedValue(new FollowAPIError("Feed not found", 404))
+      await subscriptionSyncService.edit({
+        ...createSubscription("c", Articles, null),
+        title: "Mine",
+      })
+      await send()
+      stopListening()
+
+      expect(transactionQueue.getPendingCount()).toBe(0)
+      expect(getShown().c).toEqual([Articles, null, null])
+      expect(onFailure).not.toHaveBeenCalled()
+    })
+
+    test("takes marks off the counts once after a restart, also behind an unfollow", async () => {
+      const entries = Object.fromEntries(
+        ["b1", "b2"].map((id) => [id, { id, feedId: "b", read: false } as EntryModel]),
+      )
+      const counts = { a: 3, b: 4 }
+      const stored = Object.values(useSubscriptionStore.getState().data)
+      useEntryStore.setState({ data: entries })
+      await unreadActions.upsertMany(counts)
+      await subscriptionSyncService.unsubscribe("a")
+      await unreadSyncService.markEntriesAsRead(["b1", "b2"])
+      expect(useUnreadStore.getState().data).toEqual({ a: 0, b: 2 })
+
+      transactionQueue.clearInSession()
+      await subscriptionActions.reset()
+      subscriptionActions.upsertManyInSession(stored)
+      unreadActions.upsertManyInSession(
+        Object.entries(counts).map(([id, count]) => ({ id, count })),
+        { reset: true },
+      )
+      useEntryStore.setState({ data: entries })
+      await transactionQueue.restore()
+      expect(useUnreadStore.getState().data).toEqual({ a: 0, b: 2 })
+      expect(getShown().a).toBeUndefined()
+    })
+
+    const form: SubscriptionForm = {
+      url: undefined,
+      feedId: "a",
+      listId: undefined,
+      view: Articles,
+      category: "News",
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: null,
+    }
+    const feed = { type: "feed", id: "a", url: "https://example.com/a.xml", title: "A" }
+
+    describe("an unfollow that is undone", () => {
+      beforeEach(async () => {
+        await unreadActions.upsertMany({ a: 3 })
+        mocks.create.mockResolvedValue({ code: 0, feed, list: null, unread: { a: 3 } })
+      })
+      const isBack = () => {
+        expect(getShown().a).toEqual([Articles, "News", null])
+        expect(useUnreadStore.getState().data.a).toBe(3)
+      }
+
+      test("is forgotten if it was not sent yet", async () => {
+        await subscriptionSyncService.unsubscribe("a")
+        await subscriptionSyncService.unsubscribe("b")
+        await subscriptionSyncService.undoUnsubscribe(form)
+        isBack()
+        expect(mocks.deleteSubscriptions).not.toHaveBeenCalled()
+
+        // Others go on
+        expect(getShown().b).toBeUndefined()
+        mocks.deleteSubscriptions.mockReset().mockResolvedValue({ code: 0 })
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(mocks.deleteSubscriptions.mock.calls).toEqual([[{ feedIdList: ["b"] }]])
+        expect(mocks.create).not.toHaveBeenCalled()
+        expect(mocks.outbox).toEqual([])
+        isBack()
+      })
+
+      test("is followed again if the server has it", async () => {
+        mocks.deleteSubscriptions.mockResolvedValue({ code: 0 })
+        await subscriptionSyncService.unsubscribe("a")
+        await send()
+        await subscriptionSyncService.undoUnsubscribe(form)
+        expect(mocks.create).toHaveBeenCalledExactlyOnceWith(form)
+        isBack()
+      })
+
+      test("is followed again as well if the server may have it without an answer", async () => {
+        await subscriptionSyncService.unsubscribe("a")
+        await send()
+        await subscriptionSyncService.undoUnsubscribe(form)
+        expect(mocks.create).toHaveBeenCalledExactlyOnceWith(form)
+        isBack()
+
+        mocks.deleteSubscriptions.mockClear()
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(mocks.deleteSubscriptions).not.toHaveBeenCalled()
+      })
+
+      test("does not wait for other changes, which may get no answer", async () => {
+        await subscriptionSyncService.unsubscribe("a")
+        await send()
+        await subscriptionSyncService.edit({
+          ...createSubscription("c", Articles, null),
+          title: "Mine",
+        })
+        await subscriptionSyncService.undoUnsubscribe(form)
+        expect(mocks.update).not.toHaveBeenCalled()
+        expect(mocks.create).toHaveBeenCalledExactlyOnceWith(form)
+        isBack()
+      })
+
+      test("fails only if the server refuses to have it followed again", async () => {
+        const undo = async (error: Error) => {
+          mocks.create.mockRejectedValue(error)
+          await subscriptionSyncService.unsubscribe("a")
+          await send()
+          await subscriptionSyncService.undoUnsubscribe(form)
+        }
+        // Most likely the server has not got the unfollow either
+        await undo(offline)
+        isBack()
+        await expect(undo(new FollowAPIError("No", 402))).rejects.toThrow("No")
+      })
+
+      test("is waited for while it is on its way", async () => {
+        let answer!: { resolve: (value: object) => void; reject: (error: unknown) => void }
+        mocks.deleteSubscriptions.mockImplementation(
+          () => new Promise((resolve, reject) => (answer = { resolve, reject })),
+        )
+        for (const settle of [() => answer.resolve({ code: 0 }), () => answer.reject(offline)]) {
+          mocks.create.mockClear()
+          await subscriptionSyncService.unsubscribe("a")
+          void transactionQueue.flush()
+          await vi.advanceTimersByTimeAsync(0)
+          const undone = subscriptionSyncService.undoUnsubscribe(form)
+          await vi.advanceTimersByTimeAsync(0)
+          expect(getShown().a).toBeUndefined()
+          expect(mocks.create).not.toHaveBeenCalled()
+          settle()
+          await undone
+          expect(mocks.create).toHaveBeenCalledTimes(1)
+          isBack()
+        }
+      })
+    })
+
+    test("follows a feed only after it was unfollowed at the server", async () => {
+      await subscriptionSyncService.unsubscribe("a")
+
+      // The app says then that the server cannot be reached
+      await expect(subscriptionSyncService.subscribe(form)).rejects.toThrow("fetch failed")
+      expect(mocks.create).not.toHaveBeenCalled()
+      expect(getShown().a).toBeUndefined()
+
+      // The change log has neither of them yet, so both are still on top of what it says
+      setSyncEngineActive(true)
+      mocks.deleteSubscriptions.mockImplementation(async () => {
+        expect(mocks.create).not.toHaveBeenCalled()
+        return { code: 0, lastSyncId: 12 }
+      })
+      mocks.create.mockResolvedValue({
+        code: 0,
+        feed,
+        list: null,
+        unread: { a: 4 },
+        lastSyncId: 13,
+      })
+      await subscriptionSyncService.subscribe(form)
+      setSyncEngineActive(false)
+      expect(mocks.create).toHaveBeenCalledTimes(1)
+      expect(getShown().a).toEqual([Articles, "News", null])
+      expect(useUnreadStore.getState().data.a).toBe(4)
+    })
+
+    test("leaves it to the next pull if an import cannot be asked for", async () => {
+      registerSyncEngine({ catchUp: async () => false } as unknown as SyncEngineHandle)
+      setSyncEngineActive(true)
+      const get = vi.fn().mockRejectedValue(offline)
+      apiContext.provide({ subscriptions: { get } } as unknown as FollowAPI)
+      try {
+        await subscriptionSyncService.refresh(undefined, { afterServerChange: true })
+        expect(get).not.toHaveBeenCalled()
+      } finally {
+        registerSyncEngine(null)
+        setSyncEngineActive(false)
+      }
+    })
   })
 
   test("follows a feed the server has not stored by its URL, not by its nonce id", async () => {

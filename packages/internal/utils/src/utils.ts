@@ -541,24 +541,30 @@ export function doesTextContainHTML(text?: string | null): boolean {
  */
 export function formatNumber(num: number): string {
   // Handle negative numbers
-  const isNegative = num < 0
+  const sign = num < 0 ? "-" : ""
   const absNum = Math.abs(num)
 
-  // Define thresholds
-  const billion = 1_000_000_000
-  const million = 1_000_000
-  const thousand = 1_000
+  // Define thresholds, largest first
+  const units = [
+    { value: 1_000_000_000, suffix: "B" },
+    { value: 1_000_000, suffix: "M" },
+    { value: 1_000, suffix: "K" },
+  ]
 
   // Format based on number size
-  if (absNum >= billion) {
-    return `${isNegative ? "-" : ""}${(absNum / billion).toFixed(1)}B`
-  } else if (absNum >= million) {
-    return `${isNegative ? "-" : ""}${(absNum / million).toFixed(1)}M`
-  } else if (absNum >= thousand) {
-    return `${isNegative ? "-" : ""}${(absNum / thousand).toFixed(1)}K`
+  for (const [index, unit] of units.entries()) {
+    if (absNum < unit.value) continue
+
+    const scaled = (absNum / unit.value).toFixed(1)
+    // Rounding can reach the next unit, e.g. 999_950 would be "1000.0K"; show "1.0M" instead
+    const largerUnit = units[index - 1]
+    if (largerUnit && Number(scaled) >= 1000) {
+      return `${sign}${(absNum / largerUnit.value).toFixed(1)}${largerUnit.suffix}`
+    }
+    return `${sign}${scaled}${unit.suffix}`
   }
 
-  return `${isNegative ? "-" : ""}${absNum}`
+  return `${sign}${absNum}`
 }
 
 export type MobilePlatform = "iOS" | "Android" | null

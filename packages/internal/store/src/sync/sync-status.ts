@@ -36,9 +36,15 @@ export const willSyncEngineDeliver = () => active || bootstrapping
 export interface SyncEngineHandle {
   ensureSynced: () => Promise<boolean>
   catchUp: (delayMs?: number) => Promise<boolean>
+  /** The app has lost what it had of a registered model, so the next pull loads it in full. */
+  reloadModel: (model: string) => Promise<void>
   requestUnreadCalibration: () => Promise<void>
   /** A full unread snapshot was taken; the counters logged up to this id are inside it. */
   recordUnreadSnapshot: (lastSyncId: number) => Promise<void>
+  /** Resolves when no page of the change log is applied in part. */
+  whenPageApplied: () => Promise<void>
+  /** The same, also if everything is being loaded anew. */
+  whenApplied: () => Promise<void>
 }
 
 let engine: SyncEngineHandle | null = null
@@ -57,8 +63,15 @@ export const ensureSyncedThroughEngine = () => engine?.ensureSynced() ?? Promise
 export const catchUpThroughEngine = (delayMs?: number) =>
   engine?.catchUp(delayMs) ?? Promise.resolve(false)
 
+export const reloadModelThroughEngine = (model: string) =>
+  engine?.reloadModel(model) ?? Promise.resolve()
+
 export const requestUnreadCalibration = () =>
   engine?.requestUnreadCalibration() ?? Promise.resolve()
 
 export const recordUnreadSnapshotThroughEngine = (lastSyncId: number) =>
   engine?.recordUnreadSnapshot(lastSyncId) ?? Promise.resolve()
+
+export const whenChangeLogPageApplied = () => engine?.whenPageApplied() ?? Promise.resolve()
+
+export const whenChangeLogApplied = () => engine?.whenApplied() ?? Promise.resolve()

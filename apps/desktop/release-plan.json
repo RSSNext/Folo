@@ -1,5 +1,5 @@
 {
-  "mode": "build",
-  "runtimeVersion": null,
-  "channel": null
+  "mode": "ota",
+  "runtimeVersion": "1.19.0",
+  "channel": "stable"
 }

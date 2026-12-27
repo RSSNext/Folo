@@ -6,7 +6,6 @@ import { collectionSyncService } from "@follow/store/collection/store"
 import { isOnboardingEntryUrl } from "@follow/store/constants/onboarding"
 import { getEntry } from "@follow/store/entry/getter"
 import { entrySyncServices } from "@follow/store/entry/store"
-import { getMarkReadTimeRange } from "@follow/store/entry/utils"
 import { unreadSyncService } from "@follow/store/unread/store"
 import { cn, resolveUrlWithBase } from "@follow/utils/utils"
 import { useMutation } from "@tanstack/react-query"
@@ -28,7 +27,7 @@ import { copyToClipboard } from "~/lib/clipboard"
 import { exportPageAsPdf } from "~/lib/export"
 import { getEffectiveRouteEntrySortOrder } from "~/modules/entry-column/hooks/entry-sort-order"
 import { getIsPreviewFeed } from "~/modules/entry-column/hooks/useIsPreviewFeed"
-import { markAllByRoute } from "~/modules/entry-column/hooks/useMarkAll"
+import { markSeenByRoute } from "~/modules/entry-column/hooks/useMarkAll"
 import { useGalleryModal } from "~/modules/entry-content/hooks"
 import { toggleEntryTts } from "~/modules/player/entry-tts"
 
@@ -305,16 +304,9 @@ export const useRegisterEntryCommands = () => {
         id: COMMAND_ID.entry.readAbove,
         label: t("entry_actions.mark_above_as_read"),
         category,
-        run: ({ publishedAt }: { publishedAt: string }) => {
+        run: ({ entryId }) => {
           const { routeParams, sortOrder } = getCurrentEntrySortOrder()
-          return markAllByRoute(
-            routeParams,
-            getMarkReadTimeRange({
-              publishedAt,
-              position: "above",
-              sortOrder,
-            }),
-          )
+          return markSeenByRoute(routeParams, { entryId, position: "above", sortOrder })
         },
       },
       {
@@ -341,16 +333,9 @@ export const useRegisterEntryCommands = () => {
         id: COMMAND_ID.entry.readBelow,
         label: t("entry_actions.mark_below_as_read"),
         category,
-        run: ({ publishedAt }: { publishedAt: string }) => {
+        run: ({ entryId }) => {
           const { routeParams, sortOrder } = getCurrentEntrySortOrder()
-          return markAllByRoute(
-            routeParams,
-            getMarkReadTimeRange({
-              publishedAt,
-              position: "below",
-              sortOrder,
-            }),
-          )
+          return markSeenByRoute(routeParams, { entryId, position: "below", sortOrder })
         },
       },
       {
@@ -448,12 +433,12 @@ export type ReadCommand = Command<{
 
 export type ReadAboveCommand = Command<{
   id: typeof COMMAND_ID.entry.readAbove
-  fn: (data: { publishedAt: string }) => void
+  fn: (data: { entryId: string }) => void
 }>
 
 export type ReadBelowCommand = Command<{
   id: typeof COMMAND_ID.entry.readBelow
-  fn: (data: { publishedAt: string }) => void
+  fn: (data: { entryId: string }) => void
 }>
 
 export type ToggleAITranslationCommand = Command<{

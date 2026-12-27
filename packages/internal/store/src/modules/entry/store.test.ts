@@ -154,6 +154,19 @@ describe("entrySyncServices.fetchEntries", () => {
     expect(useCollectionStore.getState().collections["entry-1"]).toBeDefined()
   })
 
+  it("says when a page was asked for, not when it came", async () => {
+    vi.useFakeTimers({ now: 1000 })
+    listEntriesMock.mockImplementation(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+      return { data: [] }
+    })
+
+    const page = await entrySyncServices.fetchEntries({ view: FeedViewType.Articles })
+
+    expect(page.requestedAt).toBe(1000)
+    vi.useRealTimers()
+  })
+
   it("uses the forward cursor when entries are sorted oldest first", async () => {
     listEntriesMock.mockResolvedValue({ data: [] })
 

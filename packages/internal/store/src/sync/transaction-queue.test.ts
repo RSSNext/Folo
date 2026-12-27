@@ -8,42 +8,54 @@ import {
   registerSessionVerifier,
   startSessionCheck,
 } from "./account"
-import { setSyncEngineActive } from "./sync-status"
+import type { SyncEngineHandle } from "./sync-status"
+import { registerSyncEngine, setSyncEngineActive } from "./sync-status"
 import type { TransactionKind, TransactionPersistContext } from "./transaction-queue"
 import { classifyTransactionError, transactionQueue } from "./transaction-queue"
 
-const { outboxRows, outboxInsertMock, outboxDeleteManyMock, outboxGetAllMock, outboxResetMock } =
-  vi.hoisted(() => {
-    const outboxRows: Array<{
-      id: string
-      kind: string
-      payload: unknown
-      createdAt: Date
-      userId?: string | null
-    }> = []
-    return {
-      outboxRows,
-      outboxInsertMock: vi.fn(async (row: (typeof outboxRows)[number]) => {
-        outboxRows.push(row)
-      }),
-      outboxDeleteManyMock: vi.fn(async (ids: string[]) => {
-        for (const id of ids) {
-          const index = outboxRows.findIndex((row) => row.id === id)
-          if (index !== -1) outboxRows.splice(index, 1)
-        }
-      }),
-      outboxGetAllMock: vi.fn(async () => [...outboxRows]),
-      outboxResetMock: vi.fn(async () => {
-        outboxRows.length = 0
-      }),
-    }
-  })
+const {
+  outboxRows,
+  outboxInsertMock,
+  outboxDeleteManyMock,
+  outboxGetAllMock,
+  outboxResetMock,
+  syncMeta,
+} = vi.hoisted(() => {
+  const outboxRows: Array<{
+    id: string
+    kind: string
+    payload: unknown
+    createdAt: Date
+    userId?: string | null
+  }> = []
+  return {
+    outboxRows,
+    outboxInsertMock: vi.fn(async (row: (typeof outboxRows)[number]) => {
+      outboxRows.push(row)
+    }),
+    outboxDeleteManyMock: vi.fn(async (ids: string[]) => {
+      for (const id of ids) {
+        const index = outboxRows.findIndex((row) => row.id === id)
+        if (index !== -1) outboxRows.splice(index, 1)
+      }
+    }),
+    outboxGetAllMock: vi.fn(async () => [...outboxRows]),
+    outboxResetMock: vi.fn(async () => {
+      outboxRows.length = 0
+    }),
+    syncMeta: new Map<string, string>(),
+  }
+})
 
 vi.mock("@follow/database/services/sync-meta", () => ({
   SyncMetaService: {
-    get: vi.fn(async () => null),
-    set: vi.fn(async () => {}),
-    delete: vi.fn(async () => {}),
+    get: vi.fn(async (key: string) => syncMeta.get(key) ?? null),
+    set: vi.fn(async (key: string, value: string) => {
+      syncMeta.set(key, value)
+    }),
+    delete: vi.fn(async (key: string) => {
+      syncMeta.delete(key)
+    }),
     reset: vi.fn(async () => {}),
   },
 }))
@@ -88,6 +100,10 @@ const createCounterKind = (
 
 const flushMicrotasks = () => vi.advanceTimersByTimeAsync(0)
 
+/** What expo/fetch rejects with on a device without a connection. */
+const offlineError = () =>
+  new Error("fetch failed: UnexpectedException: The Internet connection appears to be offline.")
+
 /** The session endpoint answered for the current credentials. */
 const signInAs = (userId: string | null) => startSessionCheck().confirm(userId)
 
@@ -124,6 +140,7 @@ describe("transactionQueue", () => {
     launch()
     signInAs("user-1")
     outboxRows.length = 0
+    syncMeta.clear()
     for (const key of Object.keys(counters)) delete counters[key]
     for (const key of Object.keys(persisted)) delete persisted[key]
     vi.clearAllMocks()
@@ -230,6 +247,142 @@ describe("transactionQueue", () => {
       ],
     ])
     unsubscribe()
+  })
+
+  it("does not report a rejection that needs no word", async () => {
+    const execute = vi.fn().mockRejectedValue(new FollowAPIError("It is gone", 404))
+    const isSilentRejection = (error: unknown) => (error as FollowAPIError).status === 404
+    const kind = createCounterKind({ execute, isSilentRejection })
+    const onFailure = vi.fn()
+    const stopListening = transactionQueue.onFailure(onFailure)
+
+    await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+    await transactionQueue.flush()
+    expect(counters.a).toBe(0)
+    expect(transactionQueue.getPendingCount()).toBe(0)
+    expect(onFailure).not.toHaveBeenCalled()
+
+    execute.mockRejectedValue(new FollowAPIError("nope", 422))
+    await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+    await transactionQueue.flush()
+    stopListening()
+    expect(onFailure).toHaveBeenCalledTimes(1)
+  })
+
+  describe("a transaction that only brings errors of the server", () => {
+    const MINUTE = 60_000
+    const broken = new FollowAPIError("Internal error", 500)
+
+    it("is given up after an hour, and lets the next one through", async () => {
+      const kind = createCounterKind({
+        execute: vi.fn().mockRejectedValue(broken),
+        canBeGivenUp: true,
+      })
+      const next = createCounterKind({ kind: "test.next" })
+      const onFailure = vi.fn()
+      const stopListening = transactionQueue.onFailure(onFailure)
+      await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+      await transactionQueue.enqueue(next, { key: "b", delta: 1 })
+
+      await vi.advanceTimersByTimeAsync(59 * MINUTE)
+      expect(counters.a).toBe(1)
+      expect(next.execute).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(3 * MINUTE)
+      stopListening()
+      expect(counters).toEqual({ a: 0, b: 1 })
+      expect(next.execute).toHaveBeenCalledTimes(1)
+      expect(onFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: broken }))
+      expect(transactionQueue.getPendingCount()).toBe(0)
+    })
+
+    it("is given up although the app was started again meanwhile", async () => {
+      const kind = createCounterKind({
+        execute: vi.fn().mockRejectedValue(broken),
+        canBeGivenUp: true,
+      })
+      await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+      await vi.advanceTimersByTimeAsync(40 * MINUTE)
+
+      transactionQueue.clearInSession()
+      launch()
+      signInAs("user-1")
+      await transactionQueue.restore()
+      await vi.advanceTimersByTimeAsync(22 * MINUTE)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+    })
+
+    it.each([
+      {
+        name: "when it got another answer in between",
+        interrupt: async (execute: ReturnType<typeof vi.fn>) => {
+          execute.mockRejectedValueOnce(new FollowAPIError("Too many", 429))
+        },
+      },
+      {
+        name: "when it got no answer in between",
+        interrupt: async (execute: ReturnType<typeof vi.fn>) => {
+          execute.mockRejectedValueOnce(offlineError())
+        },
+      },
+      {
+        name: "when the change log could not be fetched either",
+        interrupt: () => transactionQueue.forgetServerErrors(),
+      },
+    ])("has a new hour $name", async ({ interrupt }) => {
+      const execute = vi.fn().mockRejectedValue(broken)
+      const kind = createCounterKind({ execute, canBeGivenUp: true })
+      await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+      await vi.advanceTimersByTimeAsync(50 * MINUTE)
+      await interrupt(execute)
+
+      await vi.advanceTimersByTimeAsync(55 * MINUTE)
+      expect(transactionQueue.getPendingCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(10 * MINUTE)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+    })
+
+    it("is sent for as long as it takes if it must not be given up", async () => {
+      const kind = createCounterKind({ execute: vi.fn().mockRejectedValue(broken) })
+      await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+      await vi.advanceTimersByTimeAsync(24 * 60 * MINUTE)
+      expect(counters.a).toBe(1)
+      expect(transactionQueue.getPendingCount()).toBe(1)
+    })
+  })
+
+  describe("before a request that must not overtake a transaction", () => {
+    const isCounter = ({ kind }: { kind: string }) => kind === "test.counter"
+
+    it("sends it at once, also when it was to wait for the next try", async () => {
+      const execute = vi.fn().mockRejectedValueOnce(offlineError()).mockResolvedValue(undefined)
+      await transactionQueue.enqueue(createCounterKind({ execute }), { key: "a", delta: 1 })
+      await transactionQueue.flush()
+      expect(transactionQueue.getPendingCount()).toBe(1)
+
+      await transactionQueue.sendFirst(isCounter)
+      expect(execute).toHaveBeenCalledTimes(2)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+    })
+
+    it("fails if it gets no answer, and goes on when it is refused", async () => {
+      const execute = vi.fn().mockRejectedValue(offlineError())
+      await transactionQueue.enqueue(createCounterKind({ execute }), { key: "a", delta: 1 })
+      await expect(transactionQueue.sendFirst(isCounter)).rejects.toThrow("fetch failed")
+      expect(transactionQueue.getPendingCount()).toBe(1)
+
+      execute.mockRejectedValue(new FollowAPIError("nope", 422))
+      await transactionQueue.sendFirst(isCounter)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+    })
+
+    it("does not wait for others", async () => {
+      const execute = vi.fn().mockRejectedValue(offlineError())
+      const kind = createCounterKind({ kind: "test.other", execute })
+      await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+      await transactionQueue.sendFirst(isCounter)
+      expect(execute).not.toHaveBeenCalled()
+    })
   })
 
   it("pauses on 401 and resumes when asked", async () => {
@@ -344,7 +497,7 @@ describe("transactionQueue", () => {
     await vi.advanceTimersByTimeAsync(100)
     await transactionQueue.whenIdle()
 
-    expect(persistContexts).toEqual([{ awaitsSync: true }])
+    expect(persistContexts).toEqual([{ awaitsSync: true, isInLog: false }])
     const beforeSync = { a: 5 }
     transactionQueue.rebaseUnreadCounts(beforeSync)
     expect(beforeSync).toEqual({ a: 4 })
@@ -394,11 +547,144 @@ describe("transactionQueue", () => {
     expect(transactionQueue.markUnreadSnapshot(44)).toBe(false)
   })
 
-  it("settles at once when the engine is already past the acknowledged sync id", async () => {
+  describe("tells whether the change log has brought a transaction when it is answered", () => {
+    const createKind = (syncId: number | undefined, meanwhile = () => {}) => {
+      const persist = vi.fn()
+      const kind = createCounterKind({
+        execute: async () => {
+          meanwhile()
+          return { syncId }
+        },
+        syncIdOf: (result) => (result as { syncId?: number }).syncId,
+        persist,
+      })
+      return { kind, isInLog: () => persist.mock.lastCall![2].isInLog }
+    }
+
+    beforeEach(() => {
+      setSyncEngineActive(true)
+      transactionQueue.markSynced(40)
+    })
+
+    it.each([
+      { name: "a pull was faster", syncId: 41, synced: 42, expected: true },
+      { name: "the log is still to bring it", syncId: 43, synced: 42, expected: false },
+      {
+        name: "nothing was logged, and the log went on",
+        syncId: 40,
+        synced: 41,
+        expected: true,
+      },
+      { name: "nothing was logged, and it did not", syncId: 40, synced: 40, expected: false },
+      {
+        name: "there is no id, and the log went on",
+        syncId: undefined,
+        synced: 41,
+        expected: true,
+      },
+      { name: "there is no id, and it did not", syncId: undefined, synced: 40, expected: false },
+    ])("$name", async ({ syncId, synced, expected }) => {
+      const { kind, isInLog } = createKind(syncId, () => transactionQueue.markSynced(synced))
+      await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+      await transactionQueue.flush()
+      expect(isInLog()).toBe(expected)
+    })
+
+    it("going by the last try, as that found nothing to change any more", async () => {
+      const execute = vi.fn().mockRejectedValueOnce(offlineError()).mockResolvedValue({})
+      const persist = vi.fn()
+      const kind = createCounterKind({ execute, syncIdOf: () => undefined, persist })
+      await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+      await transactionQueue.flush()
+      transactionQueue.markSynced(42)
+      transactionQueue.resume()
+      await transactionQueue.flush()
+      expect(persist.mock.lastCall![2].isInLog).toBe(false)
+    })
+
+    it("only once nothing of it is being applied any more", async () => {
+      let apply!: () => void
+      const applied = new Promise<void>((resolve) => (apply = resolve))
+      registerSyncEngine({ whenApplied: () => applied } as unknown as SyncEngineHandle)
+      const { kind, isInLog } = createKind(41)
+      try {
+        await transactionQueue.enqueue(
+          { ...kind, rebaseSubscriptions: () => {} },
+          { key: "a", delta: 1 },
+        )
+        const flushed = transactionQueue.flush()
+        await flushMicrotasks()
+        // It is on its way for as long
+        const withdrawn = transactionQueue.withdraw(() => true)
+        transactionQueue.markSynced(42)
+        const areInLog = Promise.all([transactionQueue.isInLog(43), transactionQueue.isInLog(44)])
+        transactionQueue.markSynced(43)
+        apply()
+        await flushed
+        expect(isInLog()).toBe(true)
+        expect(await withdrawn).toBe("answered")
+        expect(await areInLog).toEqual([true, false])
+      } finally {
+        registerSyncEngine(null)
+      }
+    })
+  })
+
+  describe("a transaction that is taken back", () => {
+    const isConcerned = ({ payload }: { payload: unknown }) =>
+      (payload as CounterPayload).key === "a"
+    const onFailure = vi.fn()
+    let stopListening: () => void
+    beforeEach(() => {
+      stopListening = transactionQueue.onFailure(onFailure)
+      return () => stopListening()
+    })
+
+    it("is as if it had never been made, unless the server has it", async () => {
+      const execute = vi.fn().mockRejectedValue(offlineError())
+      const kind = createCounterKind({ execute })
+      expect(await transactionQueue.withdraw(isConcerned)).toBe("answered")
+
+      await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+      expect(await transactionQueue.withdraw(isConcerned)).toBe("unsent")
+      expect(counters).toEqual({ a: 0 })
+
+      await transactionQueue.enqueue(kind, { key: "a", delta: 1 })
+      await transactionQueue.enqueue(kind, { key: "b", delta: 1 })
+      await transactionQueue.flush()
+      // The server may have it all the same, as may one that an earlier session has left
+      expect(await transactionQueue.withdraw(isConcerned)).toBe("sent")
+      transactionQueue.register(kind)
+      outboxRows.unshift({
+        id: "left",
+        kind: kind.kind,
+        payload: { key: "a", delta: 0 },
+        createdAt: new Date(),
+        userId: "user-1",
+      })
+      transactionQueue.clearInSession()
+      counters.b = 0
+      await transactionQueue.restore()
+      expect(await transactionQueue.withdraw(isConcerned)).toBe("sent")
+      expect(counters).toEqual({ a: 0, b: 1 })
+      expect(outboxRows.map(({ payload }) => payload)).toEqual([{ key: "b", delta: 1 }])
+
+      execute.mockReset().mockResolvedValue({})
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(execute.mock.calls).toEqual([[[{ key: "b", delta: 1 }]]])
+      // Nothing was refused
+      expect(onFailure).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each([
+    { name: "the engine is already past the acknowledged sync id", lastSyncId: 42 },
+    { name: "there is no sync id, as the server logged nothing", lastSyncId: undefined },
+  ])("settles at once when $name", async ({ lastSyncId }) => {
     setSyncEngineActive(true)
     transactionQueue.markSynced(50)
     const kind = createCounterKind({
-      execute: vi.fn(async () => ({ lastSyncId: 42 })),
+      execute: vi.fn(async () => ({ lastSyncId })),
       syncIdOf: (result) => (result as { lastSyncId?: number }).lastSyncId,
     })
     const settled = vi.fn()
@@ -428,7 +714,7 @@ describe("transactionQueue", () => {
     await transactionQueue.whenIdle()
 
     // The engine is not running, so the kind commits its prediction itself.
-    expect(persistContexts).toEqual([{ awaitsSync: false }])
+    expect(persistContexts).toEqual([{ awaitsSync: false, isInLog: false }])
     const counts = { a: 5 }
     transactionQueue.rebaseUnreadCounts(counts)
     expect(counts).toEqual({ a: 5 })
@@ -460,6 +746,7 @@ describe("transactionQueue", () => {
     transactionQueue.markSynced(42)
     expect(transactionQueue.getOverlays().get("confirmed:a")).toBeUndefined()
     expect(settled).toHaveBeenCalledTimes(1)
+    expect(settled).toHaveBeenLastCalledWith({ records: [expect.anything()] })
 
     // A change the engine already applied is settled at once.
     transactionQueue.trackAcknowledged(kind, { key: "b", delta: 1 }, 40)
@@ -504,16 +791,13 @@ describe("transactionQueue", () => {
 })
 
 describe("transactionQueue during outages", () => {
-  // What expo/fetch rejects with on a device without a connection.
-  const offlineError = () =>
-    new Error("fetch failed: UnexpectedException: The Internet connection appears to be offline.")
-
   beforeEach(() => {
     vi.useFakeTimers()
     transactionQueue.clearInSession()
     launch()
     signInAs("user-1")
     outboxRows.length = 0
+    syncMeta.clear()
     for (const key of Object.keys(counters)) delete counters[key]
     for (const key of Object.keys(persisted)) delete persisted[key]
     vi.clearAllMocks()
@@ -676,6 +960,7 @@ describe("transactionQueue and the account of the session", () => {
     transactionQueue.clearInSession()
     launch()
     outboxRows.length = 0
+    syncMeta.clear()
     for (const key of Object.keys(counters)) delete counters[key]
     for (const key of Object.keys(persisted)) delete persisted[key]
     vi.clearAllMocks()

@@ -64,7 +64,6 @@ export const EntryListContentArticle = ({
     refetch,
     isRefetching,
     hasNextPage,
-    fetchedTime,
     isReady,
   } = useEntries({ viewId: view, active })
 
@@ -113,20 +112,13 @@ export const EntryListContentArticle = ({
       case "end": {
         return (
           <View>
-            <EntryListFooter fetchedTime={fetchedTime} />
+            <EntryListFooter />
             {hasEndSpacer && <EntryListEndScrollSpacer />}
           </View>
         )
       }
     }
-  }, [
-    animateNextPagePlaceholder,
-    entriesError,
-    fetchedTime,
-    hasEndSpacer,
-    nextPageFooterState,
-    retryNextPage,
-  ])
+  }, [animateNextPagePlaceholder, entriesError, hasEndSpacer, nextPageFooterState, retryNextPage])
 
   const ref = useRef<FlashListRef<any>>(null)
 

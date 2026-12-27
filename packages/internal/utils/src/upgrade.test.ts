@@ -1,3 +1,4 @@
+import { FollowClient } from "@follow-app/client-sdk"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -30,6 +31,36 @@ describe("getUpgradeRequirement", () => {
       attemptedValue: 31,
       role: "free",
     })
+
+    expect(getUpgradeRequirement(error)).toEqual({
+      feature: "MAX_RSSHUB_SUBSCRIPTIONS",
+      code: 2012,
+      limitValue: 30,
+      attemptedValue: 31,
+      role: "free",
+    })
+  })
+
+  it("reads the limit from an error the SDK built from the server's refusal", async () => {
+    const refusal = {
+      code: 2012,
+      message: "RSSHub feed limit exceeded",
+      action: "upgrade",
+      feature: "MAX_RSSHUB_SUBSCRIPTIONS",
+      limitValue: 30,
+      attemptedValue: 31,
+      role: "free",
+    }
+    const fetch: typeof globalThis.fetch = async () =>
+      new Response(JSON.stringify(refusal), {
+        status: 402,
+        headers: { "content-type": "application/json" },
+      })
+    const client = new FollowClient({ baseURL: "https://api.folo.is", fetch })
+
+    const error = await client.api.subscriptions
+      .create({ url: "rsshub://github/issue/DIYgod/RSSHub", view: 0 })
+      .catch((error: unknown) => error)
 
     expect(getUpgradeRequirement(error)).toEqual({
       feature: "MAX_RSSHUB_SUBSCRIPTIONS",
