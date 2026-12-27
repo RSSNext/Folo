@@ -2,6 +2,7 @@ import { FeedViewType } from "@follow/constants"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { apiContext } from "../../context"
+import { trackServerTime } from "../../sync/server-clock"
 import type { FollowAPI } from "../../types"
 import { useCollectionStore } from "../collection/store"
 import { useFeedStore } from "../feed/store"
@@ -164,6 +165,18 @@ describe("entrySyncServices.fetchEntries", () => {
     const page = await entrySyncServices.fetchEntries({ view: FeedViewType.Articles })
 
     expect(page.requestedAt).toBe(1000)
+
+    // By the clock of the server, once it has named one
+    let answer!: (ctx: { response: Response }) => Response
+    trackServerTime({ addResponseInterceptor: (interceptor) => (answer = interceptor) })
+    listEntriesMock.mockImplementation(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+      const date = "Sun, 01 Mar 2026 12:00:05 GMT"
+      answer({ response: new Response(null, { headers: { date } }) })
+      return { data: [] }
+    })
+    const { requestedAt } = await entrySyncServices.fetchEntries({ view: FeedViewType.Articles })
+    expect(requestedAt).toBe(Date.parse("2026-03-01T12:00:00.000Z"))
     vi.useRealTimers()
   })
 

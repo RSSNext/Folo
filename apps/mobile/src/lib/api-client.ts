@@ -1,3 +1,4 @@
+import { trackServerTime } from "@follow/store/sync/server-clock"
 import { whoami } from "@follow/store/user/getters"
 import { userActions, userSyncService } from "@follow/store/user/store"
 import { trackApiConnection } from "@follow/utils/api-connection"
@@ -29,6 +30,8 @@ export const followClient = new FollowClient({
 })
 
 export const followApi = followClient.api
+
+trackServerTime(followClient)
 
 followClient.addRequestInterceptor(async (ctx) => {
   const { url } = ctx

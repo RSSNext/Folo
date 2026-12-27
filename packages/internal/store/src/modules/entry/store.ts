@@ -12,6 +12,7 @@ import { apiMorph } from "../../morph/api"
 import { dbStoreMorph } from "../../morph/db-store"
 import { storeDbMorph } from "../../morph/store-db"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
+import { rememberMoment } from "../../sync/server-clock"
 import { transactionQueue } from "../../sync/transaction-queue"
 import { collectionActions } from "../collection/store"
 import { clearAllFeedUnreadDirty, clearFeedUnreadDirty } from "../feed/hooks"
@@ -517,7 +518,7 @@ class EntrySyncServices {
       }),
     })
 
-    const requestedAt = Date.now()
+    const getRequestedAt = rememberMoment()
     const res = params.inboxId
       ? await api().entries.inbox.list({
           publishedAfter: pageParam,
@@ -547,6 +548,7 @@ class EntrySyncServices {
               }
             : undefined,
         )
+    const requestedAt = getRequestedAt()
 
     // Mark feed unread dirty, so re-fetch the unread data when view feed unread entries in the next time
     if (read === false) {
