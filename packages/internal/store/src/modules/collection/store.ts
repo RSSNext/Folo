@@ -5,9 +5,11 @@ import { CollectionService } from "@follow/database/services/collection"
 import { api } from "../../context"
 import type { Hydratable, Resetable } from "../../lib/base"
 import { createTransaction, createZustandStore } from "../../lib/helper"
+import { findEach } from "../../sync/find-each"
 import { createHeldRows } from "../../sync/held-rows"
 import { collectionOverlayKey, isCollectionOverlayKey } from "../../sync/overlay-keys"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
+import type { CollectionActionData, SyncAction } from "../../sync/types"
 import { getEntry } from "../entry/getter"
 import { invalidateEntriesQuery } from "../entry/hooks"
 
@@ -40,6 +42,30 @@ interface SyncedResult {
   lastSyncId?: number
 }
 
+const findStar = (entryId: string, actions: SyncAction[], change: "I" | "D") =>
+  findEach(
+    [entryId],
+    actions,
+    ({ model, modelId, action }, id) =>
+      model === "collection" && modelId === id && action === change,
+  )
+
+/** The star as a row of the change log has it. Null: it was taken away. */
+const toLoggedStar = (
+  entryId: string,
+  { action, data }: Pick<SyncAction, "action" | "data">,
+): CollectionSchema | null => {
+  if (action !== "I") return null
+  const { feedId, view, createdAt } = data as CollectionActionData
+  return { entryId, feedId, view: view as FeedViewType, createdAt }
+}
+
+/** Whatever the change log said last of the star is what is shown once the own change is over. */
+const replayStar = ({ entryId }: { entryId: string }, actions: SyncAction[]) => {
+  const last = actions.findLast(({ model, modelId }) => model === "collection" && modelId === entryId)
+  if (last) heldStars.hold(entryId, toLoggedStar(entryId, last))
+}
+
 export const starEntryTransaction = defineTransactionKind<CollectionSchema, SyncedResult>({
   kind: "collections.star",
   apply(payload) {
@@ -58,6 +84,11 @@ export const starEntryTransaction = defineTransactionKind<CollectionSchema, Sync
     await CollectionService.upsertMany(payloads)
   },
   overlays: (payload) => [{ key: collectionOverlayKey(payload.entryId), value: payload }],
+  findAnswer(payload, { actions }) {
+    const found = findStar(payload.entryId, actions, "I")
+    return found && { result: found.result, done: payload, rest: null }
+  },
+  replay: replayStar,
 })
 
 export const unstarEntryTransaction = defineTransactionKind<UnstarPayload, SyncedResult>({
@@ -79,6 +110,11 @@ export const unstarEntryTransaction = defineTransactionKind<UnstarPayload, Synce
     await CollectionService.deleteMany(payloads.map((payload) => payload.entryId))
   },
   overlays: (payload) => [{ key: collectionOverlayKey(payload.entryId), value: null }],
+  findAnswer(payload, { actions }) {
+    const found = findStar(payload.entryId, actions, "D")
+    return found && { result: found.result, done: payload, rest: null }
+  },
+  replay: replayStar,
 })
 
 /** What the change log says about stars that are changed here at the moment. Null: no star. */

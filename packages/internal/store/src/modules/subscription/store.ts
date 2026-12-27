@@ -3,7 +3,7 @@ import { SubscriptionService } from "@follow/database/services/subscription"
 import { tracker } from "@follow/tracker"
 import type { WithLastSyncId } from "@follow-app/client-sdk"
 import { FollowAPIError } from "@follow-app/client-sdk"
-import { omit } from "es-toolkit"
+import { isEqual, omit } from "es-toolkit"
 import { t } from "i18next"
 
 import { api } from "../../context"
@@ -12,6 +12,7 @@ import { createImmerSetter, createTransaction, createZustandStore } from "../../
 import { apiMorph } from "../../morph/api"
 import { dbStoreMorph } from "../../morph/db-store"
 import { storeDbMorph } from "../../morph/store-db"
+import { findEach } from "../../sync/find-each"
 import {
   catchUpThroughEngine,
   ensureSyncedThroughEngine,
@@ -20,11 +21,13 @@ import {
 } from "../../sync/sync-status"
 import type {
   AcknowledgedChangeKind,
+  LoggedActions,
   TransactionKind,
   TransactionPersistContext,
   TransactionRecord,
 } from "../../sync/transaction-queue"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
+import type { SyncAction } from "../../sync/types"
 import { invalidateEntriesQuery } from "../entry/hooks"
 import { getFeedById, getFeedServerId } from "../feed/getter"
 import { feedActions } from "../feed/store"
@@ -295,7 +298,11 @@ const defineSubscriptionChange = <
   onAcknowledged,
   isByName,
   ...change
-}: Pick<TransactionKind<P>, "kind" | "rebaseSubscriptions" | "rebaseUnread" | "isSilentRejection"> &
+}: Pick<
+  TransactionKind<P>,
+  "kind" | "rebaseSubscriptions" | "rebaseUnread" | "isSilentRejection" | "noteFirstTry"
+> &
+  Required<Pick<TransactionKind<P, R>, "findAnswer">> &
   Partial<Pick<TransactionKind<P>, "apply" | "rollback">> & {
     send: (payload: P) => Promise<R>
     onAcknowledged?: (payload: P, answer: R, isInLog: boolean) => Promise<unknown>
@@ -327,6 +334,20 @@ const defineSubscriptionChange = <
   defineTransactionKind<P, R>(definition)
   return { ...definition, finish }
 }
+
+const isSubscriptionAction = ({ model }: SyncAction) =>
+  model === "subscription" || model === "list_subscription"
+
+/** The change log has all fields of an edit, with its values. The server logs them as it got them. */
+const hasChanges =
+  (changes: Partial<SubscriptionModel>) =>
+  (action: SyncAction, id: string): boolean => {
+    if (!isSubscriptionAction(action) || action.action !== "U" || action.modelId !== id) return false
+    const data = action.data as Record<string, unknown>
+    return Object.entries(changes).every(
+      ([key, value]) => value === undefined || (key in data && isEqual(data[key], value)),
+    )
+  }
 
 /** Changes of this device are over, and what the server says counts again. */
 const releaseChanges = () => {
@@ -432,6 +453,18 @@ const followAgainTransaction = defineSubscriptionChange<
   rebaseSubscriptions: ({ followed }, rows) => showFollowed(followed, rows),
   apply: ({ followed }) => subscriptionActions.showFollowedAgain(getSubscriptionStoreId(followed)),
   send: ({ form }) => sendFollow(form),
+  findAnswer(payload, { actions }) {
+    const found = findEach(
+      [getSubscriptionStoreId(payload.followed)],
+      actions,
+      (action, id) =>
+        isSubscriptionAction(action) && action.action === "I" && action.modelId === id,
+    )
+    if (!found) return null
+    // The change log has brought what was followed, and has it counted
+    const result = { code: 0 as const, feed: null, list: null, unread: {}, ...found.result }
+    return { result, done: payload, rest: null }
+  },
   async onAcknowledged(_payload, { unread }, isInLog) {
     if (unread && !isInLog) await unreadActions.upsertMany(unread)
   },
@@ -465,6 +498,28 @@ const unfollowTransaction = defineSubscriptionChange<UnfollowPayload>({
       ...(feedIds.length > 0 && { feedIdList: feedIds }),
       ...(listIds.length > 0 && { listIdList: listIds }),
     }),
+  findAnswer(payload, { actions }) {
+    const found = findEach(
+      [...payload.feedIds, ...payload.listIds],
+      actions,
+      (action, id) =>
+        // A list that was deleted is not followed any more, and no other row says so
+        (isSubscriptionAction(action) || action.model === "list") &&
+        action.action === "D" &&
+        action.modelId === id,
+    )
+    if (!found) return null
+    const getPart = (ids: string[]): UnfollowPayload => ({
+      ...payload,
+      feedIds: payload.feedIds.filter((id) => ids.includes(id)),
+      listIds: payload.listIds.filter((id) => ids.includes(id)),
+    })
+    return {
+      result: found.result,
+      done: getPart(found.doneIds),
+      rest: found.restIds.length > 0 ? getPart(found.restIds) : null,
+    }
+  },
   onAcknowledged: (payload) => clearUnreadOfUnfollowed(toFollowedIds(payload)),
 })
 
@@ -476,11 +531,23 @@ interface EditPayload extends ChangePayload {
 const changeFields = ({ ids, changes }: EditPayload, rows: SubscriptionRows) =>
   changeRows(rows, ids, changes)
 
+const findEdit = <P extends EditPayload>(payload: P, { actions }: LoggedActions) => {
+  const found = findEach(payload.ids, actions, hasChanges(payload.changes))
+  if (!found) return null
+  const { doneIds, restIds, result } = found
+  return {
+    result,
+    done: { ...payload, ids: doneIds },
+    rest: restIds.length > 0 ? { ...payload, ids: restIds } : null,
+  }
+}
+
 const editTransaction = defineSubscriptionChange<EditPayload & { isList: boolean }>({
   kind: "subscriptions.edit",
   rebaseSubscriptions: changeFields,
   send: ({ ids: [id], changes, isList }) =>
     api().subscriptions.update({ ...changes, ...(isList ? { listId: id } : { feedId: id }) }),
+  findAnswer: findEdit,
   // It is not followed any more, and the change log says so as well
   isSilentRejection: (error) => error instanceof FollowAPIError && error.status === 404,
 })
@@ -489,12 +556,14 @@ const editFeedsTransaction = defineSubscriptionChange<EditPayload>({
   kind: "subscriptions.edit-feeds",
   rebaseSubscriptions: changeFields,
   send: ({ ids, changes }) => api().subscriptions.batchUpdate({ ...changes, feedIds: ids }),
+  findAnswer: findEdit,
 })
 
 const deleteCategoryTransaction = defineSubscriptionChange<EditPayload>({
   kind: "subscriptions.delete-category",
   rebaseSubscriptions: changeFields,
   send: ({ ids }) => api().categories.delete({ feedIdList: ids, deleteSubscriptions: false }),
+  findAnswer: findEdit,
 })
 
 interface RenameCategoryPayload extends ChangePayload {
@@ -527,6 +596,42 @@ const renameCategoryTransaction = defineSubscriptionChange<RenameCategoryPayload
   },
   send: ({ from, to, view, feedIds }) =>
     api().categories.update(feedIds ? { feedIdList: feedIds, category: to } : { from, to, view }),
+  noteFirstTry: (payload) => payload.feedIds ?? subscriptionActions.getFeedIdsInCategory(payload),
+  findAnswer(payload, { actions, allActions, firstTry: { ids = [] } }) {
+    const { feedIds, from, to, view } = payload
+    if (feedIds) {
+      const found = findEach(feedIds, actions, hasChanges({ category: to }))
+      if (!found) return null
+      const { doneIds, restIds, result } = found
+      return {
+        result,
+        done: { ...payload, feedIds: doneIds },
+        rest: restIds.length > 0 ? { ...payload, feedIds: restIds } : null,
+      }
+    }
+
+    // The server renames all that has the name when the request comes. So one of them with the new
+    // name was only filed there by somebody, unless none of the others has the old one any more
+    const isRenamed = hasChanges({ category: to })
+    const loggedActions = new Set(actions)
+    const leftIds = new Set(ids)
+    let hasNewName = false
+    for (const action of allActions) {
+      const id = action.modelId
+      if (!isSubscriptionAction(action) || !id || !ids.includes(id)) continue
+      const { category, view: newView } = (action.data ?? {}) as Partial<SubscriptionModel>
+      const hasLeft =
+        action.action === "D" ||
+        (category !== undefined && category !== from) ||
+        (newView !== undefined && view !== FeedViewType.All && newView !== view)
+      if (hasLeft) leftIds.delete(id)
+      if (loggedActions.has(action) && isRenamed(action, id)) hasNewName = true
+      if (hasNewName && leftIds.size === 0) {
+        return { result: { lastSyncId: action.id }, done: payload, rest: null }
+      }
+    }
+    return null
+  },
   apply: ({ from, to, view }) => subscriptionActions.moveCategoryOpenState(view, from, to),
   rollback: ({ from, to, view }) => subscriptionActions.moveCategoryOpenState(view, to, from),
 })
@@ -625,6 +730,11 @@ class SubscriptionActions implements Hydratable, Resetable {
     const { data } = get()
     const moved = ids.filter((id) => previous[id]?.view !== data[id]?.view)
     invalidateViews(...moved.flatMap((id) => [previous[id]?.view, data[id]?.view]))
+  }
+
+  /** The feeds that the server has under a name, as far as this device knows. */
+  getFeedIdsInCategory(category: Pick<RenameCategoryPayload, "from" | "view">) {
+    return [...this.getServerRows()].flatMap(([id, row]) => (isInCategory(row, category) ? id : []))
   }
 
   private getServerRow(id: string) {

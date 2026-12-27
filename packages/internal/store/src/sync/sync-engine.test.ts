@@ -81,6 +81,7 @@ vi.mock("@follow/database/services/sync-meta", () => ({
 vi.mock("@follow/database/services/sync-transaction", () => ({
   SyncTransactionService: {
     insert: vi.fn(async () => {}),
+    setPayload: vi.fn(async () => {}),
     deleteMany: vi.fn(async () => {}),
     getAll: vi.fn(async () => []),
     reset: vi.fn(async () => {}),
@@ -1011,8 +1012,10 @@ describe("syncEngine", () => {
           subscriptions: { get: subscriptionsGetMock },
           reads: { get: readsGetMock, markAsUnread: request.send },
         } as never)
+        const sentBefore = request.send.mock.calls.length
         await unreadSyncService.markEntryAsUnread("entry1")
         void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalledTimes(sentBefore + 1))
       }
 
       beforeEach(async () => {
@@ -1593,6 +1596,464 @@ describe("syncEngine", () => {
         } finally {
           now.mockRestore()
         }
+      })
+    })
+  })
+
+  describe("a change whose answer was lost, once more than a minute has passed", () => {
+    const { Articles, Videos } = FeedViewType
+    /** All changes go through this. The first tries fail as without a connection. */
+    const send = vi.fn(async (_body: unknown): Promise<object> => ({}))
+    let log: SyncAction[] = []
+
+    const mark = (id: number, entryIds: string[], read: boolean) =>
+      createAction({ id, data: { entryIds, read, isInbox: false, feeds: {} } })
+    const star = { entryId: "entry1", feedId: "feed-1", view: Articles }
+    const starRow = (id: number, isStarred: boolean) =>
+      createAction({
+        id,
+        model: "collection",
+        modelId: "entry1",
+        action: isStarred ? "I" : "D",
+        data: isStarred ? { ...star, createdAt: "2026-09-16T00:00:00.000Z" } : null,
+      })
+    const follow = (feedId: string, fields: object = {}) => ({
+      feedId,
+      listId: null,
+      inboxId: null,
+      userId: "user-1",
+      view: Articles,
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: null,
+      category: "Daily",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      type: "feed" as const,
+      ...fields,
+    })
+    const edited = (id: number, feedId: string, data: object) =>
+      createAction({ id, model: "subscription", modelId: feedId, data })
+    const followed = (id: number, feedId: string, fields: object = {}) =>
+      createAction({
+        id,
+        model: "subscription",
+        modelId: feedId,
+        action: "I",
+        data: {
+          ...follow(feedId, fields),
+          feeds: { type: "feed", id: feedId, url: `https://example.com/${feedId}`, title: feedId },
+        },
+      })
+    const unfollowed = (id: number, feedId: string) =>
+      createAction({ id, model: "subscription", modelId: feedId, action: "D" })
+
+    /** What the change log has by then. Nothing of it is known here before it is asked. */
+    const loseAnswer = async (make: () => Promise<unknown>, actions: SyncAction[]) => {
+      send.mockRejectedValue(new TypeError("Failed to fetch"))
+      void make()
+      await transactionQueue.flush()
+      expect(send).toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(59_000)
+      // An answer to a follow has what is followed
+      const feed = { type: "feed", id: "feed-1", url: "https://example.com/feed-1" }
+      send.mockReset().mockResolvedValue({ code: 0, lastSyncId: 90, feed })
+      log = actions.map((action) => ({ ...action, createdAt: new Date().toISOString() }))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+      // What was sent again stays on top until the log has it
+      if (send.mock.calls.length === 0) expect(transactionQueue.getOverlays().size).toBe(0)
+    }
+    const getEntries = () => useEntryStore.getState().data
+    const getFollowed = () => useSubscriptionStore.getState().data
+    const getUnread = () => useUnreadStore.getState().data["feed-1"]
+
+    beforeEach(async () => {
+      vi.useFakeTimers()
+      seedCursor(20)
+      log = []
+      deltaMock.mockImplementation(async ({ lastSyncId }: { lastSyncId: number }) =>
+        deltaResponse(
+          log.filter(({ id }) => id > lastSyncId),
+          { lastSyncId: Math.max(lastSyncId, log.at(-1)?.id ?? 0) },
+        ),
+      )
+      useEntryStore.setState((state) => ({
+        ...state,
+        data: {
+          entry1: createEntry("entry1", "feed-1"),
+          entry2: createEntry("entry2", "feed-1"),
+          entry3: createEntry("entry3", "feed-1", true),
+        },
+        entryIdSet: new Set(["entry1", "entry2", "entry3"]),
+      }))
+      apiContext.provide({
+        subscriptions: {
+          get: subscriptionsGetMock,
+          create: send,
+          update: send,
+          batchUpdate: send,
+          delete: send,
+        },
+        categories: { update: send, delete: send },
+        collections: { post: send, delete: send },
+        reads: { get: readsGetMock, markAsRead: send, markAsUnread: send },
+      } as never)
+      await syncEngine.pull("interval")
+      subscriptionActions.upsertManyInSession([
+        follow("feed-1"),
+        follow("feed-2"),
+        { ...follow("list-1", { category: null }), feedId: null, listId: "list-1", type: "list" },
+      ])
+      unreadActions.upsertManyInSession([{ id: "feed-1", count: 5 }])
+      return () => {
+        transactionQueue.clearInSession()
+        vi.useRealTimers()
+      }
+    })
+
+    it("does not mark as read again what is unread by now", async () => {
+      await loseAnswer(
+        () => unreadSyncService.markEntriesAsRead(["entry1", "entry2"]),
+        [mark(21, ["entry1", "entry2"], true), mark(22, ["entry1"], false)],
+      )
+      expect(send).not.toHaveBeenCalled()
+      expect(getEntries().entry1?.read).toBe(false)
+      expect(getEntries().entry2?.read).toBe(true)
+    })
+
+    it("marks only the rest if the log has some of it", async () => {
+      const data = { entryIds: ["entry1"], read: true, isInbox: false, feeds: { "feed-1": 1 } }
+      await loseAnswer(
+        () => unreadSyncService.markEntriesAsRead(["entry1", "entry2"]),
+        [createAction({ id: 21, data })],
+      )
+
+      expect(send).toHaveBeenCalledExactlyOnceWith({ entryIds: ["entry2"], isInbox: false })
+      expect(getEntries().entry1?.read).toBe(true)
+      expect(getEntries().entry2?.read).toBe(true)
+      expect(getUnread()).toBe(3)
+    })
+
+    it("does not mark as unread again what is read by now", async () => {
+      await loseAnswer(
+        () => unreadSyncService.markEntryAsUnread("entry3"),
+        [mark(21, ["entry3"], false), mark(22, ["entry3"], true)],
+      )
+      expect(send).not.toHaveBeenCalled()
+      expect(getEntries().entry3?.read).toBe(true)
+    })
+
+    it("does not give a star again that is taken away by now", async () => {
+      await loseAnswer(() => collectionSyncService.starEntry(star), [
+        starRow(21, true),
+        starRow(22, false),
+      ])
+      expect(send).not.toHaveBeenCalled()
+      expect(useCollectionStore.getState().collections.entry1).toBeUndefined()
+    })
+
+    it("does not take a star away again that is given by now", async () => {
+      await collectionActions.applyConfirmedStar("entry1", {
+        ...star,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      })
+      await loseAnswer(() => collectionSyncService.unstarEntry({ entryId: "entry1" }), [
+        starRow(21, false),
+        starRow(22, true),
+      ])
+      expect(send).not.toHaveBeenCalled()
+      expect(useCollectionStore.getState().collections.entry1).toBeDefined()
+    })
+
+    it("does not unfollow again what is followed by now, but the rest", async () => {
+      await loseAnswer(
+        () => subscriptionSyncService.unsubscribe(["feed-1", "feed-2", "list-1"]),
+        [
+          unfollowed(21, "feed-1"),
+          followed(22, "feed-1", { title: "Again" }),
+          // Its owner has deleted it
+          createAction({ id: 23, model: "list", modelId: "list-1", action: "D" }),
+        ],
+      )
+      expect(send).toHaveBeenCalledExactlyOnceWith({ feedIdList: ["feed-2"] })
+      expect(getFollowed()["feed-1"]?.title).toBe("Again")
+      expect(getFollowed()["feed-2"]).toBeUndefined()
+      expect(getFollowed()["list-1"]).toBeUndefined()
+    })
+
+    it.each([
+      {
+        name: "does not follow again what is unfollowed by now",
+        rows: [followed(21, "feed-1"), unfollowed(22, "feed-1")],
+        sent: 0,
+      },
+      { name: "follows again what is only unfollowed", rows: [unfollowed(21, "feed-1")], sent: 1 },
+    ])("$name", async ({ rows, sent }) => {
+      const makeBoth = async () => {
+        void subscriptionSyncService.unsubscribe("feed-1")
+        void transactionQueue.flush()
+        await vi.advanceTimersByTimeAsync(100)
+        const { type: _type, inboxId: _inboxId, listId: _listId, ...form } = follow("feed-1")
+        await subscriptionSyncService.undoUnsubscribe({ url: undefined, listId: undefined, ...form })
+      }
+      await loseAnswer(makeBoth, rows)
+      expect(send).toHaveBeenCalledTimes(sent)
+      if (sent === 0) expect(getFollowed()["feed-1"]).toBeUndefined()
+    })
+
+    it("does not edit again what is different by now", async () => {
+      await loseAnswer(
+        () => subscriptionSyncService.edit({ ...follow("feed-1"), title: "Mine" }),
+        [
+          // As the server logs it: all fields that were sent
+          edited(21, "feed-1", {
+            view: Articles,
+            isPrivate: false,
+            hideFromTimeline: null,
+            title: "Mine",
+            category: "Daily",
+          }),
+          edited(22, "feed-1", { title: "Theirs" }),
+        ],
+      )
+      expect(send).not.toHaveBeenCalled()
+      expect(getFollowed()["feed-1"]?.title).toBe("Theirs")
+    })
+
+    it("edits again if the log has only some of it", async () => {
+      await loseAnswer(
+        () => subscriptionSyncService.edit({ ...follow("feed-1"), title: "Mine", category: "New" }),
+        [edited(21, "feed-1", { category: "New" })],
+      )
+      expect(send).toHaveBeenCalledOnce()
+      expect(getFollowed()["feed-1"]).toMatchObject({ title: "Mine", category: "New" })
+    })
+
+    it("moves only the feeds that the log does not have", async () => {
+      await loseAnswer(
+        () =>
+          subscriptionSyncService.changeCategoryView({
+            category: "Daily",
+            currentView: Articles,
+            newView: Videos,
+          }),
+        [
+          edited(21, "feed-1", { view: Videos, category: "Daily" }),
+          edited(22, "feed-1", { view: Articles }),
+        ],
+      )
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ feedIds: ["feed-2"], view: Videos }),
+      )
+      expect(getFollowed()["feed-1"]?.view).toBe(Articles)
+      expect(getFollowed()["feed-2"]?.view).toBe(Videos)
+    })
+
+    it("takes only the feeds out of a category that the log does not have", async () => {
+      await loseAnswer(
+        () => subscriptionSyncService.deleteCategory({ category: "Daily", view: Articles }),
+        [edited(21, "feed-1", { category: null }), edited(22, "feed-1", { category: "World" })],
+      )
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        feedIdList: ["feed-2"],
+        deleteSubscriptions: false,
+      })
+      expect(getFollowed()["feed-1"]?.category).toBe("World")
+      expect(getFollowed()["feed-2"]?.category).toBeNull()
+    })
+
+    it.each([
+      {
+        name: "a mark as read",
+        make: () => unreadSyncService.markEntriesAsRead(["entry1"]),
+        rows: [mark(21, ["entry1"], false), mark(22, ["entry2"], true)],
+      },
+      {
+        name: "a mark as unread",
+        make: () => unreadSyncService.markEntryAsUnread("entry3"),
+        rows: [mark(21, ["entry3"], true)],
+      },
+      {
+        name: "a star",
+        make: () => collectionSyncService.starEntry(star),
+        rows: [starRow(21, false)],
+      },
+      {
+        name: "an unfollow",
+        make: () => subscriptionSyncService.unsubscribe("feed-1"),
+        rows: [edited(21, "feed-1", { title: "Theirs" }), unfollowed(22, "feed-2")],
+      },
+      {
+        name: "an edit",
+        make: () => subscriptionSyncService.edit({ ...follow("feed-1"), title: "Mine" }),
+        rows: [edited(21, "feed-1", follow("feed-1", { title: "Theirs" }))],
+      },
+    ])("is sent again if the log has something else of the same: $name", async ({ make, rows }) => {
+      await loseAnswer(make, rows)
+      expect(send).toHaveBeenCalledOnce()
+    })
+
+    /** The app had all of the log before it was ended, so nothing of it comes once more. */
+    describe("and the app was started again since", () => {
+      const restart = async (make: () => Promise<unknown>, actions: SyncAction[]) => {
+        send.mockRejectedValue(new TypeError("Failed to fetch"))
+        void make()
+        await transactionQueue.flush()
+        log = actions
+        await syncEngine.pull("interval")
+        const row = vi.mocked(SyncTransactionService.insert).mock.lastCall![0]
+
+        transactionQueue.clearInSession()
+        await unreadActions.reset()
+        await collectionActions.reset()
+        send.mockReset().mockResolvedValue({ code: 0, lastSyncId: 90 })
+        return async () => {
+          transactionQueue.markSynced(log.at(-1)!.id)
+          vi.mocked(SyncTransactionService.getAll).mockResolvedValueOnce([row as never])
+          await transactionQueue.restore()
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(transactionQueue.getPendingCount()).toBe(0)
+        }
+      }
+      const setRead = (id: string, read: boolean) =>
+        useEntryStore.setState(({ data }) => ({ data: { ...data, [id]: { ...data[id]!, read } } }))
+
+      it("shows what is unread by now", async () => {
+        const start = await restart(
+          () => unreadSyncService.markEntriesAsRead(["entry1"]),
+          [mark(21, ["entry1"], true), mark(22, ["entry1"], false)],
+        )
+        setRead("entry1", false)
+        await start()
+        expect(send).not.toHaveBeenCalled()
+        expect(getEntries().entry1?.read).toBe(false)
+      })
+
+      it("shows what is read by now", async () => {
+        const start = await restart(
+          () => unreadSyncService.markEntryAsUnread("entry3"),
+          [mark(21, ["entry3"], false), mark(22, ["entry3"], true)],
+        )
+        setRead("entry3", true)
+        await start()
+        expect(send).not.toHaveBeenCalled()
+        expect(getEntries().entry3?.read).toBe(true)
+      })
+
+      it("stores what is read by now, also if it is not loaded", async () => {
+        const start = await restart(
+          () => unreadSyncService.markEntryAsUnread("entry3"),
+          [mark(21, ["entry3"], false), mark(22, ["entry3"], true)],
+        )
+        useEntryStore.setState({ data: {} })
+        await start()
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read: true },
+          entryIds: ["entry3"],
+        })
+      })
+
+      it("shows no star that is taken away by now", async () => {
+        const start = await restart(
+          () => collectionSyncService.starEntry(star),
+          [starRow(21, true), starRow(22, false)],
+        )
+        await start()
+        expect(send).not.toHaveBeenCalled()
+        expect(useCollectionStore.getState().collections.entry1).toBeUndefined()
+      })
+
+      it("does not take the name of a category for its own that another one gave before", async () => {
+        const createdAt = new Date(Date.now() - 60_000).toISOString()
+        const start = await restart(
+          () =>
+            subscriptionSyncService.renameCategory({
+              lastCategory: "Daily",
+              newCategory: "Morning",
+              view: Articles,
+            }),
+          ["feed-1", "feed-2"].map((id, index) => ({
+            ...edited(21 + index, id, { category: "Morning" }),
+            createdAt,
+          })),
+        )
+        const [[id, firstTry]] = Object.entries<object>(
+          JSON.parse(syncMetaStore.get("transactionFirstTries")!),
+        ) as [[string, object]]
+        const at = Date.now()
+        syncMetaStore.set("transactionFirstTries", JSON.stringify({ [id]: { ...firstTry, at } }))
+        await start()
+        expect(send).toHaveBeenCalledOnce()
+      })
+    })
+
+    describe("the new name of a category", () => {
+      const rename = (lastCategory = "Daily") =>
+        subscriptionSyncService.renameCategory({
+          lastCategory,
+          newCategory: "Morning",
+          view: Articles,
+        })
+
+      it("is not sent again if none has the old one any more", async () => {
+        await loseAnswer(rename, [
+          edited(21, "feed-1", { category: "Morning" }),
+          edited(22, "feed-2", { category: "Morning" }),
+          edited(23, "feed-1", { category: "World" }),
+          // What is filed there since is not meant
+          followed(24, "feed-3"),
+        ])
+        expect(send).not.toHaveBeenCalled()
+        expect(getFollowed()["feed-1"]?.category).toBe("World")
+        expect(getFollowed()["feed-2"]?.category).toBe("Morning")
+        expect(getFollowed()["feed-3"]?.category).toBe("Daily")
+      })
+
+      it("is not sent again either if the others had left by themselves", async () => {
+        subscriptionActions.upsertManyInSession([follow("feed-3")])
+        await loseAnswer(rename, [
+          edited(21, "feed-2", { view: Videos }),
+          unfollowed(22, "feed-3"),
+          edited(23, "feed-1", { category: "Morning" }),
+        ])
+        expect(send).not.toHaveBeenCalled()
+        expect(getFollowed()["feed-2"]).toMatchObject({ view: Videos, category: "Daily" })
+      })
+
+      it("is sent again if another device has only filed one there", async () => {
+        await loseAnswer(rename, [edited(21, "feed-1", { category: "Morning" })])
+        expect(send).toHaveBeenCalledExactlyOnceWith({
+          from: "Daily",
+          to: "Morning",
+          view: Articles,
+        })
+        expect(getFollowed()["feed-2"]?.category).toBe("Morning")
+      })
+
+      it("is sent again if all have left it for others", async () => {
+        await loseAnswer(rename, [unfollowed(21, "feed-1"), unfollowed(22, "feed-2")])
+        expect(send).toHaveBeenCalledOnce()
+      })
+
+      it("is sent only for the feeds of a website that the log does not have", async () => {
+        const byWebsite = ["feed-4", "feed-5"].map((id) => follow(id, { category: null }))
+        subscriptionActions.upsertManyInSession(byWebsite)
+        const { feedActions } = await import("../modules/feed/store")
+        feedActions.upsertManyInSession(
+          byWebsite.map(
+            ({ feedId }) =>
+              ({ type: "feed", id: feedId, siteUrl: "https://blog.example.com/" }) as never,
+          ),
+        )
+        await loseAnswer(() => rename("Example.com"), [
+          edited(21, "feed-4", { category: "Morning" }),
+        ])
+        expect(send).toHaveBeenCalledExactlyOnceWith({
+          feedIdList: ["feed-5"],
+          category: "Morning",
+        })
+        expect(getFollowed()["feed-4"]?.category).toBe("Morning")
+        expect(getFollowed()["feed-5"]?.category).toBe("Morning")
       })
     })
   })

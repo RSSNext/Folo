@@ -3,11 +3,12 @@ import type { UnreadSchema } from "@follow/database/schemas/types"
 import { EntryService } from "@follow/database/services/entry"
 import { UnreadService } from "@follow/database/services/unread"
 import type { MarkAllAsReadRequest } from "@follow-app/client-sdk"
-import { isEqual } from "es-toolkit"
+import { isEqual, mapValues } from "es-toolkit"
 
 import { api } from "../../context"
 import type { Hydratable, Resetable } from "../../lib/base"
 import { createTransaction, createZustandStore } from "../../lib/helper"
+import { findEach } from "../../sync/find-each"
 import { createHeldRows } from "../../sync/held-rows"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
 import {
@@ -17,6 +18,7 @@ import {
   whenChangeLogPageApplied,
 } from "../../sync/sync-status"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
+import type { SyncAction, TimelineReadActionData } from "../../sync/types"
 import { getEntry } from "../entry/getter"
 import { entryActions } from "../entry/store"
 import type { EntrySortOrder } from "../entry/types"
@@ -143,6 +145,35 @@ interface SyncedResult {
   lastSyncId?: number
 }
 
+const getMark = ({ model, action, data }: SyncAction, entryId: string) => {
+  if (model !== "timeline" || action !== "U") return null
+  const { entryIds, read } = data as TimelineReadActionData
+  return entryIds.includes(entryId) ? { read } : null
+}
+
+/** Whatever the change log said last of these is what is shown once the own mark is over. */
+const replayMarks = (entryIds: string[], actions: SyncAction[]) => {
+  for (const entryId of entryIds) {
+    const marks = actions.flatMap((action) => getMark(action, entryId) ?? [])
+    if (marks.length > 0) heldReads.hold(entryId, marks.at(-1)!.read)
+  }
+}
+
+/** A part of a mark, with as many of its unread entries as can be in there. */
+const getPartOfMark = (
+  payload: MarkEntriesReadPayload,
+  entryIds: string[],
+): MarkEntriesReadPayload => {
+  const counts = countEntriesById(entryIds)
+  return {
+    ...payload,
+    entryIds,
+    unreadCountById: mapValues(payload.unreadCountById, (count, id) =>
+      Math.min(count, counts[id] ?? 0),
+    ),
+  }
+}
+
 export const markEntriesReadTransaction = defineTransactionKind<
   MarkEntriesReadPayload,
   SyncedResult
@@ -195,6 +226,18 @@ export const markEntriesReadTransaction = defineTransactionKind<
   rebaseUnread: (payload, counts) => {
     applyCountDelta(counts, payload.unreadCountById, "decrement")
   },
+  findAnswer(payload, { actions }) {
+    const found = findEach(payload.entryIds, actions, (action, id) => !!getMark(action, id)?.read)
+    if (!found) return null
+    const { doneIds, restIds, result } = found
+    if (restIds.length === 0) return { result, done: payload, rest: null }
+    return {
+      result,
+      done: getPartOfMark(payload, doneIds),
+      rest: getPartOfMark(payload, restIds),
+    }
+  },
+  replay: ({ entryIds }, actions) => replayMarks(entryIds, actions),
 })
 
 export const markEntryUnreadTransaction = defineTransactionKind<
@@ -247,6 +290,15 @@ export const markEntryUnreadTransaction = defineTransactionKind<
   rebaseUnread: (payload, counts) => {
     applyCountDelta(counts, { [payload.id]: 1 }, "increment")
   },
+  findAnswer(payload, { actions }) {
+    const found = findEach(
+      [payload.entryId],
+      actions,
+      (action, id) => getMark(action, id)?.read === false,
+    )
+    return found && { result: found.result, done: payload, rest: null }
+  },
+  replay: ({ entryId }, actions) => replayMarks([entryId], actions),
 })
 
 export const markAllReadTransaction = defineTransactionKind<
