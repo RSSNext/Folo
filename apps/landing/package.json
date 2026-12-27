@@ -4,10 +4,11 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "build": "cross-env NODE_ENV=production vinext build",
-    "cf:build": "cross-env NODE_ENV=production vinext build",
+    "build": "cross-env NODE_ENV=production vinext build && tsx scripts/finish-export.ts",
+    "cf:build": "pnpm run build && cf build --mode production",
+    "cf:build:dev": "pnpm run build && cf build --mode dev",
     "cf:deploy": "pnpm run cf:build && cf deploy --prebuilt --mode production",
-    "cf:deploy:dev": "pnpm run cf:build --mode dev && cf deploy --prebuilt --mode dev",
+    "cf:deploy:dev": "pnpm run cf:build:dev && cf deploy --prebuilt --mode dev",
     "dev": "cross-env NODE_ENV=development vinext dev -p 4399",
     "start": "cross-env NODE_ENV=production vite preview --port 4399",
     "test": "vitest run --config vitest.config.ts",
@@ -59,7 +60,6 @@
     "vinext": "1.0.0-beta.11"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "2.0.0-beta.v.3",
     "@egoist/tailwindcss-icons": "1.9.2",
     "@iconify-json/lucide": "1.2.135",
     "@iconify-json/mingcute": "1.2.8",

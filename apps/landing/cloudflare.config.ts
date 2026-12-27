@@ -1,11 +1,14 @@
-import { bindings, defineConfig, triggers } from 'cf/config'
+import { defineConfig, triggers } from 'cf/config'
 
 // folo.is
 const zone = '115ea8e6a7865dbfc1cf4530d5f87f63'
 
-// Build with `vinext build --mode dev` and deploy with `cf deploy --prebuilt --mode dev` to ship
-// landing-next-dev to landing.dev.folo.is. Any other mode ships landing-vinext to folo.is. The
-// Cloudflare Vite plugin adds the client build to the Build Output as the static assets.
+// Build with `pnpm run cf:build:dev` and deploy with `cf deploy --prebuilt --mode dev` to ship
+// landing-next-dev to landing.dev.folo.is. `cf:build` ships landing-vinext to folo.is.
+//
+// The Worker has no code, only the files that `pnpm run build` writes to dist/client (see
+// wrangler.config.ts). Files are served without a limit, while every request that runs code counts
+// towards the account's daily allowance, so please keep it without an entrypoint.
 export default defineConfig(({ mode }) => {
   const isDev = mode === 'dev'
 
@@ -14,11 +17,6 @@ export default defineConfig(({ mode }) => {
     worker: {
       name: isDev ? 'landing-next-dev' : 'landing-vinext',
       compatibilityDate: '2026-02-01',
-      // The pages fetch api.folo.is, which is on this Worker's own zone. Without
-      // global_fetch_strictly_public, such a fetch skips the zone's Worker routes and goes to the
-      // DNS origin, so every call answered 530 and the pages fell back to their static data.
-      compatibilityFlags: ['nodejs_compat', 'global_fetch_strictly_public'],
-      entrypoint: './worker/index.js',
       observability: {
         logs: {
           enabled: true,
@@ -29,7 +27,10 @@ export default defineConfig(({ mode }) => {
         },
       },
       assets: {
-        notFoundHandling: 'none',
+        // `/download` is download.html, and `/download/` is sent to `/download`
+        htmlHandling: 'auto-trailing-slash',
+        // 404.html
+        notFoundHandling: '404-page',
       },
       triggers: [
         triggers.fetch({
@@ -37,10 +38,6 @@ export default defineConfig(({ mode }) => {
           zone,
         }),
       ],
-      env: {
-        IMAGES: bindings.images(),
-        ASSETS: bindings.assets(),
-      },
     },
   }
 })

@@ -13,11 +13,19 @@ import type {
 import { PlatformDownloadGroups } from '~/constants/download'
 import { Link as LocalizedLink } from '~/i18n/routing'
 import { cx, focusRing } from '~/lib/cn'
+import { detectPlatform } from '~/lib/platform'
 import { Spring } from '~/lib/spring'
 
-type PlatformDownloadsProps = {
-  detectedOS: OS | null
-}
+const subscribeToNothing = () => () => {}
+const detectOwnOS = () => detectPlatform(navigator.userAgent.toLowerCase())
+const noOS = () => null
+
+/**
+ * The page is one file for everybody, so it lists every platform, and the browser picks its own
+ * before it first draws the list.
+ */
+const useDetectedOS = () =>
+  React.useSyncExternalStore<OS | null>(subscribeToNothing, detectOwnOS, noOS)
 
 const getPlatformGroups = (
   groups: PlatformDownloadGroup[],
@@ -40,9 +48,8 @@ const getPlatformGroups = (
       : groups
 }
 
-export const PlatformDownloads: Component<PlatformDownloadsProps> = ({
-  detectedOS,
-}) => {
+export const PlatformDownloads: Component = () => {
+  const detectedOS = useDetectedOS()
   const platformT = useTranslations('download.platforms')
   const [showAllPlatforms, setShowAllPlatforms] = React.useState(false)
 

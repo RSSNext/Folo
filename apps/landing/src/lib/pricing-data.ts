@@ -172,9 +172,10 @@ export const FEATURE_ORDER: Array<keyof PricingPlanLimit> = [
   'MAX_AI_TASKS',
 ]
 
-export const fetchPricingPlans = async (): Promise<PricingPlan[]> => {
+/** The current plans, or null when the API does not tell them. */
+export const fetchPricingPlans = async (): Promise<PricingPlan[] | null> => {
   if (isDevelopment) {
-    return PRICING_FALLBACK
+    return null
   }
 
   try {
@@ -192,8 +193,12 @@ export const fetchPricingPlans = async (): Promise<PricingPlan[]> => {
 
     const json = (await response.json()) as StatusConfigsResponse
     const plans = json.data?.PAYMENT_PLAN_LIST ?? []
-    return plans.length > 0 ? plans : PRICING_FALLBACK
+    return plans.length > 0 ? plans : null
   } catch {
-    return PRICING_FALLBACK
+    return null
   }
 }
+
+/** The plans to build the page with. */
+export const getPricingPlans = async (): Promise<PricingPlan[]> =>
+  (await fetchPricingPlans()) ?? PRICING_FALLBACK

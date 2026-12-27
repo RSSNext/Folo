@@ -10,12 +10,9 @@ const DEFAULT_LOCALE = 'en'
 const localeSet = new Set<string>(SUPPORTED_LOCALES)
 
 export default getRequestConfig(async (params?: RequestConfigParams) => {
-  const localeFromParam = params?.locale
-  const requestLocaleValue = params?.requestLocale
-  const localeFromRequest = requestLocaleValue
-    ? await requestLocaleValue
-    : undefined
-  const requestedLocale = localeFromParam || localeFromRequest
+  // Awaiting requestLocale may read the request's headers, which a page that is exported as a file
+  // cannot do, so it is only asked when the caller did not name a locale
+  const requestedLocale = params?.locale || (await params?.requestLocale)
   const localeValue =
     requestedLocale && localeSet.has(requestedLocale)
       ? requestedLocale

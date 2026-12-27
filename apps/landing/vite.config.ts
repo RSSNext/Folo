@@ -1,24 +1,54 @@
 import { fileURLToPath } from 'node:url'
 
-import { cloudflare } from '@cloudflare/vite-plugin'
 import vinext from 'vinext'
+import type { Plugin, PluginOption, RunnableDevEnvironment } from 'vite'
 import { defineConfig } from 'vite'
+
+/**
+ * vinext takes a cloudflare.config.ts for the sign of a Worker and refuses to build without the
+ * Cloudflare plugin. This site runs no code there: cf only uploads the exported files (see
+ * cloudflare.config.ts). The check is the last thing the hook does, so nothing else is skipped.
+ */
+const withoutWorkerCheck = (plugin: PluginOption): PluginOption => {
+  const { configResolved } = (plugin ?? {}) as Plugin
+  if (typeof configResolved !== 'function') return plugin
+
+  return {
+    ...(plugin as Plugin),
+    async configResolved(config) {
+      try {
+        await configResolved.call(this, config)
+      } catch (error) {
+        const { message } = error as Error
+        if (!message.startsWith('[vinext] Missing @cloudflare/vite-plugin'))
+          throw error
+      }
+    },
+  }
+}
+
+/**
+ * For `vinext dev`: in this workspace the RSC plugin has a copy of Vite of its own, and takes the
+ * environments of another copy, such as this one, for ones that cannot run code.
+ */
+const environmentRunner: Plugin = {
+  name: 'landing:environment-runner',
+  configureServer({ environments }) {
+    Object.assign(globalThis, {
+      __VITE_ENVIRONMENT_RUNNER_IMPORT__: (name: string, id: string) =>
+        (environments[name] as RunnableDevEnvironment).runner.import(id),
+    })
+  },
+}
 
 export default defineConfig({
   plugins: [
-    vinext(),
-    cloudflare({
-      viteEnvironment: {
-        name: 'rsc',
-        childEnvironments: ['ssr'],
-      },
-    }),
+    ...vinext().map((plugin) => withoutWorkerCheck(plugin)),
+    environmentRunner,
   ],
-  // The Cloudflare Vite plugin emits Worker source maps by default and `cf deploy` uploads them.
-  // The Worker has never uploaded source maps, so keep them off for its environments.
   environments: {
-    rsc: { build: { sourcemap: false } },
-    ssr: { build: { sourcemap: false } },
+    // For `vinext dev`: a CommonJS package behind `ai` that only Node itself can load
+    ssr: { resolve: { external: ['@vercel/oidc'] } },
   },
   optimizeDeps: {
     exclude: [
