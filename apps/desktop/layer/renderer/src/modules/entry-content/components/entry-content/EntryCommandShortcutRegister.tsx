@@ -19,7 +19,10 @@ export const EntryCommandShortcutRegister = ({
   view: FeedViewType
 }) => {
   const hasModal = useHasModal()
-  const entry = useEntry(entryId, (state) => ({ url: state.url }))
+  const entry = useEntry(entryId, (state) => ({
+    url: state.url,
+    isMail: !!state.inboxHandle,
+  }))
 
   const when = useGlobalFocusableScopeSelector(FocusablePresets.isEntryRender)
   const baseCondition = !hasModal && when
@@ -43,7 +46,8 @@ export const EntryCommandShortcutRegister = ({
   })
 
   useCommandBinding({
-    when: baseCondition,
+    // The server takes no stars for mails
+    when: baseCondition && !entry?.isMail,
     commandId: COMMAND_ID.entry.star,
     args: [{ entryId, view }],
   })

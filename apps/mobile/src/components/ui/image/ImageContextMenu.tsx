@@ -40,6 +40,7 @@ export const ImageContextMenu = ({ imageUrl, entryId, children, view }: ImageCon
   const entry = useEntry(entryId, (state) => ({
     read: state.read,
     feedId: state.feedId,
+    isMail: !!state.inboxHandle,
   }))
   const feedId = entry?.feedId
 
@@ -79,30 +80,33 @@ export const ImageContextMenu = ({ imageUrl, entryId, children, view }: ImageCon
                 }}
               />
             </ContextMenu.Item>
-            <ContextMenu.Item
-              key="Star"
-              onSelect={() => {
-                if (isEntryStarred) {
-                  collectionSyncService.unstarEntry({ entryId })
-                  toast.success(t("operation.unstar_success"))
-                } else {
-                  collectionSyncService.starEntry({
-                    entryId,
-                    view,
-                  })
-                  toast.success(t("operation.star_success"))
-                }
-              }}
-            >
-              <ContextMenu.ItemIcon
-                ios={{
-                  name: isEntryStarred ? "star.slash" : "star",
+            {/* The server takes no stars for mails */}
+            {!entry.isMail && (
+              <ContextMenu.Item
+                key="Star"
+                onSelect={() => {
+                  if (isEntryStarred) {
+                    collectionSyncService.unstarEntry({ entryId })
+                    toast.success(t("operation.unstar_success"))
+                  } else {
+                    collectionSyncService.starEntry({
+                      entryId,
+                      view,
+                    })
+                    toast.success(t("operation.star_success"))
+                  }
                 }}
-              />
-              <ContextMenu.ItemTitle>
-                {isEntryStarred ? t("operation.unstar") : t("operation.star")}
-              </ContextMenu.ItemTitle>
-            </ContextMenu.Item>
+              >
+                <ContextMenu.ItemIcon
+                  ios={{
+                    name: isEntryStarred ? "star.slash" : "star",
+                  }}
+                />
+                <ContextMenu.ItemTitle>
+                  {isEntryStarred ? t("operation.unstar") : t("operation.star")}
+                </ContextMenu.ItemTitle>
+              </ContextMenu.Item>
+            )}
           </>
         )}
 

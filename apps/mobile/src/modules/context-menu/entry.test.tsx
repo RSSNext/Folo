@@ -17,7 +17,11 @@ const mocks = vi.hoisted(() => {
   // Read by the shared constants at import
   vi.stubGlobal("ELECTRON", false)
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
-  return { markSeenAsRead: vi.fn(), sortOrder: "desc" }
+  return {
+    markSeenAsRead: vi.fn(),
+    sortOrder: "desc",
+    entry: { read: false, feedId: "feed-1", inboxHandle: null as string | null },
+  }
 })
 
 vi.mock("react-native", async () => ({
@@ -34,7 +38,9 @@ vi.mock("@follow/hooks", () => ({ useRefValue: <T,>(value: T) => ({ current: val
 vi.mock("@follow/store/collection/hooks", () => ({ useIsEntryStarred: () => false }))
 vi.mock("@follow/store/collection/store", () => ({}))
 vi.mock("@follow/store/entry/getter", () => ({}))
-vi.mock("@follow/store/entry/hooks", () => ({ useEntry: () => ({ read: false }) }))
+vi.mock("@follow/store/entry/hooks", () => ({
+  useEntry: (_id: string, selector: (entry: object) => object) => selector(mocks.entry),
+}))
 vi.mock("@follow/store/unread/store", () => ({
   unreadSyncService: { markSeenAsRead: mocks.markSeenAsRead },
 }))
@@ -111,6 +117,17 @@ describe("the menu of an entry", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount())
+  })
+
+  it.each([
+    { name: "has a star for an entry of a feed", inboxHandle: null, hasStar: true },
+    { name: "has none for a mail, as the server takes none", inboxHandle: "mail", hasStar: false },
+  ])("$name", async ({ inboxHandle, hasStar }) => {
+    mocks.entry = { read: false, feedId: inboxHandle ?? "feed-1", inboxHandle }
+    await act(async () => root.render(<List />))
+    const titles = [...container.querySelectorAll("button")].map((one) => one.textContent)
+    expect(titles.includes("operation.star")).toBe(hasStar)
+    expect(titles).toContain("operation.mark_as_read")
   })
 
   it.each([
