@@ -953,16 +953,23 @@ class SubscriptionSyncService {
     feedIds: string[]
     /** `null` takes the feeds out of their category, `undefined` leaves it as it is */
     category?: string | null
-    view: FeedViewType
+    /** `undefined` leaves each of them in its own */
+    view?: FeedViewType
   }) {
     if (feedIds.length === 0) return
     const { data } = get()
     // A new category alone changes no list of entries
-    const leftViews = feedIds.flatMap((id) => data[id]?.view ?? []).filter((left) => left !== view)
+    const leftViews =
+      view === undefined
+        ? []
+        : feedIds.flatMap((id) => data[id]?.view ?? []).filter((left) => left !== view)
     await transactionQueue.enqueue(editFeedsTransaction, {
       ids: feedIds,
-      changes: { view, ...(category !== undefined && { category }) },
-      views: leftViews.length > 0 ? [...leftViews, view] : [],
+      changes: {
+        ...(view !== undefined && { view }),
+        ...(category !== undefined && { category }),
+      },
+      views: leftViews.length > 0 ? [...leftViews, view!] : [],
     })
   }
 

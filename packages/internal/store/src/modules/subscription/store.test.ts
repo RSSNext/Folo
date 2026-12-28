@@ -226,6 +226,24 @@ describe("subscriptionSyncService", () => {
     expect(state.data.a!.category).toBe("Tech")
   })
 
+  test("files feeds of several views under a category without moving them to one of these", async () => {
+    seed([
+      createSubscription("a", FeedViewType.Articles, null),
+      createSubscription("b", FeedViewType.Pictures, "News"),
+    ])
+
+    await subscriptionSyncService.batchUpdateSubscription({ feedIds: ["a", "b"], category: "Tech" })
+    await send()
+
+    expect(mocks.batchUpdate).toHaveBeenCalledExactlyOnceWith({
+      feedIds: ["a", "b"],
+      category: "Tech",
+    })
+    const { data } = useSubscriptionStore.getState()
+    expect(data.a).toMatchObject({ view: FeedViewType.Articles, category: "Tech" })
+    expect(data.b).toMatchObject({ view: FeedViewType.Pictures, category: "Tech" })
+  })
+
   test("asks again for the entries of the views that feeds are moved between, and of no other", async () => {
     const client = new QueryClient()
     queryClientContext.provide(client)

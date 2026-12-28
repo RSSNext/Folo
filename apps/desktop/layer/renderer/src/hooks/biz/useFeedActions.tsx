@@ -40,11 +40,12 @@ import { useBatchUpdateSubscription, useDeleteSubscription } from "./useSubscrip
 export const useFeedActions = ({
   feedId,
   feedIds,
-  view,
+  view: listView,
   type,
 }: {
   feedId: string
   feedIds?: string[]
+  /** The one of the list with this menu. A list of the All view has feeds of other views */
   view?: number
   type?: "feedList" | "entryList"
 }) => {
@@ -62,6 +63,7 @@ export const useFeedActions = ({
   const inbox = useInboxById(feedId)
   const isInbox = !!inbox
   const subscription = useSubscriptionByFeedId(feedId)
+  const view = subscription?.view ?? listView
 
   const subscriptions = useSubscriptionsByFeedIds(
     useMemo(() => feedIds || [feedId], [feedId, feedIds]),
@@ -200,7 +202,6 @@ export const useFeedActions = ({
                 addFeedsToCategoryMutation({
                   feedIdList: isMultipleSelection ? feedIds : [feedId],
                   category: isIncluded ? null : category, // if already included, remove it
-                  view: view!,
                 })
               },
               requiresLogin: true,
@@ -211,7 +212,7 @@ export const useFeedActions = ({
             label: t("sidebar.feed_column.context_menu.create_category"),
             icon: <i className="i-mgc-add-cute-re" />,
             click() {
-              presentCategoryCreationModal(view!, isMultipleSelection ? feedIds : [feedId])
+              presentCategoryCreationModal(isMultipleSelection ? feedIds : [feedId])
             },
             requiresLogin: true,
           }),
