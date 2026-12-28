@@ -62,7 +62,9 @@ const toLoggedStar = (
 
 /** Whatever the change log said last of the star is what is shown once the own change is over. */
 const replayStar = ({ entryId }: { entryId: string }, actions: SyncAction[]) => {
-  const last = actions.findLast(({ model, modelId }) => model === "collection" && modelId === entryId)
+  const last = actions.findLast(
+    ({ model, modelId }) => model === "collection" && modelId === entryId,
+  )
   if (last) heldStars.hold(entryId, toLoggedStar(entryId, last))
 }
 

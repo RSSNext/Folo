@@ -349,7 +349,8 @@ const isSubscriptionAction = ({ model }: SyncAction) =>
 const hasChanges =
   (changes: Partial<SubscriptionModel>) =>
   (action: SyncAction, id: string): boolean => {
-    if (!isSubscriptionAction(action) || action.action !== "U" || action.modelId !== id) return false
+    if (!isSubscriptionAction(action) || action.action !== "U" || action.modelId !== id)
+      return false
     const data = action.data as Record<string, unknown>
     return Object.entries(changes).every(
       ([key, value]) => value === undefined || (key in data && isEqual(data[key], value)),

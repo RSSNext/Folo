@@ -668,8 +668,7 @@ class SettingSyncQueue {
    * done: another device may have changed the same since. "asked" also if nobody can tell.
    */
   private async findAnswers(): Promise<"asked" | "retry" | "pause"> {
-    const getUnanswered = () =>
-      this.queue.filter(({ firstTry }) => firstTry && isLongAgo(firstTry))
+    const getUnanswered = () => this.queue.filter(({ firstTry }) => firstTry && isLongAgo(firstTry))
     const knownIds = getUnanswered().map((item) => getKnownSyncId(item))
     if (knownIds.length === 0) return "asked"
 

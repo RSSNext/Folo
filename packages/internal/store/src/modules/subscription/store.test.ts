@@ -212,10 +212,7 @@ describe("subscriptionSyncService", () => {
       Object.values(useCollectionStore.getState().collections).map(({ view }) => view)
 
     beforeEach(() => {
-      seed([
-        createSubscription("a", Articles, null),
-        createSubscription("b", Articles, null),
-      ])
+      seed([createSubscription("a", Articles, null), createSubscription("b", Articles, null)])
       useCollectionStore.setState({
         collections: { one: star("one", "a"), two: star("two", "b") },
       })

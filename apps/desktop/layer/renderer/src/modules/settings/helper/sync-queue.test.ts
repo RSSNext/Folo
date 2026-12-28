@@ -921,9 +921,7 @@ describe("desktop spotlight setting sync", () => {
 
     test("that is refused gives way to what others have set since", async () => {
       let refuse!: (error: unknown) => void
-      settingsUpdateMock.mockImplementationOnce(
-        () => new Promise((_, reject) => (refuse = reject)),
-      )
+      settingsUpdateMock.mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)))
       setGeneralSetting("actionLanguage", "xx")
       await wait(1500)
       await bring(row(101, "general", { actionLanguage: "ja" }))
@@ -977,7 +975,9 @@ describe("desktop spotlight setting sync", () => {
 
       test("count when the log brought them before the answer to an older own change", async () => {
         let answer!: (value: object) => void
-        settingsUpdateMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+        settingsUpdateMock.mockImplementationOnce(
+          () => new Promise((resolve) => (answer = resolve)),
+        )
         setGeneralSetting("unreadOnly", true)
         await wait(1500)
         await bring(
@@ -1000,10 +1000,9 @@ describe("desktop spotlight setting sync", () => {
         await wait(5000)
         await again()
 
-        await bring(
-          row(101, "general", { unreadOnly: false, dimRead: true }),
-          { ...row(101, "appearance", { spotlights: rules.slice(0, 1) }) },
-        )
+        await bring(row(101, "general", { unreadOnly: false, dimRead: true }), {
+          ...row(101, "appearance", { spotlights: rules.slice(0, 1) }),
+        })
         expect(getGeneralSettings()).toMatchObject({ unreadOnly: true, dimRead: true })
         await settingSyncQueue.applyRemoteChange(
           row(101, "appearance", { spotlights: rules.slice(0, 1) }),
