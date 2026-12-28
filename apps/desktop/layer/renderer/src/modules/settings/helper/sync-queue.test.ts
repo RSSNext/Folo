@@ -164,6 +164,8 @@ describe("desktop spotlight setting sync", () => {
       updated: {},
     })
 
+    // Loaded by a test whose clock ran ahead, it would still be fresh
+    queryClient.clear()
     // Initializing keeps the values a previous test set; clearing starts from the defaults.
     clearUISettings()
     clearGeneralSettings()
@@ -323,12 +325,14 @@ describe("desktop spotlight setting sync", () => {
   })
 
   test("Spotlight rules that the server never got stay when the appearance changes elsewhere", async () => {
-    // Nothing is sent of what is changed while nobody is signed in
+    // Nothing is sent of what somebody has changed who has never signed in
     whoamiMock.mockReturnValue(null)
+    clearAccountInSession()
     await settingSyncQueue.init()
     const rule = createRule()
     setSpotlightSetting("spotlights", [rule])
     whoamiMock.mockReturnValue({ id: "user-1" })
+    startSessionCheck().confirm("user-1")
 
     await settingSyncQueue.applyRemoteChange(
       settingAction("appearance", {
@@ -768,36 +772,77 @@ describe("desktop spotlight setting sync", () => {
 
     test("is kept when it cannot be written down, and sent all the same", async () => {
       const failing = vi.spyOn(localStorage, "setItem").mockImplementation((key) => {
-        if (key === QUEUE_KEY || key === ANSWERED_KEY) throw new Error("the quota is exceeded")
+        if (key.startsWith(getStorageNS("setting_sync_"))) throw new Error("the quota is exceeded")
       })
-      settingsUpdateMock.mockResolvedValue({ code: 0, lastSyncId: 101 })
-      settingSyncQueue.enqueue("general", { unreadOnly: true })
+      settingsUpdateMock.mockResolvedValue({ code: 0, lastSyncId: 102 })
+      setGeneralSetting("unreadOnly", true)
+      settingSyncQueue.enqueue("spotlight", { spotlights: rules })
       await wait(1500)
       failing.mockRestore()
-      expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+      expect(sent()).toMatchObject([{ unreadOnly: true }, { spotlights: rules }])
       expect(settingSyncQueue.queue).toEqual([])
+
+      // Nor is it undone by what is older
+      await bring(row(101, "general", { unreadOnly: false }))
+      expect(getGeneralSettings().unreadOnly).toBe(true)
     })
 
-    test("does not take those of another browser tab away, nor send them again", async () => {
+    test("of a version that gave them no id is only taken out if it was sent itself", async () => {
+      const item = (tab: string, payload: object) => ({ tab, payload, date: 1 })
+      const queue = [item("general", { unreadOnly: true }), item("ai", { personalizePrompt: "x" })]
+      localStorage.setItem(QUEUE_KEY, JSON.stringify({ ownerUserId: "user-1", queue }))
+      settingsUpdateMock.mockImplementation(async ({ tab }: { tab: string }) => {
+        if (tab === "ai") throw offline
+        return { code: 0 }
+      })
+      await restart()
+      await wait(1500)
+      expect(settingSyncQueue.queue).toMatchObject([{ tab: "ai" }])
+    })
+
+    test("is not looked up in the log of somebody else", async () => {
       settingsUpdateMock.mockRejectedValue(offline)
       setGeneralSetting("unreadOnly", true)
-      const stored = JSON.parse(localStorage.getItem(QUEUE_KEY)!)
-      const other = { id: "other", tab: "general", payload: { dimRead: true }, date: 1 }
-      localStorage.setItem(
-        QUEUE_KEY,
-        JSON.stringify({ ...stored, queue: [...stored.queue, other] }),
-      )
-
-      settingsUpdateMock.mockReset().mockResolvedValue({ code: 0 })
+      await wait(90_000)
+      askLog.mockClear()
+      // The page does not know yet that another account has signed in elsewhere
+      startSessionCheck().confirm("user-2")
+      await bring(row(101, "general", { unreadOnly: true }))
+      settingSyncQueue.resume()
       await wait(5000)
-      expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
-      expect(JSON.parse(localStorage.getItem(QUEUE_KEY)!).queue).toEqual([other])
+      expect(askLog).not.toHaveBeenCalled()
+      expect(settingSyncQueue.queue).toHaveLength(1)
+    })
 
-      // Once that one is closed, whoever is started next takes it over
+    test("is looked up from its first try on if nobody knew the log when it was made", async () => {
+      settingsUpdateMock.mockRejectedValue(offline)
+      setGeneralSetting("unreadOnly", true)
+      await wait(1500)
+      const stored = JSON.parse(localStorage.getItem(QUEUE_KEY)!)
+      stored.queue[0].madeAfter = 0
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(stored))
       await restart()
       await wait(5000)
-      expect(sent().at(-1)).toEqual({ tab: "general", dimRead: true })
-      expect(localStorage.getItem(QUEUE_KEY)).toBeNull()
+      expect(askLog).toHaveBeenCalledWith(expect.objectContaining({ lastSyncId: 100 }))
+    })
+
+    test("is not mixed up with settings that were loaded for the account before", async () => {
+      let answer!: (value: object) => void
+      settingsPrefetchMock.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = resolve)),
+      )
+      const loaded = settingSyncQueue.syncLocal({ rethrow: true })
+      await wait(0)
+      whoamiMock.mockReturnValue({ id: "user-2" })
+      clearAccountInSession()
+      startSessionCheck().confirm("user-2")
+      answer({
+        code: 0,
+        settings: { general: { unreadOnly: true } },
+        updated: { general: "2030-01-01T00:00:00.000Z" },
+      })
+      await expect(loaded).rejects.toThrow()
+      expect(getGeneralSettings().unreadOnly).toBe(false)
     })
 
     describe("in several browser tabs", () => {
@@ -805,10 +850,10 @@ describe("desktop spotlight setting sync", () => {
         JSON.parse(localStorage.getItem(QUEUE_KEY) ?? "null") as {
           ownerUserId: string
           queue: { id: string; payload: object }[]
-        }
+        } | null
       /** What another tab does with the changes that all of them store in one place. */
-      const store = (change: (queue: ReturnType<typeof readStored>["queue"]) => object[]) => {
-        const stored = readStored()
+      const store = (change: (queue: { id: string; payload: object }[]) => object[]) => {
+        const stored = readStored()!
         localStorage.setItem(QUEUE_KEY, JSON.stringify({ ...stored, queue: change(stored.queue) }))
       }
       const other = { id: "other", tab: "general", payload: { unreadOnly: false }, date: 1 }
@@ -825,9 +870,10 @@ describe("desktop spotlight setting sync", () => {
         await restart()
         store(() => [other])
         await wait(5000)
-        expect(sent()).toEqual([])
-        expect(readStored().queue).toEqual([other])
+        expect(sent()).toEqual([{ tab: "general", unreadOnly: false }])
+        expect(readStored()).toBeNull()
 
+        settingsUpdateMock.mockClear()
         setGeneralSetting("dimRead", true)
         localStorage.removeItem(QUEUE_KEY)
         await wait(5000)
@@ -839,11 +885,12 @@ describe("desktop spotlight setting sync", () => {
         const unrelated = { ...other, id: "unrelated", payload: { dimRead: true } }
         store((queue) => [...queue, other, unrelated])
         setGeneralSetting("unreadOnly", true)
-        expect(readStored().queue.map(({ id }) => id)).not.toContain("other")
-        expect(readStored().queue.map(({ id }) => id)).toContain("unrelated")
+        const ids = readStored()!.queue.map(({ id }) => id)
+        expect(ids).not.toContain("other")
+        expect(ids).toContain("unrelated")
         await wait(5000)
-        expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
-        expect(readStored().queue).toEqual([unrelated])
+        expect(sent()).toEqual([{ tab: "general", dimRead: true, unreadOnly: true }])
+        expect(readStored()).toBeNull()
       })
 
       test("keeps when another tab has sent it first", async () => {
@@ -870,7 +917,7 @@ describe("desktop spotlight setting sync", () => {
       await restart()
       await wait(5000)
       expect(sent()).toEqual([])
-      expect(localStorage.getItem(QUEUE_KEY)).toBeNull()
+      expect(settingSyncQueue.queue).toEqual([])
     })
 
     test("is sent with what it changes alone, as the rest may be newer on the server", async () => {
