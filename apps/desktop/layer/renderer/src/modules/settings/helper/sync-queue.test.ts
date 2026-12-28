@@ -800,6 +800,66 @@ describe("desktop spotlight setting sync", () => {
       expect(localStorage.getItem(QUEUE_KEY)).toBeNull()
     })
 
+    describe("in several browser tabs", () => {
+      const readStored = () =>
+        JSON.parse(localStorage.getItem(QUEUE_KEY) ?? "null") as {
+          ownerUserId: string
+          queue: { id: string; payload: object }[]
+        }
+      /** What another tab does with the changes that all of them store in one place. */
+      const store = (change: (queue: ReturnType<typeof readStored>["queue"]) => object[]) => {
+        const stored = readStored()
+        localStorage.setItem(QUEUE_KEY, JSON.stringify({ ...stored, queue: change(stored.queue) }))
+      }
+      const other = { id: "other", tab: "general", payload: { unreadOnly: false }, date: 1 }
+
+      beforeEach(async () => {
+        settingsUpdateMock.mockRejectedValue(offline)
+        setGeneralSetting("unreadOnly", true)
+        await wait(1500)
+        settingsUpdateMock.mockReset().mockResolvedValue({ code: 0 })
+      })
+
+      test("is not sent any more once another tab has sent or replaced it", async () => {
+        // This one was opened later, and has the first one as well
+        await restart()
+        store(() => [other])
+        await wait(5000)
+        expect(sent()).toEqual([])
+        expect(readStored().queue).toEqual([other])
+
+        setGeneralSetting("dimRead", true)
+        localStorage.removeItem(QUEUE_KEY)
+        await wait(5000)
+        expect(sent()).toEqual([])
+        expect(settingSyncQueue.queue).toEqual([])
+      })
+
+      test("replaces an older one of the same setting there, and no other one", async () => {
+        const unrelated = { ...other, id: "unrelated", payload: { dimRead: true } }
+        store((queue) => [...queue, other, unrelated])
+        setGeneralSetting("unreadOnly", true)
+        expect(readStored().queue.map(({ id }) => id)).not.toContain("other")
+        expect(readStored().queue.map(({ id }) => id)).toContain("unrelated")
+        await wait(5000)
+        expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+        expect(readStored().queue).toEqual([unrelated])
+      })
+
+      test("keeps when another tab has sent it first", async () => {
+        await restart()
+        const firstTry = { after: 100 }
+        store((queue) => queue.map((item) => ({ ...item, firstTry })))
+        log.push(
+          row(101, "general", { unreadOnly: true }),
+          row(102, "general", { unreadOnly: false }),
+        )
+        await wait(5000)
+        expect(sent()).toEqual([])
+        expect(getGeneralSettings().unreadOnly).toBe(false)
+      })
+    })
+
     test("of another account is not sent for the one that is signed in now", async () => {
       settingsUpdateMock.mockRejectedValue(offline)
       setGeneralSetting("unreadOnly", true)
@@ -871,6 +931,23 @@ describe("desktop spotlight setting sync", () => {
       refuse(refused)
       await wait(1500)
       expect(getGeneralSettings().actionLanguage).toBe("ja")
+    })
+
+    test("that is refused gives way as well to what came while it was not sent yet", async () => {
+      settingsUpdateMock.mockRejectedValue(refused)
+      setGeneralSetting("actionLanguage", "xx")
+      await bring(row(101, "general", { actionLanguage: "ja" }))
+      expect(getGeneralSettings().actionLanguage).toBe("xx")
+      await wait(1500)
+      expect(getGeneralSettings().actionLanguage).toBe("ja")
+    })
+
+    test("that is refused does not give way to what was set before it", async () => {
+      await bring(row(101, "general", { actionLanguage: "ja" }))
+      settingsUpdateMock.mockRejectedValue(refused)
+      setGeneralSetting("actionLanguage", "xx")
+      await wait(1500)
+      expect(getGeneralSettings().actionLanguage).toBe("xx")
     })
 
     describe("and those of other devices", () => {

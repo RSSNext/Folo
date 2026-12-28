@@ -222,6 +222,8 @@ export interface SettingSyncQueueItem<T extends SettingSyncTab = SettingSyncTab>
   tab: T
   payload: Partial<SettingMapping[T]>
   date: number
+  /** The highest sync id that was known when it was made */
+  madeAfter?: number
   /** It was sent before, so the server may have it although it did not answer */
   firstTry?: FirstTry
 }
@@ -279,6 +281,10 @@ const getUnlogged = ({ payload }: SettingSyncQueueItem, rows: TabRow[]) => {
   return rest.length < entries.length ? Object.fromEntries(rest) : null
 }
 
+/** Rows of the change log behind this one came after the change was made. */
+const getKnownSyncId = ({ madeAfter, firstTry }: SettingSyncQueueItem) =>
+  madeAfter ?? firstTry?.after ?? 0
+
 const BASE_RETRY_DELAY_MS = 1000
 const MAX_RETRY_DELAY_MS = 60_000
 /** Past this many failures in a row the retry delay stays at its maximum. */
@@ -294,6 +300,8 @@ class SettingSyncQueue {
   queue: SettingSyncQueueItem[] = []
   /** Every change that this browser tab has had. The others that are stored are not its own */
   private knownIds = new Set<string>()
+  /** Those of the waiting ones that could be stored */
+  private storedIds = new Set<string>()
   private ownerUserId: string | null = null
   /** What the change log did not bring yet: older rows of the log must not undo it */
   private acknowledged: AcknowledgedChange[] = []
@@ -398,30 +406,42 @@ class SettingSyncQueue {
    * Kept at every change, since the app may be ended at any time. Other browser tabs keep theirs
    * in the same place. A storage that fails must not hold up the changes themselves.
    */
-  private persist() {
+  private persist(isOverridden: (item: SettingSyncQueueItem) => boolean = () => false) {
     try {
       const stored = this.readStoredQueue()
       const others =
         stored.ownerUserId === this.ownerUserId
-          ? stored.queue.filter(({ id }) => !this.knownIds.has(id))
+          ? stored.queue.filter((item) => !this.knownIds.has(item.id) && !isOverridden(item))
           : []
       const queue = [...others, ...this.queue]
       if (queue.length === 0) {
         localStorage.removeItem(QUEUE_KEY)
-        return
+      } else {
+        const payload: PersistedSettingSyncQueue = { ownerUserId: this.ownerUserId, queue }
+        localStorage.setItem(QUEUE_KEY, JSON.stringify(payload))
       }
-      const payload: PersistedSettingSyncQueue = { ownerUserId: this.ownerUserId, queue }
-      localStorage.setItem(QUEUE_KEY, JSON.stringify(payload))
+      this.storedIds = new Set(this.queue.map(({ id }) => id))
     } catch (error) {
       console.error("[setting-sync] failed to keep the changes that wait", error)
     }
+  }
+
+  /**
+   * One that was opened later has the changes of the others as well. What is not stored any more
+   * was sent by them, or changed again since. To send it here would bring the older value back.
+   */
+  private dropWhatOthersHandled() {
+    const { queue, ownerUserId } = this.readStoredQueue()
+    const ids = new Set(ownerUserId === this.ownerUserId ? queue.map(({ id }) => id) : [])
+    this.queue = this.queue.filter(({ id }) => !this.storedIds.has(id) || ids.has(id))
   }
 
   private load() {
     const currentUserId = this.getCurrentUserId()
     const { queue, ownerUserId = currentUserId } = this.readStoredQueue()
     this.queue = queue
-    for (const { id } of queue) this.knownIds.add(id)
+    this.knownIds = new Set(queue.map(({ id }) => id))
+    this.storedIds = new Set(this.knownIds)
     this.ownerUserId = ownerUserId
     if (currentUserId) this.bindQueueOwner(currentUserId)
     this.acknowledged = this.readStoredAcknowledged()
@@ -494,10 +514,17 @@ class SettingSyncQueue {
     const isOverridden = (item: SettingSyncQueueItem) =>
       item.tab === tab && Object.keys(item.payload).every((key) => key in payload)
     this.queue = this.queue.filter((item) => !isOverridden(item))
-    const item: SettingSyncQueueItem = { id: createItemId(), tab, payload, date: Date.now() }
+    const madeAfter = transactionQueue.getHighestSyncId()
+    const item: SettingSyncQueueItem = {
+      id: createItemId(),
+      tab,
+      payload,
+      date: Date.now(),
+      madeAfter,
+    }
     this.knownIds.add(item.id)
     this.queue.push(item)
-    this.persist()
+    this.persist(isOverridden)
 
     this.scheduleFlush()
   }
@@ -559,6 +586,7 @@ class SettingSyncQueue {
     }
 
     this.bindQueueOwner(currentUserId)
+    this.dropWhatOthersHandled()
     if (this.queue.length === 0) return true
 
     // The `online` event resumes the queue.
@@ -597,14 +625,12 @@ class SettingSyncQueue {
   private async findAnswers(): Promise<"asked" | "retry" | "pause"> {
     const getUnanswered = () =>
       this.queue.filter(({ firstTry }) => firstTry && isLongAgo(firstTry))
-    const firstTries = getUnanswered().map(({ firstTry }) => firstTry!)
-    if (firstTries.length === 0) return "asked"
+    const knownIds = getUnanswered().map((item) => getKnownSyncId(item))
+    if (knownIds.length === 0) return "asked"
 
     let actions: SyncAction[] | null
     try {
-      actions = await transactionQueue.fetchChangeLog(
-        Math.min(...firstTries.map(({ after }) => after)),
-      )
+      actions = await transactionQueue.fetchChangeLog(Math.min(...knownIds))
     } catch (error) {
       const decision = classifyTransactionError(error)
       // The server has no change log
@@ -682,11 +708,11 @@ class SettingSyncQueue {
 
       // The server refuses one of them for good, which must not hold up the others. It stays in
       // effect here: taking it back without a word would look like a mistake. But what others have
-      // set since it was sent was held off by it, and counts now.
+      // set since it was made was held off by it, and counts now.
       if (items.length === 1) {
         this.removeFromQueue(items)
         const latestRow = this.latestRows.get(remoteTab)
-        if (latestRow && latestRow.id > items[0]!.firstTry!.after) {
+        if (latestRow && latestRow.id > getKnownSyncId(items[0]!)) {
           this.applyRemoteTab(remoteTab, latestRow)
         }
         return true
