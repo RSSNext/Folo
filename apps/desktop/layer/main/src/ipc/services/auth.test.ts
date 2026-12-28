@@ -81,6 +81,13 @@ describe("signing out", () => {
     expect(getSentCookie()).not.toContain("from-browser")
   })
 
+  it("asks in JSON, as the server refuses anything else with 415 and the session goes on", async () => {
+    await new AuthService().signOutRemote()
+    const init = mocks.fetch.mock.lastCall![1]
+    expect(new Headers(init.headers).get("content-type")).toBe("application/json")
+    expect(init.body).toBe("{}")
+  })
+
   it("removes the cookies as well if the server cannot be reached", async () => {
     mocks.fetch.mockRejectedValue(new TypeError("Failed to fetch"))
     await new AuthService().signOutRemote()

@@ -271,7 +271,12 @@ export class AuthService extends IpcService {
       .fetch(`${env.VITE_API_URL}/better-auth/sign-out`, {
         method: "POST",
         credentials: "omit",
-        headers: this.getAuthRequestHeaders(cookieHeader ? { Cookie: cookieHeader } : undefined),
+        // The server refuses a request without a type, and the session would go on
+        headers: this.getAuthRequestHeaders({
+          "content-type": "application/json",
+          ...(cookieHeader && { Cookie: cookieHeader }),
+        }),
+        body: "{}",
       })
       .catch(() => {})
 
