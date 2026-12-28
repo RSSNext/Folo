@@ -2314,6 +2314,129 @@ describe("syncEngine", () => {
     expect(unreadUpsertManyMock).toHaveBeenCalledTimes(3)
   })
 
+  describe("a change that cannot be stored", () => {
+    const marked = (id: number, entryId: string) =>
+      createAction({
+        id,
+        data: { entryIds: [entryId], read: true, isInbox: false, feeds: { "feed-1": 1 } },
+      })
+    /** As drizzle wraps what SQLite says. */
+    const full = new Error("Failed query: update `entries` …", {
+      cause: new Error("Error code 13: database or disk is full"),
+    })
+    const pull = async (...actions: SyncAction[]) => {
+      deltaMock.mockResolvedValueOnce(deltaResponse(actions))
+      await syncEngine.pull("interval")
+    }
+    const restart = async () => {
+      syncEngine.clearInSession()
+      transactionQueue.clearInSession()
+      stateMock.mockClear()
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 90 }))
+      await syncEngine.pull("launch")
+    }
+    /** Whether the next start loads everything anew, which is a lot for the server. */
+    const isAllLoaded = () => stateMock.mock.calls.length > 0 && !deltaMock.mock.calls.length
+
+    beforeEach(() => {
+      seedCursor(80)
+      stateMock.mockResolvedValue({ code: 0, data: { lastSyncId: 90 } })
+      deltaMock.mockReset().mockResolvedValue(deltaResponse([], { lastSyncId: 80 }))
+      readsGetMock.mockResolvedValue({ data: { "feed-1": 4 } })
+      const store = syncMetaSetMock.getMockImplementation()!
+      return () => void syncMetaSetMock.mockImplementation(store)
+    })
+
+    beforeEach(() => {
+      useEntryStore.setState((state) => ({
+        ...state,
+        data: { entry1: createEntry("entry1", "feed-1"), entry2: createEntry("entry2", "feed-1") },
+        entryIdSet: new Set(["entry1", "entry2"]),
+      }))
+    })
+
+    it("has everything loaded with the next start if the storage was full, once", async () => {
+      entryPatchManyMock.mockRejectedValueOnce(full)
+      await pull(marked(81, "entry1"))
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(4)
+      // There is room again, and what comes now is stored
+      await pull(marked(82, "entry2"))
+      await pull(marked(83, "entry2"))
+      expect(syncMetaStore.has("lastSyncId")).toBe(false)
+      expect(syncEngine.getLastSyncId()).toBe(83)
+
+      deltaMock.mockClear()
+      await restart()
+      expect(isAllLoaded()).toBe(true)
+      expect(syncMetaStore.get("lastSyncId")).toBe("90")
+      await pull(marked(91, "entry2"))
+      expect(syncMetaStore.get("lastSyncId")).toBe("91")
+      await restart()
+      expect(isAllLoaded()).toBe(false)
+    })
+
+    it("is no reason any more once everything was loaded for another one", async () => {
+      entryPatchManyMock.mockRejectedValueOnce(full)
+      await pull(marked(81, "entry1"))
+      deltaMock.mockResolvedValueOnce(deltaResponse([], { reset: true }))
+      await syncEngine.pull("interval")
+      expect(syncMetaStore.get("lastSyncId")).toBe("90")
+    })
+
+    it("comes again by itself if the app is ended before there is room", async () => {
+      entryPatchManyMock.mockRejectedValueOnce(full)
+      const { SyncMetaService } = await import("@follow/database/services/sync-meta")
+      vi.mocked(SyncMetaService.delete).mockRejectedValueOnce(full)
+      await pull(marked(81, "entry1"))
+      expect(syncMetaStore.get("lastSyncId")).toBe("80")
+    })
+
+    it.each([
+      { name: "nothing went wrong", fail: () => {} },
+      {
+        name: "the database was busy",
+        fail: () => entryPatchManyMock.mockRejectedValueOnce(new Error("database is locked")),
+      },
+      {
+        name: "the phone was locked",
+        fail: () => entryPatchManyMock.mockRejectedValueOnce(new Error("disk I/O error")),
+      },
+      {
+        name: "a row could not be read",
+        fail: () =>
+          entryPatchManyMock.mockRejectedValueOnce(new TypeError("Cannot read properties of null")),
+      },
+      {
+        name: "the cursor alone could not be stored",
+        fail: () =>
+          syncMetaSetMock.mockImplementation(async (key, value) => {
+            if (key === "lastSyncId" && value === "81") throw full
+            syncMetaStore.set(key, value)
+          }),
+      },
+      { name: "the counts could not be asked for", fail: () => readsGetMock.mockRejectedValue(1) },
+      {
+        name: "the log could not be asked for",
+        fail: () => deltaMock.mockRejectedValueOnce(new TypeError("Failed to fetch")),
+      },
+    ])("never has everything loaded again if $name", async ({ fail }) => {
+      fail()
+      await syncEngine.pull("interval").catch(() => {})
+      await pull(marked(81, "entry1"))
+      await pull(
+        marked(82, "entry2"),
+        createAction({ id: 83, model: "unknown" }),
+        createAction({ id: 84, data: null }),
+        createAction({ id: 85, model: "subscription", modelId: "feed-1", action: "I", data: {} }),
+      )
+      await pull(marked(86, "entry2"))
+      expect(syncMetaStore.get("lastSyncId")).toBe("86")
+      deltaMock.mockClear()
+      await restart()
+      expect(isAllLoaded()).toBe(false)
+    })
+  })
+
   describe("a recount that the change log asks for", () => {
     const offline = new TypeError("Failed to fetch")
     const followed = createAction({
@@ -2379,6 +2502,25 @@ describe("syncEngine", () => {
       expect(getCount()).toBe(20)
       await restart()
       expect(readsGetMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("is made after a start if the app was ended while more changes were asked for", async () => {
+      let answer!: (value: object) => void
+      deltaMock
+        .mockReset()
+        .mockResolvedValueOnce(deltaResponse([followed], { hasMore: true }))
+        .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+        .mockResolvedValue(deltaResponse([], { lastSyncId: 81 }))
+      const pulled = syncEngine.pull("interval")
+      await vi.waitFor(() => expect(deltaMock).toHaveBeenCalledTimes(2))
+      const database = new Map(syncMetaStore)
+      answer(deltaResponse([], { lastSyncId: 81 }))
+      await pulled
+
+      for (const [key, value] of database) syncMetaStore.set(key, value)
+      readsGetMock.mockClear()
+      await restart()
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
     })
 
     it("is not made again and again for a list whose count is wrong, once it has failed", async () => {

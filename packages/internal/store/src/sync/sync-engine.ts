@@ -139,6 +139,14 @@ const addView = (views: Set<FeedViewType>, view: FeedViewType | undefined) => {
 const isCountRecord = (value: unknown): value is Record<string, number> =>
   isRecord(value) && Object.values(value).every((count) => typeof count === "number")
 
+/**
+ * What SQLite says on a phone that is full, which drizzle wraps. Everything is loaded again for
+ * this, so no other error may count: a phone that is locked has some with every device.
+ */
+const isStorageFull = (error: unknown): boolean =>
+  error instanceof Error &&
+  (error.message.includes("database or disk is full") || isStorageFull(error.cause))
+
 class SyncEngine implements Resetable {
   private lastSyncId: number | null = null
   private loaded = false
@@ -151,6 +159,8 @@ class SyncEngine implements Resetable {
   private lastPullFinishedAt = 0
   /** The last pull fetched the change log, and did not fail or have a reason not to try. */
   private hasPulled = false
+  /** Something that the change log brought could not be stored, and does not come again. */
+  private areChangesMissing = false
   /** The app was started or came back, and has not got the changes since. */
   private isReturning = false
   /** Models whose actions were skipped this session because nobody handled them yet. */
@@ -323,6 +333,7 @@ class SyncEngine implements Resetable {
   }
 
   private async loadSnapshots() {
+    this.areChangesMissing = false
     let lastSyncId: number
     try {
       const response = await syncApi().state()
@@ -468,6 +479,7 @@ class SyncEngine implements Resetable {
     this.subscriptionsCalibratedAt = 0
     this.lastPullFinishedAt = 0
     this.hasPulled = false
+    this.areChangesMissing = false
     this.isReturning = false
     this.unhandledModels.clear()
     this.pendingNewEntryViews.clear()
@@ -618,6 +630,10 @@ class SyncEngine implements Resetable {
         await this.applyAction(action, summary)
       } catch (error) {
         console.error(`[sync-engine] failed to apply ${action.model}/${action.action}`, error)
+        if (!isStorageFull(error)) continue
+        this.areChangesMissing = true
+        // It has not come as far as the counts
+        summary.refreshUnread = true
       }
     }
     try {
@@ -898,13 +914,15 @@ class SyncEngine implements Resetable {
     }
   }
 
+  /** With changes missing in the database, it is not there either: the next start loads all then. */
   private async setLastSyncId(lastSyncId: number) {
     this.lastSyncId = lastSyncId
     setSyncEngineActive(true)
     // Everything up to this id is reflected in what the server returns from now on.
     transactionQueue.markSynced(lastSyncId)
     try {
-      await SyncMetaService.set(LAST_SYNC_ID_KEY, String(lastSyncId))
+      if (this.areChangesMissing) await SyncMetaService.delete(LAST_SYNC_ID_KEY)
+      else await SyncMetaService.set(LAST_SYNC_ID_KEY, String(lastSyncId))
     } catch (error) {
       console.error("[sync-engine] failed to persist the sync cursor", error)
     }
