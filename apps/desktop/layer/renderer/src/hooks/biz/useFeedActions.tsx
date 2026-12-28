@@ -81,7 +81,7 @@ export const useFeedActions = ({
   const { mutate: addFeedsToCategoryMutation } = useBatchUpdateSubscription()
   const presentCategoryCreationModal = useCategoryCreationModal()
 
-  const listByView = useOwnedListByView(view!)
+  const listByView = useOwnedListByView(listView!)
   const categories = useCategoriesByView(view!)
 
   const isMultipleSelection = feedIds && feedIds.length > 1 && feedIds.includes(feedId)
