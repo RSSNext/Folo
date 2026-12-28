@@ -1,5 +1,5 @@
 import type { AISettings, GeneralSettings, UISettings } from "@follow/shared/settings/interface"
-import type { SpotlightSettings } from "@follow/shared/spotlight"
+import type { SpotlightRule, SpotlightSettings } from "@follow/shared/spotlight"
 import {
   mergeAppearancePayloadWithSpotlightSettings,
   pickSpotlightPayloadFromRemoteAppearance,
@@ -21,7 +21,7 @@ import { EventBus } from "@follow/utils/event-bus"
 import { getStorageNS } from "@follow/utils/ns"
 import { isEmptyObject, sleep } from "@follow/utils/utils"
 import type { SettingsTab } from "@follow-app/client-sdk"
-import { isEqual } from "es-toolkit"
+import { isEqual, omit } from "es-toolkit"
 import type { PrimitiveAtom } from "jotai"
 
 import { getServerConfigs } from "~/atoms/server-configs"
@@ -298,6 +298,19 @@ const MAX_BACKOFF_EXPONENT = 16
 const QUEUE_KEY = getStorageNS("setting_sync_queue")
 /** Where the changes are kept that the server has and the change log did not bring yet */
 const ACKNOWLEDGED_KEY = getStorageNS("setting_sync_answered")
+
+/** Set once no rules can be left on this device alone that an older version did not send */
+const RULES_ADDED_KEY = getStorageNS("setting_sync_rules_added")
+const noteRulesAdded = () => {
+  try {
+    localStorage.setItem(RULES_ADDED_KEY, "1")
+  } catch (error) {
+    console.error("[setting-sync] failed to note that the rules were added", error)
+  }
+}
+
+const isSameRule = (rule: SpotlightRule, other: SpotlightRule) =>
+  rule.id === other.id || isEqual(omit(rule, ["id"]), omit(other, ["id"]))
 
 const createItemId = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
@@ -651,6 +664,7 @@ class SettingSyncQueue {
     for (const { id } of newItems) this.firstTries.set(id, startFirstTry(after))
     // The queue has them with each change
     this.setQueue(this.queue)
+    if (newItems.some(({ tab }) => tab === "spotlight")) noteRulesAdded()
   }
 
   /** Send the changes of a tab. Resolves to `false` when that has to be tried again later. */
@@ -819,6 +833,30 @@ class SettingSyncQueue {
     }
   }
 
+  /**
+   * Versions before this one went by the clock. So rules could stay here alone that the account
+   * never got, as after a refused session, which deleted what waited. Now it says what is newer, and
+   * they would be gone. Once, those that it lacks are added to its own.
+   */
+  private addUnsentRulesOnce({ payload, updated }: RemoteTabState) {
+    if (localStorage.getItem(RULES_ADDED_KEY)) return
+    noteRulesAdded()
+    // All rules of this device are on their way, or there already
+    if (this.getOwnKeys("appearance").has("spotlights")) return
+
+    const local = getLocalSpotlightSnapshot()
+    const remote = pickSpotlightPayloadFromRemoteAppearance(payload, updated)
+    if ((local.updated ?? 0) <= remote.updated) return
+    const rules = remote.spotlights
+    const unsent = local.spotlights.filter(
+      (rule) => !rules.some((other) => isSameRule(rule, other)),
+    )
+    if (unsent.length === 0) return
+    const spotlights = [...rules, ...unsent]
+    localSettingSetterMap.spotlight({ spotlights })
+    this.enqueue("spotlight", { spotlights })
+  }
+
   /** Take over all settings as the server has them, but for what was changed here since. */
   applyRemoteSettings(remoteSettings: RemoteSettingsResponse) {
     this.uploadLocalSettingsOnce()
@@ -849,6 +887,8 @@ class SettingSyncQueue {
    * the change log to say: the clock of the device may be wrong.
    */
   private applyRemoteTab(tab: RemoteSettingsTab, { payload, updated }: RemoteTabState) {
+    if (tab === "appearance") this.addUnsentRulesOnce({ payload, updated })
+
     const ownKeys = this.getOwnKeys(tab)
     const nextPayload = Object.fromEntries(
       Object.entries(payload).filter(([key]) => !ownKeys.has(key)),

@@ -131,6 +131,7 @@ beforeEach(() => {
   log = []
   localStorage.clear()
   localStorage.setItem(getStorageNS("setting_sync_local_first_me"), "1")
+  localStorage.setItem(getStorageNS("setting_sync_rules_added"), "1")
   mocks.whoami.mockReset().mockReturnValue({ id: "me" })
   mocks.update.mockReset().mockResolvedValue({ code: 0 })
   mocks.get.mockReset().mockResolvedValue({ code: 0, settings: {}, updated: {} })
@@ -406,5 +407,68 @@ describe("settings that the server has", () => {
       updated: { ai: "2030-01-01T00:00:00.000Z" },
     })
     expect(getIds()).toEqual(["s1", "s2"])
+  })
+})
+
+describe("Spotlight rules that a version before this one has left here alone", () => {
+  const remote = (ids: string[], time: string) => ({
+    code: 0 as const,
+    settings: { appearance: { spotlights: ids.map((id) => rule(id)) } },
+    updated: { appearance: time },
+  })
+
+  const keep = (spotlights: object[]) =>
+    localStorage.setItem(
+      getStorageNS("spotlight"),
+      JSON.stringify({ spotlights, updated: Date.now() }),
+    )
+
+  beforeEach(() => {
+    localStorage.removeItem(getStorageNS("setting_sync_rules_added"))
+    vi.setSystemTime(Date.parse("2026-12-28T00:00:00.000Z"))
+    keep([rule("r1"), rule("r2")])
+  })
+
+  test("are added once to those of the account", async () => {
+    // The same rule may have been made on two devices
+    keep([{ ...rule("r0"), id: "like r0" }, rule("r1"), rule("r2")])
+    const a = await openTab()
+    a.queue.applyRemoteSettings(remote(["r0", "r1"], "2026-12-27T00:00:00.000Z"))
+    expect(a.getRules()).toEqual(["r0", "r1", "r2"])
+    await wait(5000)
+    expect(sent()).toEqual([["r0", "r1", "r2"]])
+
+    // From then on what is gone there is gone here
+    log = [row(101, "appearance", { spotlights: [rule("r0")] })]
+    await a.catchUp()
+    expect(a.getRules()).toEqual(["r0"])
+    await wait(5000)
+    expect(sent()).toHaveLength(1)
+  })
+
+  test("are added to newer settings of another kind, which say nothing of rules", async () => {
+    const a = await openTab()
+    const answer = remote(["r1"], "2026-12-29T00:00:00.000Z")
+    const spotlightsUpdated = Date.parse("2026-12-27T00:00:00.000Z")
+    Object.assign(answer.settings.appearance, { spotlightsUpdated })
+    a.queue.applyRemoteSettings(answer)
+    expect(a.getRules()).toEqual(["r1", "r2"])
+  })
+
+  test("are not once the rules were changed again, as all of them are sent then", async () => {
+    const a = await openTab()
+    a.setRules("r2", "r3")
+    a.queue.applyRemoteSettings(remote(["r1", "r2"], "2026-12-27T00:00:00.000Z"))
+    expect(a.getRules()).toEqual(["r2", "r3"])
+    await wait(5000)
+    expect(sent()).toEqual([["r2", "r3"]])
+  })
+
+  test("are not if those of the account are newer", async () => {
+    const a = await openTab()
+    a.queue.applyRemoteSettings(remote(["r1"], "2026-12-29T00:00:00.000Z"))
+    await wait(5000)
+    expect(a.getRules()).toEqual(["r1"])
+    expect(sent()).toEqual([])
   })
 })
