@@ -2309,6 +2309,96 @@ describe("syncEngine", () => {
     expect(unreadUpsertManyMock).toHaveBeenCalledTimes(3)
   })
 
+  describe("a recount that the change log asks for", () => {
+    const offline = new TypeError("Failed to fetch")
+    const followed = createAction({
+      id: 81,
+      model: "subscription",
+      modelId: "feed-1",
+      action: "I",
+      data: {
+        feedId: "feed-1",
+        userId: "user-1",
+        view: FeedViewType.Articles,
+        feeds: { type: "feed", id: "feed-1", url: "https://example.com/feed.xml" },
+      },
+    })
+    const getCount = () => useUnreadStore.getState().data["feed-1"]
+    const restart = async () => {
+      syncEngine.clearInSession()
+      transactionQueue.clearInSession()
+      unreadActions.upsertManyInSession([], { reset: true })
+      await syncEngine.pull("launch")
+    }
+
+    beforeEach(() => {
+      seedCursor(80)
+      stateMock.mockResolvedValue({ code: 0, data: { lastSyncId: 81 } })
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 81 }))
+      deltaMock.mockResolvedValueOnce(deltaResponse([followed]))
+    })
+
+    it("is made a minute later if it failed, not with every pull until then, and then no more", async () => {
+      vi.useFakeTimers()
+      try {
+        readsGetMock.mockRejectedValueOnce(offline).mockResolvedValue({ data: { "feed-1": 20 } })
+        await syncEngine.pull("interval")
+        await vi.advanceTimersByTimeAsync(2000)
+        await syncEngine.pull("ack")
+        expect(readsGetMock).toHaveBeenCalledTimes(1)
+        expect(getCount()).toBeUndefined()
+
+        await vi.advanceTimersByTimeAsync(60_000)
+        await syncEngine.pull("interval")
+        expect(getCount()).toBe(20)
+        await vi.advanceTimersByTimeAsync(60_000)
+        await syncEngine.pull("interval")
+        expect(readsGetMock).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it("is made after a start if the app was ended before it was answered", async () => {
+      let answer!: (value: object) => void
+      readsGetMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      const pulled = syncEngine.pull("interval")
+      await vi.waitFor(() => expect(readsGetMock).toHaveBeenCalledTimes(1))
+      const database = new Map(syncMetaStore)
+      answer({ data: {} })
+      await pulled
+
+      for (const [key, value] of database) syncMetaStore.set(key, value)
+      readsGetMock.mockResolvedValue({ data: { "feed-1": 20 } })
+      await restart()
+      expect(getCount()).toBe(20)
+      await restart()
+      expect(readsGetMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("is not made again and again for a list whose count is wrong, once it has failed", async () => {
+      readsGetMock.mockRejectedValue(offline)
+      await syncEngine.pull("interval")
+      await syncEngine.requestUnreadCalibration()
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it("loads all that is followed again after the next start if that failed", async () => {
+    seedCursor(90, Date.now() - 25 * 60 * 60 * 1000)
+    deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 90 }))
+    subscriptionsGetMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    await syncEngine.pull("interval")
+    await syncEngine.pull("interval")
+    expect(subscriptionsGetMock).toHaveBeenCalledTimes(1)
+
+    for (const _ of [1, 2]) {
+      syncEngine.clearInSession()
+      await syncEngine.pull("launch")
+      expect(subscriptionsGetMock).toHaveBeenCalledTimes(2)
+    }
+  })
+
   it("takes full snapshots again only when a calibration is due", async () => {
     const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000
     seedCursor(90, twoHoursAgo)

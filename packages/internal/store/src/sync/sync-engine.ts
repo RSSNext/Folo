@@ -143,7 +143,9 @@ class SyncEngine implements Resetable {
   private lastSyncId: number | null = null
   private loaded = false
   private unavailable = false
+  /** 0 as long as the counts are not what they should be */
   private unreadCalibratedAt = 0
+  private unreadTriedAt = 0
   private unreadSnapshotSyncId = 0
   private subscriptionsCalibratedAt = 0
   private lastPullFinishedAt = 0
@@ -310,6 +312,7 @@ class SyncEngine implements Resetable {
    */
   async requestUnreadCalibration() {
     if (isRecent(this.unreadCalibratedAt, REQUESTED_CALIBRATION_MIN_INTERVAL_MS)) return
+    if (this.hasJustTriedToRecount()) return
     await this.calibrateUnread()
   }
 
@@ -368,12 +371,23 @@ class SyncEngine implements Resetable {
     )
   }
 
+  /** Not with every change and every return while the server cannot answer. */
+  private hasJustTriedToRecount() {
+    return isRecent(this.unreadTriedAt, REQUESTED_CALIBRATION_MIN_INTERVAL_MS)
+  }
+
+  /** It is due until it is done, also after the next start: a pull a minute later tries again. */
   private async calibrateUnread() {
-    // Claim the slot first so concurrent triggers do not recount twice.
-    await this.markCalibrated(UNREAD_CALIBRATED_AT_KEY)
-    await this.takeUnreadSnapshot().catch((error) => {
+    this.unreadTriedAt = Date.now()
+    this.unreadCalibratedAt = 0
+    await this.storeCalibrationTime(UNREAD_CALIBRATED_AT_KEY, 0)
+    try {
+      await this.takeUnreadSnapshot()
+    } catch (error) {
       console.error("[sync-engine] failed to recount unread entries", error)
-    })
+      return
+    }
+    await this.markCalibrated(UNREAD_CALIBRATED_AT_KEY)
   }
 
   /**
@@ -402,11 +416,16 @@ class SyncEngine implements Resetable {
     })
   }
 
+  /** If it fails, the next start tries again, or this one a day later. */
   private async calibrateSubscriptions() {
-    await this.markCalibrated(SUBSCRIPTIONS_CALIBRATED_AT_KEY)
-    await subscriptionSyncService.fetch().catch((error) => {
+    this.subscriptionsCalibratedAt = Date.now()
+    try {
+      await subscriptionSyncService.fetch()
+    } catch (error) {
       console.error("[sync-engine] failed to refresh subscriptions", error)
-    })
+      return
+    }
+    await this.markCalibrated(SUBSCRIPTIONS_CALIBRATED_AT_KEY)
   }
 
   private async markCalibrated(key: CalibrationKey) {
@@ -444,6 +463,7 @@ class SyncEngine implements Resetable {
     this.loaded = false
     this.unavailable = false
     this.unreadCalibratedAt = 0
+    this.unreadTriedAt = 0
     this.unreadSnapshotSyncId = 0
     this.subscriptionsCalibratedAt = 0
     this.lastPullFinishedAt = 0
@@ -522,6 +542,7 @@ class SyncEngine implements Resetable {
    * What a page changes and the cursor are not stored in one transaction. If the app is ended in
    * between, the page comes again after the start, and moves the counts a second time. Until all
    * is stored, the database says that they were never calibrated, so they are counted anew then.
+   * It goes on to say so if the page asks for that, until it is done.
    */
   private async applyPage(data: SyncDeltaResponse["data"], summary: PullSummary) {
     const hasActions = data.actions.length > 0
@@ -532,7 +553,7 @@ class SyncEngine implements Resetable {
     if (this.lastSyncId !== null && data.lastSyncId > this.lastSyncId) {
       await this.setLastSyncId(data.lastSyncId)
     }
-    if (hasActions) {
+    if (hasActions && !summary.refreshUnread) {
       await this.storeCalibrationTime(UNREAD_CALIBRATED_AT_KEY, this.unreadCalibratedAt)
     }
   }
@@ -540,7 +561,8 @@ class SyncEngine implements Resetable {
   private async finishPull(summary: PullSummary) {
     if (
       summary.refreshUnread ||
-      !isRecent(this.unreadCalibratedAt, UNREAD_CALIBRATION_INTERVAL_MS)
+      (!isRecent(this.unreadCalibratedAt, UNREAD_CALIBRATION_INTERVAL_MS) &&
+        !this.hasJustTriedToRecount())
     ) {
       await this.calibrateUnread()
     }
