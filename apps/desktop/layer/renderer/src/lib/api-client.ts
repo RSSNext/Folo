@@ -3,9 +3,11 @@ import { IN_ELECTRON } from "@follow/shared/constants"
 import { env } from "@follow/shared/env.desktop"
 import { trackServerTime } from "@follow/store/sync/server-clock"
 import { whoami } from "@follow/store/user/getters"
-import { userActions } from "@follow/store/user/store"
+import { askForSession, userActions } from "@follow/store/user/store"
 import { trackApiConnection } from "@follow/utils/api-connection"
 import { createDesktopAPIHeaders } from "@follow/utils/headers"
+import { createUnauthorizedSessionCheck } from "@follow/utils/session-check"
+import { sleep } from "@follow/utils/utils"
 import { FollowClient } from "@follow-app/client-sdk"
 import PKG from "@pkg"
 
@@ -105,6 +107,25 @@ followClient.addRequestInterceptor(async (ctx) => {
   return ctx
 })
 
+const showSignedOut = () => {
+  setLoginModalShow(true)
+  userActions.removeCurrentUser()
+}
+
+/** While the main process replaces the session cookie, a request can go out without any. */
+const COOKIE_REPLACED_WITHIN_MS = 2000
+
+const checkSessionAfterUnauthorized = createUnauthorizedSessionCheck({
+  isSignedIn: () => !!whoami(),
+  fetchSession: async () => {
+    await sleep(COOKIE_REPLACED_WITHIN_MS)
+    return askForSession()
+  },
+  // A sign-in loads the page anew
+  getAuthRevision: () => 0,
+  onSessionGone: showSignedOut,
+})
+
 followClient.addResponseInterceptor(async ({ response }) => {
   if (response.status === 401) {
     const authSessionToken = isElectronRuntime() ? getAuthSessionToken() : null
@@ -112,14 +133,14 @@ followClient.addResponseInterceptor(async ({ response }) => {
       response.url.includes("/better-auth/get-session") || (!whoami() && !authSessionToken)
 
     if (!shouldPromptForLogin) {
+      void checkSessionAfterUnauthorized()
       return response
     }
 
     // Or we can present LoginModal here.
     // router.navigate("/login")
     // If any response status is 401, we can set auth fail. Maybe some bug, but if navigate to login page, had same issues
-    setLoginModalShow(true)
-    userActions.removeCurrentUser()
+    showSignedOut()
   }
   try {
     const isJSON = response.headers.get("content-type")?.includes("application/json")

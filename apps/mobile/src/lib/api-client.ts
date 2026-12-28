@@ -3,6 +3,7 @@ import { whoami } from "@follow/store/user/getters"
 import { userActions, userSyncService } from "@follow/store/user/store"
 import { trackApiConnection } from "@follow/utils/api-connection"
 import { createMobileAPIHeaders } from "@follow/utils/headers"
+import { createUnauthorizedSessionCheck } from "@follow/utils/session-check"
 import { FollowClient } from "@follow-app/client-sdk"
 import { fetch } from "expo/fetch"
 import { nativeApplicationVersion } from "expo-application"
@@ -17,7 +18,6 @@ import { getUserAgent } from "./native/user-agent"
 import { destination } from "./navigation/biz/Destination"
 import { trackFetch } from "./network-activity"
 import { proxyEnv } from "./proxy-env"
-import { createUnauthorizedSessionCheck } from "./session-check"
 
 // Tracked so a runtime reload can wait for the requests to settle first (see `reload-app.ts`).
 const trackedFetch = trackFetch(fetch)

@@ -371,12 +371,13 @@ class UserActions implements Hydratable, Resetable {
 export const userSyncService = new UserSyncService()
 export const userActions = new UserActions()
 
-// The transaction queue asks for the session when it does not know whose credentials it would
-// send changes with. Through the query cache it shares the request the launch makes anyway.
-registerSessionVerifier(() =>
+/** Ask whose session it is. Through the query cache it shares a request that is made anyway. */
+export const askForSession = () =>
   queryClient().fetchQuery({
     queryKey: whoamiQueryKey,
     queryFn: () => userSyncService.whoami(),
     staleTime: 0,
-  }),
-)
+  })
+
+// The transaction queue asks when it does not know whose credentials it would send changes with
+registerSessionVerifier(askForSession)
