@@ -41,7 +41,7 @@ export interface SyncEngineHandle {
   catchUp: (delayMs?: number) => Promise<boolean>
   /** The app has lost what it had of a registered model, so the next pull loads it in full. */
   reloadModel: (model: string) => Promise<void>
-  requestUnreadCalibration: () => Promise<void>
+  requestUnreadCalibration: (options?: { isByHand?: boolean }) => Promise<void>
   /** A full unread snapshot was taken; the counters logged up to this id are inside it. */
   recordUnreadSnapshot: (lastSyncId: number) => Promise<void>
   /** Something that the server has said could not be stored. */
@@ -71,8 +71,8 @@ export const catchUpThroughEngine = (delayMs?: number) =>
 export const reloadModelThroughEngine = (model: string) =>
   engine?.reloadModel(model) ?? Promise.resolve()
 
-export const requestUnreadCalibration = () =>
-  engine?.requestUnreadCalibration() ?? Promise.resolve()
+export const requestUnreadCalibration = (options?: { isByHand?: boolean }) =>
+  engine?.requestUnreadCalibration(options) ?? Promise.resolve()
 
 export const recordUnreadSnapshotThroughEngine = (lastSyncId: number) =>
   engine?.recordUnreadSnapshot(lastSyncId) ?? Promise.resolve()

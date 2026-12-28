@@ -424,7 +424,7 @@ class UnreadSyncService {
    */
   async refresh({ calibrate = false }: { calibrate?: boolean } = {}) {
     if (await ensureSyncedThroughEngine()) {
-      if (calibrate) await requestUnreadCalibration()
+      if (calibrate) await requestUnreadCalibration({ isByHand: true })
       return
     }
     await this.resetFromRemote()

@@ -2604,6 +2604,89 @@ describe("syncEngine", () => {
       await syncEngine.requestUnreadCalibration()
       expect(readsGetMock).toHaveBeenCalledTimes(1)
     })
+
+    describe("while the server cannot count", () => {
+      const MINUTE = 60_000
+      /** Uses the app for so many minutes, and says in which of them it asked for the counts. */
+      const use = async (minutes: number, inEach: () => Promise<unknown>) => {
+        const asked: number[] = []
+        for (let minute = 0; minute <= minutes; minute++) {
+          readsGetMock.mockClear()
+          await inEach()
+          for (const _ of readsGetMock.mock.calls) asked.push(minute)
+          await vi.advanceTimersByTimeAsync(MINUTE)
+        }
+        return asked
+      }
+      const EACH_TWICE_AS_LONG = [0, 1, 3, 7, 15, 31, 63, 123, 183]
+
+      beforeEach(() => {
+        vi.useFakeTimers()
+        deltaMock.mockReset().mockResolvedValue(deltaResponse([], { lastSyncId: 80 }))
+        readsGetMock.mockReset().mockRejectedValue(offline)
+        return () => void vi.useRealTimers()
+      })
+
+      it("waits twice as long after each failure, an hour at most", async () => {
+        seedCursor(80, 0)
+        syncMetaStore.set("subscriptionsCalibratedAt", String(Date.now()))
+        expect(await use(200, () => syncEngine.pull("interval"))).toEqual(EACH_TWICE_AS_LONG)
+        expect(stateMock).toHaveBeenCalledTimes(EACH_TWICE_AS_LONG.length)
+      })
+
+      it("does so whatever asks for it: changes, lists whose count is wrong, and returns", async () => {
+        let id = 80
+        const asked = await use(200, async () => {
+          id += 1
+          deltaMock.mockResolvedValueOnce(deltaResponse([{ ...followed, id }]))
+          await syncEngine.pull("resume")
+          await syncEngine.requestUnreadCalibration()
+        })
+        expect(asked).toEqual(EACH_TWICE_AS_LONG)
+      })
+
+      it("does so as well if the app is started again and again", async () => {
+        seedCursor(80, 0)
+        expect(await use(60, restart)).toEqual([0, 1, 3, 7, 15, 31])
+      })
+
+      it("asks once a minute for whoever pulls a list down, as the server may be back", async () => {
+        const refresh = () => syncEngine.requestUnreadCalibration({ isByHand: true })
+        seedCursor(80, 0)
+        await use(20, () => syncEngine.pull("interval"))
+        readsGetMock.mockClear()
+        await refresh()
+        await refresh()
+        expect(readsGetMock).toHaveBeenCalledTimes(1)
+
+        await vi.advanceTimersByTimeAsync(MINUTE)
+        readsGetMock.mockResolvedValue({ data: { "feed-1": 20 } })
+        await refresh()
+        expect(getCount()).toBe(20)
+      })
+
+      it("counts once it can, also what was asked for meanwhile, and starts over after that", async () => {
+        deltaMock.mockResolvedValueOnce(deltaResponse([followed]))
+        await use(10, () => syncEngine.pull("interval"))
+        deltaMock.mockResolvedValueOnce(deltaResponse([{ ...followed, id: 82 }]))
+        readsGetMock.mockResolvedValue({ data: { "feed-1": 20 } })
+        const recover = () => syncEngine.pull("interval")
+        expect(await use(30, recover)).toEqual([4])
+        expect(getCount()).toBe(20)
+        expect(syncMetaStore.has("unreadRecountFailures")).toBe(false)
+
+        readsGetMock.mockRejectedValue(offline)
+        deltaMock.mockResolvedValueOnce(deltaResponse([{ ...followed, id: 83 }]))
+        expect(await use(5, recover)).toEqual([0, 1, 3])
+      })
+
+      it("is not held up by a clock that was set back since", async () => {
+        seedCursor(80, 0)
+        await use(40, () => syncEngine.pull("interval"))
+        vi.setSystemTime(Date.now() - 24 * 60 * MINUTE)
+        expect(await use(0, () => syncEngine.pull("interval"))).toEqual([0])
+      })
+    })
   })
 
   it("loads all that is followed again after the next start if that failed", async () => {

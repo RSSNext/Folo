@@ -932,7 +932,7 @@ describe("unreadSyncService", () => {
       expect(getUnreadMock).not.toHaveBeenCalled()
 
       await unreadSyncService.refresh({ calibrate: true })
-      expect(handle.requestUnreadCalibration).toHaveBeenCalledTimes(1)
+      expect(handle.requestUnreadCalibration).toHaveBeenCalledExactlyOnceWith({ isByHand: true })
       expect(getUnreadMock).not.toHaveBeenCalled()
     })
 
