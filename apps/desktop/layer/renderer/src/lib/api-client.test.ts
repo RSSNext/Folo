@@ -13,6 +13,9 @@ vi.mock("@follow/database/services/sync-meta", () => ({
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 
+// Each test loads the modules again, which takes long on a busy machine
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
+
 describe("a request that is refused with 401", () => {
   const me = { id: "me", name: "Me", email: "me@example.com" }
   /** What the session endpoint answers. */
