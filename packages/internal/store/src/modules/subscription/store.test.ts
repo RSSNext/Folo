@@ -10,6 +10,7 @@ import { registerSyncEngine, setSyncEngineActive } from "../../sync/sync-status"
 import type { TransactionRecord } from "../../sync/transaction-queue"
 import { transactionQueue } from "../../sync/transaction-queue"
 import type { FollowAPI } from "../../types"
+import { useCollectionStore } from "../collection/store"
 import { useEntryStore } from "../entry/store"
 import type { EntryModel } from "../entry/types"
 import { getFeedByIdOrUrl } from "../feed/getter"
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   updateCategory: vi.fn(),
   deleteCategory: vi.fn(),
   create: vi.fn(),
+  moveStars: vi.fn(async () => {}),
   outbox: [] as Array<Omit<TransactionRecord, "createdAt"> & { createdAt: Date }>,
 }))
 
@@ -60,6 +62,10 @@ vi.mock("@follow/database/services/subscription", () => ({
     delete: mocks.deleteSubscriptionRows,
     reset: vi.fn(async () => {}),
   },
+}))
+
+vi.mock("@follow/database/services/collection", () => ({
+  CollectionService: { moveFeed: mocks.moveStars },
 }))
 
 vi.mock("@follow/database/services/sync-transaction", () => ({
@@ -192,6 +198,56 @@ describe("subscriptionSyncService", () => {
       title: "Renamed",
     })
     expect(useSubscriptionStore.getState().feedIdByView[FeedViewType.Articles].has("a")).toBe(true)
+  })
+
+  describe("a feed that moves to another view", () => {
+    const { Articles, Pictures } = FeedViewType
+    const star = (entryId: string, feedId: string) => ({
+      entryId,
+      feedId,
+      view: Articles,
+      createdAt: "2026-03-01T00:00:00.000Z",
+    })
+    const getViews = () =>
+      Object.values(useCollectionStore.getState().collections).map(({ view }) => view)
+
+    beforeEach(() => {
+      seed([
+        createSubscription("a", Articles, null),
+        createSubscription("b", Articles, null),
+      ])
+      useCollectionStore.setState({
+        collections: { one: star("one", "a"), two: star("two", "b") },
+      })
+    })
+
+    test("takes its stars along, as at the server", async () => {
+      await subscriptionActions.patch("a", { view: Pictures })
+      expect(getViews()).toEqual([Pictures, Articles])
+      expect(mocks.moveStars).toHaveBeenCalledExactlyOnceWith("a", Pictures)
+
+      // Nothing else that is said of it does
+      await subscriptionActions.patch("a", { title: "Mine", category: "News" })
+      expect(mocks.moveStars).toHaveBeenCalledTimes(1)
+    })
+
+    test("does so when this device moves it, once the server has done it", async () => {
+      await subscriptionSyncService.batchUpdateSubscription({ feedIds: ["a"], view: Pictures })
+      expect(getViews()).toEqual([Articles, Articles])
+      await send()
+      expect(getViews()).toEqual([Pictures, Articles])
+    })
+
+    test("leaves them where they were if it was followed again there", async () => {
+      await subscriptionActions.upsertMany([
+        { ...createSubscription("a", Pictures, null), createdAt: "2026-04-01T00:00:00.000Z" },
+        createSubscription("b", Pictures, null),
+      ])
+      expect(getViews()).toEqual([Articles, Pictures])
+      await subscriptionActions.removeMany(["b"])
+      await subscriptionActions.upsertMany([createSubscription("b", Articles, null)])
+      expect(getViews()).toEqual([Articles, Pictures])
+    })
   })
 
   describe("when all that is followed is loaded", () => {

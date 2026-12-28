@@ -34,6 +34,7 @@ import {
   transactionQueue,
 } from "../../sync/transaction-queue"
 import type { SyncAction } from "../../sync/types"
+import { collectionActions } from "../collection/store"
 import { invalidateEntriesQuery } from "../entry/hooks"
 import { getFeedById, getFeedServerId } from "../feed/getter"
 import { feedActions } from "../feed/store"
@@ -778,6 +779,12 @@ class SubscriptionActions implements Hydratable, Resetable {
 
   private async takeIn(rows: SubscriptionRows) {
     const ended = [...rows].flatMap(([id, row]) => (row ? [] : (this.getServerRow(id) ?? [])))
+    const moved = [...rows.values()].filter((row) => {
+      if (!row?.feedId) return false
+      const previous = this.getServerRow(row.feedId)
+      // One that was followed again there has left its stars where they were
+      return previous && previous.view !== row.view && previous.createdAt === row.createdAt
+    })
     this.show(rows)
 
     const followed = [...rows.values()].filter((row) => row !== null)
@@ -785,6 +792,7 @@ class SubscriptionActions implements Hydratable, Resetable {
     if (ended.length > 0) {
       await SubscriptionService.delete(ended.map((s) => getSubscriptionDBId(s)))
     }
+    for (const row of moved) await collectionActions.moveWithFeed(row!.feedId!, row!.view)
   }
 
   moveCategoryOpenState(view: FeedViewType, from: string, to: string) {

@@ -14,6 +14,7 @@ import { storeDbMorph } from "../../morph/store-db"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
 import { rememberMoment } from "../../sync/server-clock"
 import { transactionQueue } from "../../sync/transaction-queue"
+import { getEntryCollections } from "../collection/getter"
 import { collectionActions } from "../collection/store"
 import { clearAllFeedUnreadDirty, clearFeedUnreadDirty } from "../feed/hooks"
 import { feedActions } from "../feed/store"
@@ -508,13 +509,14 @@ class EntrySyncServices {
       view,
       feedIdList,
     })
+    const isStarredPage = isCollection === true || params.isCollection === true
     const effectiveSortOrder = getEffectiveEntrySortOrder({
       sortOrder: aiSort ? "desc" : sortOrder,
       unreadOnly: read === false,
       isTimelineSource: isTimelineEntriesSource({
         feedId,
         inboxId: params.inboxId,
-        isCollection: isCollection === true || params.isCollection === true,
+        isCollection: isStarredPage,
       }),
     })
 
@@ -574,20 +576,30 @@ class EntrySyncServices {
         entry.readabilityContent = entryInDB.readabilityContent
         entry.readabilityUpdatedAt = entryInDB.readabilityUpdatedAt
       }
+      // This page has every entry as read, as the server does not look it up there
+      if (isStarredPage) entry.read = entryInDB?.read ?? getEntry(entry.id)?.read ?? entry.read
     }
 
     await entryActions.upsertMany(entries)
 
     if (typeof view === "number") {
       const { collections, entryIdsNotInCollections } = apiMorph.toCollections(res.data, view)
+      const isPageOfView = isStarredPage && view !== FeedViewType.All
+      const getStarView = ({ entryId, feedId }: (typeof collections)[number]) => {
+        if (isPageOfView) return view
+        // Any other page has the starred entries of several views, and does not say of which
+        const known = getEntryCollections(entryId)?.view ?? FeedViewType.All
+        if (known !== FeedViewType.All) return known
+        return getSubscriptionById(feedId ?? undefined)?.view ?? view
+      }
       const effectiveLimit = limit !== undefined ? Math.min(limit, 100) : 20
-      const shouldResetCollection =
-        params.isCollection && !pageParam && entries.length < effectiveLimit
+      const hasAllStars =
+        isStarredPage && !pageParam && !excludePrivate && entries.length < effectiveLimit
       await collectionActions.reconcileFromRemote({
-        collections,
+        collections: collections.map((one) => ({ ...one, view: getStarView(one) })),
         entryIdsNotInCollections,
-        // A full reset is only safe once the first page proves there are no more collection rows.
-        reset: shouldResetCollection,
+        // Only the first page can show that there are no more of them
+        ...(hasAllStars && { completeView: view }),
       })
     }
 

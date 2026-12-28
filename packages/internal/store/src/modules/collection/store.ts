@@ -1,4 +1,4 @@
-import type { FeedViewType } from "@follow/constants"
+import { FeedViewType } from "@follow/constants"
 import type { CollectionSchema } from "@follow/database/schemas/types"
 import { CollectionService } from "@follow/database/services/collection"
 
@@ -178,19 +178,16 @@ class CollectionSyncService {
 // ---------------------------------------------------------------------------
 
 const getPendingCollectionChanges = () => {
-  const pendingStars: CollectionSchema[] = []
+  const pendingStarIds = new Set<string>()
   const pendingUnstars = new Set<string>()
 
   for (const [key, value] of transactionQueue.getOverlays()) {
     if (!isCollectionOverlayKey(key)) continue
-    if (value) {
-      pendingStars.push(value as CollectionSchema)
-    } else {
-      pendingUnstars.add(key.slice(key.indexOf(":") + 1))
-    }
+    const entryIds = value ? pendingStarIds : pendingUnstars
+    entryIds.add(key.slice(key.indexOf(":") + 1))
   }
 
-  return { pendingStars, pendingUnstars }
+  return { pendingStarIds, pendingUnstars }
 }
 
 class CollectionActions implements Hydratable, Resetable {
@@ -199,13 +196,9 @@ class CollectionActions implements Hydratable, Resetable {
     collectionActions.upsertManyInSession(collections)
   }
 
-  upsertManyInSession(collections: CollectionSchema[], options?: { reset?: boolean }) {
+  upsertManyInSession(collections: CollectionSchema[]) {
     const state = get()
-    const nextCollections: CollectionState["collections"] = options?.reset
-      ? {}
-      : {
-          ...state.collections,
-        }
+    const nextCollections: CollectionState["collections"] = { ...state.collections }
     collections.forEach((collection) => {
       if (!collection.entryId) return
       nextCollections[collection.entryId] = collection
@@ -216,13 +209,13 @@ class CollectionActions implements Hydratable, Resetable {
     })
   }
 
-  async upsertMany(collections: CollectionSchema[], options?: { reset?: boolean }) {
+  async upsertMany(collections: CollectionSchema[]) {
     const tx = createTransaction()
     tx.store(() => {
-      this.upsertManyInSession(collections, options)
+      this.upsertManyInSession(collections)
     })
     tx.persist(() => {
-      return CollectionService.upsertMany(collections, options)
+      return CollectionService.upsertMany(collections)
     })
     await tx.run()
   }
@@ -234,23 +227,34 @@ class CollectionActions implements Hydratable, Resetable {
   async reconcileFromRemote({
     collections,
     entryIdsNotInCollections,
-    reset,
+    completeView,
   }: {
     collections: CollectionSchema[]
     entryIdsNotInCollections: string[]
-    reset?: boolean
+    /** These are all stars of this view. What else has one there has lost it */
+    completeView?: FeedViewType
   }) {
-    const { pendingStars, pendingUnstars } = getPendingCollectionChanges()
-    const pendingStarIds = new Set(pendingStars.map((collection) => collection.entryId))
+    const { pendingStarIds, pendingUnstars } = getPendingCollectionChanges()
+    const starredIds = new Set(collections.map(({ entryId }) => entryId))
+    const lostIds =
+      completeView === undefined
+        ? []
+        : Object.values(get().collections)
+            .filter(({ view }) => completeView === FeedViewType.All || view === completeView)
+            .map(({ entryId }) => entryId)
+            .filter((entryId) => !starredIds.has(entryId))
 
-    await this.upsertMany(
-      collections.filter((collection) => !pendingUnstars.has(collection.entryId)),
-      { reset },
+    await this.upsertMany(collections.filter(({ entryId }) => !pendingUnstars.has(entryId)))
+    await this.delete(
+      [...entryIdsNotInCollections, ...lostIds].filter((entryId) => !pendingStarIds.has(entryId)),
     )
-    if (reset && pendingStars.length > 0) {
-      this.upsertManyInSession(pendingStars)
-    }
-    await this.delete(entryIdsNotInCollections.filter((entryId) => !pendingStarIds.has(entryId)))
+  }
+
+  /** The server moves the stars of a feed to another view along with it. No row of the log says so. */
+  async moveWithFeed(feedId: string, view: FeedViewType) {
+    const moved = Object.values(get().collections).filter((one) => one.feedId === feedId)
+    this.upsertManyInSession(moved.map((collection) => ({ ...collection, view })))
+    await CollectionService.moveFeed(feedId, view)
   }
 
   /**

@@ -6,6 +6,7 @@ import { trackServerTime } from "../../sync/server-clock"
 import type { FollowAPI } from "../../types"
 import { useCollectionStore } from "../collection/store"
 import { useFeedStore } from "../feed/store"
+import { subscriptionActions } from "../subscription/store"
 import { entrySyncServices, useEntryStore } from "./store"
 
 const {
@@ -46,6 +47,10 @@ vi.mock("@follow/database/services/feed", () => ({
     reset: vi.fn(),
     upsertMany: feedUpsertManyMock,
   },
+}))
+
+vi.mock("@follow/database/services/subscription", () => ({
+  SubscriptionService: { reset: vi.fn(async () => {}) },
 }))
 
 const createCollectionResponseItem = (index: number) => ({
@@ -302,6 +307,127 @@ describe("entrySyncServices.fetchEntries", () => {
     })
     expect(inboxListEntriesMock.mock.calls[0]?.[0]).not.toHaveProperty("publishedBefore")
     expect(inboxListEntriesMock.mock.calls[0]?.[0]).not.toHaveProperty("sortOrder")
+  })
+
+  describe("with the page of the starred entries", () => {
+    const { All, Articles, Videos } = FeedViewType
+    const star = (index: number, view: FeedViewType, feedId = "feed-1") => ({
+      entryId: `entry-${index}`,
+      feedId,
+      view,
+      createdAt: `2026-03-0${index}T00:00:00.000Z`,
+    })
+    const load = async (view: FeedViewType, indexes: number[], options: object = {}) => {
+      listEntriesMock.mockResolvedValue({ data: indexes.map(createCollectionResponseItem) })
+      await entrySyncServices.fetchEntries({ view, isCollection: true, ...options })
+    }
+    const setStars = (...stars: ReturnType<typeof star>[]) =>
+      useCollectionStore.setState({
+        collections: Object.fromEntries(stars.map((one) => [one.entryId, one])),
+      })
+    const getStars = () =>
+      Object.values(useCollectionStore.getState().collections)
+        .map(({ entryId, view }) => [entryId, view])
+        .sort()
+
+    beforeEach(async () => {
+      await subscriptionActions.reset()
+      subscriptionActions.upsertManyInSession([
+        {
+          feedId: "feed-1",
+          listId: null,
+          inboxId: null,
+          userId: "user-1",
+          view: Videos,
+          isPrivate: false,
+          hideFromTimeline: null,
+          title: null,
+          category: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          type: "feed",
+        },
+      ])
+    })
+
+    it("takes away the stars that its view has lost, and none of other views", async () => {
+      setStars(star(1, Articles), star(2, Articles), star(3, Videos))
+      await load(Articles, [1])
+      expect(getStars()).toEqual([
+        ["entry-1", Articles],
+        ["entry-3", Videos],
+      ])
+      expect(collectionDeleteManyMock).toHaveBeenCalledExactlyOnceWith(["entry-2"])
+      expect(collectionUpsertManyMock).toHaveBeenCalledExactlyOnceWith([star(1, Articles)])
+    })
+
+    it("takes away all of its view if none is left, and of all views on the page for all", async () => {
+      setStars(star(1, Articles), star(2, Videos))
+      await load(Articles, [])
+      expect(getStars()).toEqual([["entry-2", Videos]])
+      expect(collectionDeleteManyMock).toHaveBeenLastCalledWith(["entry-1"])
+      await load(All, [])
+      expect(getStars()).toEqual([])
+      expect(collectionDeleteManyMock).toHaveBeenLastCalledWith(["entry-2"])
+    })
+
+    it("does not take any away if it may not have all of them", async () => {
+      setStars(star(1, Articles), star(2, Articles))
+      await load(Articles, [1], { limit: 1 })
+      await load(Articles, [1], { pageParam: "2026-03-01T00:00:00.000Z" })
+      // It leaves out those of private feeds then
+      await load(Articles, [1], { excludePrivate: true })
+      expect(getStars()).toHaveLength(2)
+      expect(collectionDeleteManyMock).not.toHaveBeenCalled()
+    })
+
+    it("does not say on the page for all views which one a star is in", async () => {
+      setStars(star(1, Articles))
+      await load(All, [1, 2])
+      expect(getStars()).toEqual([
+        // The device knows it, or else it is that of the feed
+        ["entry-1", Articles],
+        ["entry-2", Videos],
+      ])
+    })
+
+    it("does not say that an entry is read which the device knows to be unread", async () => {
+      entryGetManyMock.mockResolvedValue([
+        { id: "entry-1", read: false },
+        { id: "entry-2", read: true },
+      ])
+      await load(Articles, [1, 2, 3])
+      const { data } = useEntryStore.getState()
+      expect([data["entry-1"]?.read, data["entry-2"]?.read, data["entry-3"]?.read]).toEqual([
+        false,
+        true,
+        true,
+      ])
+      expect(entryUpsertManyMock).toHaveBeenLastCalledWith([
+        expect.objectContaining({ id: "entry-1", read: false }),
+        expect.objectContaining({ id: "entry-2", read: true }),
+        expect.objectContaining({ id: "entry-3", read: true }),
+      ])
+
+      // What was only loaded in this session counts as well
+      entryGetManyMock.mockResolvedValue([])
+      await load(Articles, [1])
+      expect(useEntryStore.getState().data["entry-1"]?.read).toBe(false)
+
+      // All other pages do know it
+      listEntriesMock.mockResolvedValue({ data: [createCollectionResponseItem(1)] })
+      await entrySyncServices.fetchEntries({ view: Articles })
+      expect(useEntryStore.getState().data["entry-1"]?.read).toBe(true)
+    })
+
+    it("has nothing to do with the view of the timeline that a starred entry is in", async () => {
+      setStars(star(1, Articles))
+      listEntriesMock.mockResolvedValue({ data: [1, 2].map(createCollectionResponseItem) })
+      await entrySyncServices.fetchEntries({ view: All })
+      expect(getStars()).toEqual([
+        ["entry-1", Articles],
+        ["entry-2", Videos],
+      ])
+    })
   })
 
   it("forces collection queries to newest first", async () => {
