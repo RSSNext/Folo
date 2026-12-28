@@ -1010,6 +1010,20 @@ describe("syncEngine", () => {
 
         expect(isRead()).toBe(true)
       })
+
+      it("stays if the server had nothing to change, as it was read there before", async () => {
+        await request.answer(21)
+        await pull(row(21, true), row(22, false))
+        expect(isRead()).toBe(false)
+        await unreadSyncService.markEntriesAsRead(["entry1"])
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalledTimes(2))
+        // The answer names the newest id then, which is about something else
+        await request.answer(23)
+        await pull(createAction({ id: 23, data: { entryIds: ["entry2"], read: true, feeds: {} } }))
+        transactionQueue.getOverlays()
+        expect(isRead()).toBe(true)
+      })
     })
 
     describe("a mark that something is unread", () => {
@@ -1115,6 +1129,136 @@ describe("syncEngine", () => {
         await syncEngine.pull("interval")
         expect(syncEngine.getLastSyncId()).toBe(50)
         expect(isRead()).toBe(false)
+      })
+    })
+
+    describe("a mark that the server refuses", () => {
+      const refused = new FollowAPIError("No", 422)
+      const [markAsRead, markAsUnread, markAllAsRead] = [vi.fn(), vi.fn(), vi.fn()]
+      const isRead = () => useEntryStore.getState().data.entry1?.read
+      const getCount = () => useUnreadStore.getState().data["feed-1"] ?? 0
+      const setRead = (read: boolean) =>
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: { entry1: createEntry("entry1", "feed-1", read) },
+          entryIdSet: new Set(["entry1"]),
+        }))
+      const markAll = () => unreadSyncService.markFeedAsRead("feed-1")
+      const mark = (read: boolean) =>
+        read
+          ? unreadSyncService.markEntryAsRead("entry1")
+          : unreadSyncService.markEntryAsUnread("entry1")
+      const settle = async () => {
+        void transactionQueue.flush()
+        await vi.advanceTimersByTimeAsync(5000)
+      }
+
+      beforeEach(async () => {
+        vi.useFakeTimers()
+        seedCursor(20)
+        deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 20 }))
+        await syncEngine.pull("interval")
+        setRead(false)
+        await unreadActions.upsertMany({ "feed-1": 1 }, { reset: true })
+        readsGetMock.mockResolvedValue({ data: { "feed-1": 1 } })
+        for (const one of [markAsRead, markAsUnread, markAllAsRead]) {
+          one.mockReset().mockResolvedValue({ code: 0, lastSyncId: 20, data: { read: {} } })
+        }
+        apiContext.provide({
+          reads: { get: readsGetMock, markAsRead, markAsUnread, markAllAsRead },
+        } as never)
+        return () => {
+          transactionQueue.clearInSession()
+          vi.useRealTimers()
+        }
+      })
+
+      it.each([
+        { name: "it", first: () => mark(true) },
+        { name: "everything", first: markAll },
+      ])(
+        "leaves it unread if $name was marked and it was made unread again before the answer",
+        async ({ first }) => {
+          markAsRead.mockRejectedValue(refused)
+          markAllAsRead.mockRejectedValue(refused)
+          await first()
+          await mark(false)
+          await settle()
+          // The log has reached the second mark, and says nothing, as it changed nothing
+          await pull()
+          transactionQueue.getOverlays()
+          expect(isRead()).toBe(false)
+          expect(getCount()).toBe(1)
+        },
+      )
+
+      it("leaves it as it was if all of them are refused", async () => {
+        for (const one of [markAsRead, markAsUnread]) one.mockRejectedValue(refused)
+        await mark(true)
+        await mark(false)
+        await settle()
+        expect(isRead()).toBe(false)
+        expect(getCount()).toBe(1)
+      })
+
+      it("does not show it as unread while a later one still waits", async () => {
+        let answer!: (value: object) => void
+        const waiting = new Promise((resolve) => (answer = resolve))
+        markAsRead.mockRejectedValueOnce(refused).mockReturnValue(waiting)
+        await mark(true)
+        await mark(false)
+        await mark(true)
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(markAsRead).toHaveBeenCalledTimes(2))
+        expect(isRead()).toBe(true)
+        answer({ code: 0, lastSyncId: 21 })
+        await settle()
+      })
+
+      describe("after the app was started again, and another device had done the same", () => {
+        /** The change log had brought that before the end. The database has it as the server has. */
+        const startWith = async (read: boolean, kind: string, payload: object) => {
+          setRead(read)
+          await unreadActions.upsertMany({ "feed-1": read ? 0 : 1 }, { reset: true })
+          readsGetMock.mockResolvedValue({ data: { "feed-1": read ? 0 : 1 } })
+          vi.mocked(SyncTransactionService.getAll).mockResolvedValueOnce([
+            { id: "left", kind, payload, createdAt: new Date(), userId: "user-1" },
+          ])
+          for (const one of [markAsRead, markAsUnread, markAllAsRead]) {
+            one.mockRejectedValue(refused)
+          }
+          await transactionQueue.restore()
+          await settle()
+        }
+        const counts = { unreadCountById: { "feed-1": 1 }, unreadBefore: { "feed-1": 1 } }
+
+        it.each([
+          { kind: "reads.mark-entries-read", payload: { entryIds: ["entry1"], isInbox: false } },
+          {
+            kind: "reads.mark-all-read",
+            payload: { ids: ["feed-1"], entryIds: ["entry1"], args: {} },
+          },
+          {
+            kind: "reads.mark-all-read",
+            payload: {
+              ids: ["feed-1"],
+              entryIds: ["entry1"],
+              args: {},
+              time: { insertedBefore: Date.parse("2026-06-01T00:00:00.000Z") },
+            },
+          },
+        ])("leaves it read: $kind", async ({ kind, payload }) => {
+          await startWith(true, kind, { ...payload, ...counts })
+          expect(isRead()).toBe(true)
+          expect(getCount()).toBe(0)
+        })
+
+        it("leaves it unread", async () => {
+          const payload = { entryId: "entry1", isInbox: false, id: "feed-1" }
+          await startWith(false, "reads.mark-entry-unread", payload)
+          expect(isRead()).toBe(false)
+          expect(getCount()).toBe(1)
+        })
       })
     })
 
@@ -2678,6 +2822,19 @@ describe("syncEngine", () => {
         readsGetMock.mockRejectedValue(offline)
         deltaMock.mockResolvedValueOnce(deltaResponse([{ ...followed, id: 83 }]))
         expect(await use(5, recover)).toEqual([0, 1, 3])
+      })
+
+      it("does not ask again while it waits for the answer", async () => {
+        let fail!: (error: unknown) => void
+        readsGetMock.mockImplementation(() => new Promise((_, reject) => (fail = reject)))
+        await syncEngine.pull("interval")
+        await vi.advanceTimersByTimeAsync(2 * MINUTE)
+        const first = syncEngine.requestUnreadCalibration()
+        await vi.waitFor(() => expect(readsGetMock).toHaveBeenCalledTimes(1))
+        await syncEngine.requestUnreadCalibration({ isByHand: true })
+        expect(readsGetMock).toHaveBeenCalledTimes(1)
+        fail(offline)
+        await first
       })
 
       it("is not held up by a clock that was set back since", async () => {

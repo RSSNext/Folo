@@ -151,6 +151,10 @@ interface SyncedResult {
   lastSyncId?: number
 }
 
+const getMarkedIds = (
+  payload: MarkEntriesReadPayload | MarkAllReadPayload | MarkEntryUnreadPayload,
+) => ("entryId" in payload ? [payload.entryId] : payload.entryIds)
+
 const getMark = ({ model, action, data }: SyncAction, entryId: string) => {
   if (model !== "timeline" || action !== "U") return null
   const { entryIds, read } = data as TimelineReadActionData
@@ -186,24 +190,39 @@ const getPartOfMark = (
   }
 }
 
+/** What an own mark changes on the screen. */
+const showMark = (payload: MarkEntriesReadPayload | MarkEntryUnreadPayload, read: boolean) => {
+  heldReads.notePrevious(payload, (entryId) => getEntry(entryId)?.read ?? undefined)
+  const affected = entryActions.markEntryReadStatusInSession({
+    entryIds: getMarkedIds(payload),
+    read,
+  })
+  unreadActions.changeBatchInSession(countEntriesById(affected), read ? "decrement" : "increment")
+}
+
+/**
+ * Takes a refused mark back. Another own one may be on top of it. Otherwise the entries are as they
+ * were before: not always the opposite, as another device can have done the same meanwhile.
+ */
+const takeMarkBack = (entryIds: string[], read: boolean) => {
+  const overlays = transactionQueue.getOverlays()
+  const getRead = (entryId: string) =>
+    overlays.get(entryReadOverlayKey(entryId)) ?? heldReads.getPrevious(entryId) ?? !read
+  return entryActions.markEntryReadStatusInSession({
+    entryIds: entryIds.filter((entryId) => getRead(entryId) !== read),
+    read: !read,
+  })
+}
+
 export const markEntriesReadTransaction = defineTransactionKind<
   MarkEntriesReadPayload,
   SyncedResult
 >({
   kind: "reads.mark-entries-read",
   batchKey: (payload) => (payload.isInbox ? "inbox" : "feed"),
-  apply(payload) {
-    const affected = entryActions.markEntryReadStatusInSession({
-      entryIds: payload.entryIds,
-      read: true,
-    })
-    unreadActions.changeBatchInSession(countEntriesById(affected), "decrement")
-  },
+  apply: (payload) => showMark(payload, true),
   rollback(payload) {
-    const affected = entryActions.markEntryReadStatusInSession({
-      entryIds: payload.entryIds,
-      read: false,
-    })
+    const affected = takeMarkBack(payload.entryIds, true)
     unreadActions.changeBatchInSession(countEntriesById(affected), "increment")
   },
   async execute(payloads) {
@@ -254,25 +273,10 @@ export const markEntryUnreadTransaction = defineTransactionKind<
   SyncedResult
 >({
   kind: "reads.mark-entry-unread",
-  apply(payload) {
-    const affected = entryActions.markEntryReadStatusInSession({
-      entryIds: [payload.entryId],
-      read: false,
-    })
-    if (affected.length > 0) {
-      // An entry that is not in the timeline, or not any more, is read for good at the server
-      heldReads.notePrevious(payload.entryId, true)
-      unreadActions.changeBatchInSession({ [payload.id]: 1 }, "increment")
-    }
-  },
+  apply: (payload) => showMark(payload, false),
   rollback(payload) {
-    const affected = entryActions.markEntryReadStatusInSession({
-      entryIds: [payload.entryId],
-      read: true,
-    })
-    if (affected.length > 0) {
-      unreadActions.changeBatchInSession({ [payload.id]: 1 }, "decrement")
-    }
+    const affected = takeMarkBack([payload.entryId], false)
+    unreadActions.changeBatchInSession(countEntriesById(affected), "decrement")
   },
   async execute(payloads) {
     const payload = payloads[0]!
@@ -318,6 +322,7 @@ export const markAllReadTransaction = defineTransactionKind<
 >({
   kind: "reads.mark-all-read",
   apply(payload) {
+    heldReads.notePrevious(payload, (entryId) => getEntry(entryId)?.read ?? undefined)
     if (payload.time) {
       entryActions.markEntryReadStatusInSession({
         ids: payload.ids,
@@ -335,10 +340,7 @@ export const markAllReadTransaction = defineTransactionKind<
     }
   },
   async rollback(payload) {
-    entryActions.markEntryReadStatusInSession({
-      entryIds: payload.entryIds,
-      read: false,
-    })
+    takeMarkBack(payload.entryIds, true)
     // `apply` only changed the displayed counts, and the queue no longer holds this
     // transaction, so deriving them again from the confirmed ones undoes it. The recount
     // after it may find the confirmed counts unchanged, or not get an answer at all.
@@ -391,14 +393,15 @@ export const markAllReadTransaction = defineTransactionKind<
 
 /** Whether the change log says that entries are read which are marked here at the moment. */
 const heldReads = createHeldRows<boolean>({
-  getIds: ({ kind, payload }) => {
-    if (kind === markEntryUnreadTransaction.kind) {
-      return [(payload as MarkEntryUnreadPayload).entryId]
-    }
-    const isMark = kind === markEntriesReadTransaction.kind || kind === markAllReadTransaction.kind
-    return isMark ? (payload as MarkEntriesReadPayload | MarkAllReadPayload).entryIds : []
-  },
+  getIds: ({ kind, payload }) =>
+    kind.startsWith("reads.")
+      ? getMarkedIds(
+          payload as MarkEntriesReadPayload | MarkAllReadPayload | MarkEntryUnreadPayload,
+        )
+      : [],
   overlayKey: entryReadOverlayKey,
+  // An entry that is not in the timeline, or not any more, is read for good at the server
+  isUndoneBySilence: ({ kind }) => kind === markEntryUnreadTransaction.kind,
   release(rows) {
     for (const read of [true, false]) {
       const entryIds = Array.from(rows.keys()).filter((entryId) => rows.get(entryId) === read)

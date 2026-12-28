@@ -503,6 +503,11 @@ class TransactionQueue {
     }
   }
 
+  /** The changes that have no answer yet, in the order they were made in. */
+  getWaiting(): readonly TransactionRecord[] {
+    return this.queued
+  }
+
   getPendingCount() {
     return this.queued.length
   }
