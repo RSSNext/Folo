@@ -2,9 +2,12 @@ import type { ServerResponse } from "node:http"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 
 import { boundFetch } from "./bound-fetch"
+
+// Not about how fast it is: a busy machine can take seconds for the first answer
+vi.setConfig({ testTimeout: 30_000 })
 
 describe("boundFetch", () => {
   const routes: Record<string, (res: ServerResponse) => void> = {
@@ -25,16 +28,20 @@ describe("boundFetch", () => {
   beforeAll(async () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-    vi.stubGlobal("fetch", globalThis.fetch)
-    boundFetch({ timeLimit: 300, sizeLimit: 1000 })
   })
+  afterEach(() => vi.unstubAllGlobals())
   afterAll(() => {
-    vi.unstubAllGlobals()
     server.closeAllConnections()
     server.close()
   })
 
+  const prepare = (timeLimit = 20_000) => {
+    vi.stubGlobal("fetch", globalThis.fetch)
+    boundFetch({ timeLimit, sizeLimit: 1000 })
+  }
+
   it("changes nothing about an answer that is in time and not too large", async () => {
+    prepare()
     const response = await fetch(`${origin}/feed`)
     expect([response.status, response.headers.get("x-a")]).toEqual([201, "1"])
     expect(await response.json()).toEqual({ code: 0 })
@@ -44,17 +51,20 @@ describe("boundFetch", () => {
   })
 
   it("reads no more than it is allowed to", async () => {
+    prepare()
     const response = await fetch(`${origin}/large`)
     await expect(response.text()).rejects.toThrow("more than 1000 bytes")
   })
 
   it("gives up on an answer that does not come, or does not end", async () => {
-    await expect(fetch(`${origin}/silent`)).rejects.toMatchObject({ name: "TimeoutError" })
-    const response = await fetch(`${origin}/slow`)
-    await expect(response.text()).rejects.toMatchObject({ name: "TimeoutError" })
+    prepare(500)
+    const read = async (path: string) => (await fetch(`${origin}${path}`)).text()
+    await expect(read("/silent")).rejects.toMatchObject({ name: "TimeoutError" })
+    await expect(read("/slow")).rejects.toMatchObject({ name: "TimeoutError" })
   })
 
   it("still lets the one who asks give up earlier", async () => {
+    prepare()
     const controller = new AbortController()
     const answer = fetch(`${origin}/silent`, { signal: controller.signal })
     controller.abort()

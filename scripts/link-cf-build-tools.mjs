@@ -28,7 +28,10 @@ function linkBuildTool(appDir, tool) {
   }
 }
 
-for (const app of fs.readdirSync(appsDir)) {
+// The Worker of an app is the app itself or its folder `worker`
+const workers = fs.readdirSync(appsDir).flatMap((app) => [app, path.join(app, "worker")])
+
+for (const app of workers) {
   const appDir = path.join(appsDir, app)
   if (!fs.existsSync(path.join(appDir, "cloudflare.config.ts"))) continue
 

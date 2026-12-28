@@ -62,7 +62,8 @@ describe("objects", () => {
       "content-length": "200000",
       "content-type": "image/png",
     })
-    expect(await new Response(object.body).bytes()).toEqual(large)
+    // `toEqual` looks at one byte after the other, which takes seconds on a busy machine
+    expect(Buffer.compare(await new Response(object.body).bytes(), large)).toBe(0)
     expect(await new Response((await after.get("mobile/b"))!.body).text()).toBe("")
     expect(await after.get("mobile")).toBeNull()
   })

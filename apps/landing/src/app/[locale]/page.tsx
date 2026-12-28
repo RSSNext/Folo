@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { setRequestLocale } from 'next-intl/server'
 import * as React from 'react'
 
 import { BuiltOpen } from '~/components/widgets/landing/BuiltOpen'
@@ -37,6 +38,7 @@ export default async function Home({
   params: Promise<LocaleParams> | LocaleParams | undefined
 }) {
   const locale = params ? (await params).locale : undefined
+  setRequestLocale(locale ?? defaultLocale)
   const heroItems = await getHeroTimelineItems(locale)
 
   return (
