@@ -13,8 +13,10 @@ export interface FirstTry {
   after: number
   /** When that was, by the clock of the server. Not known in a browser that is not shown it */
   at?: number
-  /** What the kind of change has to add */
+  /** What the kind of change has to add: things that it was about then */
   ids?: string[]
+  /** … or when it was made, by the clock of the server */
+  madeAt?: number
 }
 
 /** Another device can hardly have changed the same thing sooner than this. */
@@ -32,12 +34,11 @@ const timers = new WeakMap<
   }
 >()
 
-export const startFirstTry = (after: number, ids?: string[]): FirstTry => {
-  const firstTry = {
-    after,
-    ...(isServerTimeKnown() && { at: getServerNow() }),
-    ...(ids && { ids }),
-  }
+export const startFirstTry = (
+  after: number,
+  details?: Pick<FirstTry, "ids" | "madeAt">,
+): FirstTry => {
+  const firstTry = { after, ...(isServerTimeKnown() && { at: getServerNow() }), ...details }
   timers.set(firstTry, { getTimeSince: startTimer(), getTime: rememberMoment() })
   return firstTry
 }

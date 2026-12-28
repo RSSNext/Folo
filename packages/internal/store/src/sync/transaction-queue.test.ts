@@ -452,7 +452,7 @@ describe("transactionQueue", () => {
 
     await vi.advanceTimersByTimeAsync(100)
     await transactionQueue.whenIdle()
-    expect(kind.execute).toHaveBeenCalledWith([{ key: "a", delta: 2 }])
+    expect(kind.execute).toHaveBeenCalledWith([{ key: "a", delta: 2 }], expect.anything())
     expect(persisted.a).toBe(2)
   })
 
@@ -680,7 +680,7 @@ describe("transactionQueue", () => {
 
       execute.mockReset().mockResolvedValue({})
       await vi.advanceTimersByTimeAsync(5000)
-      expect(execute.mock.calls).toEqual([[[{ key: "b", delta: 1 }]]])
+      expect(execute.mock.calls).toEqual([[[{ key: "b", delta: 1 }], expect.anything()]])
       // Nothing was refused
       expect(onFailure).not.toHaveBeenCalled()
     })
@@ -922,11 +922,14 @@ describe("transactionQueue during outages", () => {
     await vi.advanceTimersByTimeAsync(200)
     await transactionQueue.whenIdle()
     expect(execute).toHaveBeenCalledTimes(2)
-    expect(execute).toHaveBeenLastCalledWith([
-      { key: "a", delta: 1 },
-      { key: "a", delta: 2 },
-      { key: "a", delta: 3 },
-    ])
+    expect(execute).toHaveBeenLastCalledWith(
+      [
+        { key: "a", delta: 1 },
+        { key: "a", delta: 2 },
+        { key: "a", delta: 3 },
+      ],
+      expect.anything(),
+    )
     expect(persisted.a).toBe(6)
   })
 
@@ -1054,7 +1057,7 @@ describe("transactionQueue and the account of the session", () => {
     await transactionQueue.whenIdle()
 
     expect(kind.execute).toHaveBeenCalledTimes(1)
-    expect(kind.execute).toHaveBeenCalledWith([{ key: "a", delta: 1 }])
+    expect(kind.execute).toHaveBeenCalledWith([{ key: "a", delta: 1 }], expect.anything())
     expect(outboxRows).toHaveLength(0)
   })
 

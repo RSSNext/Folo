@@ -718,27 +718,38 @@ describe("unreadSyncService", () => {
     expect(useUnreadStore.getState().data.feed1).toBe(3)
   })
 
-  it("treats zero as confirmed after marking whole feeds as read, and clamps the reported flips", async () => {
+  it("has whole feeds that were marked as read at zero for good if there is no change log", async () => {
+    seedUnread({ feed1: 12, feed2: 4 })
+    markAllAsReadMock.mockResolvedValue({ code: 0, data: { read: { feed1: 10 } } })
+    await unreadSyncService.markFeedAsRead("feed1")
+    await flushQueue()
+    await vi.advanceTimersByTimeAsync(60_000)
+    unreadActions.syncDisplayedCounts()
+
+    expect(useUnreadStore.getState().data).toEqual({ feed1: 0, feed2: 4 })
+    expect(unreadUpsertManyMock).toHaveBeenLastCalledWith([{ id: "feed1", count: 0 }], {
+      reset: undefined,
+    })
+  })
+
+  it("counts what is left after marking whole feeds as read, as the counter may have drifted", async () => {
     seedUnread({ feed1: 12, feed2: 4 })
     setSyncEngineActive(true)
+    getUnreadMock.mockResolvedValue({ data: { feed2: 4 }, lastSyncId: 20 })
     markAllAsReadMock.mockResolvedValue({ code: 0, data: { read: { feed1: 10 } }, lastSyncId: 20 })
 
     await unreadSyncService.markFeedAsRead("feed1")
     await flushQueue()
 
     expect(useUnreadStore.getState().data).toMatchObject({ feed1: 0, feed2: 4 })
-    expect(unreadUpsertManyMock).toHaveBeenLastCalledWith([{ id: "feed1", count: 0 }], {
-      reset: undefined,
-    })
+    expect(getUnreadMock).not.toHaveBeenCalled()
 
     // The local counter had drifted to 12 while the server only had 10 unread rows.
     await unreadActions.applyConfirmedDelta({ feed1: -10 })
     transactionQueue.markSynced(20)
-    expect(useUnreadStore.getState().data.feed1).toBe(0)
-
-    // Entries arriving afterwards count from zero.
-    await unreadActions.applyConfirmedDelta({ feed1: 2 })
-    expect(useUnreadStore.getState().data.feed1).toBe(2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getUnreadMock).toHaveBeenCalledTimes(1)
+    expect(useUnreadStore.getState().data).toEqual({ feed2: 4 })
   })
 
   it("rebases pending read marks on top of unread counts fetched from the server", async () => {

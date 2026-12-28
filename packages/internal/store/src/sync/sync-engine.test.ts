@@ -1744,10 +1744,10 @@ describe("syncEngine", () => {
     })
 
     it("does not give a star again that is taken away by now", async () => {
-      await loseAnswer(() => collectionSyncService.starEntry(star), [
-        starRow(21, true),
-        starRow(22, false),
-      ])
+      await loseAnswer(
+        () => collectionSyncService.starEntry(star),
+        [starRow(21, true), starRow(22, false)],
+      )
       expect(send).not.toHaveBeenCalled()
       expect(useCollectionStore.getState().collections.entry1).toBeUndefined()
     })
@@ -1757,10 +1757,10 @@ describe("syncEngine", () => {
         ...star,
         createdAt: "2026-01-01T00:00:00.000Z",
       })
-      await loseAnswer(() => collectionSyncService.unstarEntry({ entryId: "entry1" }), [
-        starRow(21, false),
-        starRow(22, true),
-      ])
+      await loseAnswer(
+        () => collectionSyncService.unstarEntry({ entryId: "entry1" }),
+        [starRow(21, false), starRow(22, true)],
+      )
       expect(send).not.toHaveBeenCalled()
       expect(useCollectionStore.getState().collections.entry1).toBeDefined()
     })
@@ -1794,7 +1794,11 @@ describe("syncEngine", () => {
         void transactionQueue.flush()
         await vi.advanceTimersByTimeAsync(100)
         const { type: _type, inboxId: _inboxId, listId: _listId, ...form } = follow("feed-1")
-        await subscriptionSyncService.undoUnsubscribe({ url: undefined, listId: undefined, ...form })
+        await subscriptionSyncService.undoUnsubscribe({
+          url: undefined,
+          listId: undefined,
+          ...form,
+        })
       }
       await loseAnswer(makeBoth, rows)
       expect(send).toHaveBeenCalledTimes(sent)
@@ -2045,9 +2049,10 @@ describe("syncEngine", () => {
               ({ type: "feed", id: feedId, siteUrl: "https://blog.example.com/" }) as never,
           ),
         )
-        await loseAnswer(() => rename("Example.com"), [
-          edited(21, "feed-4", { category: "Morning" }),
-        ])
+        await loseAnswer(
+          () => rename("Example.com"),
+          [edited(21, "feed-4", { category: "Morning" })],
+        )
         expect(send).toHaveBeenCalledExactlyOnceWith({
           feedIdList: ["feed-5"],
           category: "Morning",
@@ -3207,5 +3212,181 @@ describe("syncEngine", () => {
     expect(syncEngine.isAvailable()).toBe(false)
     expect(isSyncEngineActive()).toBe(false)
     expect(subscriptionsGetMock).not.toHaveBeenCalled()
+  })
+
+  // The last of them, as the time of the server is known from here on
+  describe("everything that is marked as read without a connection", () => {
+    const HOUR = 60 * 60_000
+    const TAP = Date.parse("2026-12-28T10:00:00.000Z")
+    const mail = { ...createEntry("mail1", ""), feedId: null, inboxHandle: "inbox-1" }
+    const markAll = vi.fn()
+    let clock: typeof import("./server-clock")
+    /** An answer names what time it is at the server. The clock of the device is an hour ahead. */
+    const answer = () => {
+      clock.trackServerTime({
+        addResponseInterceptor: (interceptor) => {
+          const date = new Date(Date.now() - HOUR).toUTCString()
+          interceptor({ response: new Response(null, { headers: { date } }) })
+        },
+      })
+    }
+    const getCount = () => useUnreadStore.getState().data["feed-1"]
+    const arrive = (id: number) =>
+      createAction({
+        id,
+        modelId: "feed-1",
+        action: "N",
+        data: { feedId: "feed-1", count: 1, unread: 1, from: ["feed"] },
+      })
+    const marked = (id: number, count: number) =>
+      createAction({
+        id,
+        data: { entryIds: ["entry1"], read: true, isInbox: false, feeds: { "feed-1": count } },
+      })
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ now: TAP + HOUR })
+      clock = await import("./server-clock")
+      answer()
+      seedCursor(20)
+      useEntryStore.setState((state) => ({
+        ...state,
+        data: { entry1: createEntry("entry1", "feed-1"), mail1: mail },
+        entryIdSet: new Set(["entry1", "mail1"]),
+      }))
+      apiContext.provide({
+        subscriptions: { get: subscriptionsGetMock },
+        reads: { get: readsGetMock, markAllAsRead: markAll, markAsRead: markAll },
+      } as never)
+      markAll.mockReset().mockRejectedValue(new TypeError("Failed to fetch"))
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 20 }))
+      await syncEngine.pull("interval")
+      unreadActions.upsertManyInSession([{ id: "feed-1", count: 5 }])
+      return () => {
+        transactionQueue.clearInSession()
+        vi.useRealTimers()
+      }
+    })
+
+    it("is read up to the tap, however late the request comes, and with every try", async () => {
+      await unreadSyncService.markFeedAsRead("feed-1")
+      expect(getCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      answer()
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+
+      const bodies = markAll.mock.calls.map(([body]) => body)
+      expect(bodies.length).toBeGreaterThan(5)
+      for (const body of bodies) {
+        expect(body).toMatchObject({ feedIdList: ["feed-1"], insertedBefore: TAP })
+      }
+    })
+
+    it("is read up to the tap also if somebody sets the clock of the device since", async () => {
+      await unreadSyncService.markFeedAsRead("feed-1")
+      markAll.mockClear()
+      vi.setSystemTime(Date.now() - 24 * HOUR)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(markAll).toHaveBeenCalled()
+      for (const [body] of markAll.mock.calls) expect(body).toMatchObject({ insertedBefore: TAP })
+    })
+
+    it("does not count what came after it as read, on the screen or in the database", async () => {
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      markAll.mockResolvedValue({ code: 0, data: { read: { "feed-1": 5 } }, lastSyncId: 22 })
+      readsGetMock.mockResolvedValue({ data: { "feed-1": 1 }, lastSyncId: 22 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+        feedIds: ["feed-1"],
+        entry: { read: true },
+        time: { insertedBefore: TAP },
+      })
+
+      deltaMock.mockResolvedValueOnce(deltaResponse([arrive(21), marked(22, 5)]))
+      await syncEngine.pull("interval")
+      expect(getCount()).toBe(1)
+      // It is counted once more, as nobody can tell whether that is what came or was wrong before
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("needs no recount if nothing is left", async () => {
+      markAll.mockResolvedValue({ code: 0, data: { read: { "feed-1": 5 } }, lastSyncId: 21 })
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      deltaMock.mockResolvedValueOnce(deltaResponse([marked(21, 5)]))
+      await syncEngine.pull("interval")
+      expect(getCount()).toBe(0)
+      expect(readsGetMock).not.toHaveBeenCalled()
+    })
+
+    it("has 0 even if the count was wrong before", async () => {
+      markAll.mockResolvedValue({ code: 0, data: { read: { "feed-1": 3 } }, lastSyncId: 21 })
+      readsGetMock.mockResolvedValue({ data: {}, lastSyncId: 21 })
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      deltaMock.mockResolvedValueOnce(deltaResponse([marked(21, 3)]))
+      await syncEngine.pull("interval")
+      await vi.advanceTimersByTimeAsync(0)
+      expect(getCount() ?? 0).toBe(0)
+    })
+
+    it("has the time of the tap also after a restart, even from a version that did not note it", async () => {
+      const row = {
+        id: "left",
+        kind: "reads.mark-all-read",
+        payload: {
+          ids: ["feed-1"],
+          entryIds: ["entry1"],
+          args: { feedIdList: ["feed-1"], excludePrivate: false },
+          unreadCountById: { "feed-1": 5 },
+          unreadBefore: { "feed-1": 5 },
+        },
+        createdAt: new Date(TAP + HOUR),
+        userId: "user-1",
+      }
+      vi.mocked(SyncTransactionService.getAll).mockResolvedValue([row])
+      await vi.advanceTimersByTimeAsync(3 * HOUR)
+      answer()
+      // What has come since, and is stored on the device
+      useEntryStore.setState(({ data }) => ({
+        data: { ...data, entry2: createEntry("entry2", "feed-1") },
+        entryIdSet: new Set([...Object.keys(data), "entry2"]),
+      }))
+      for (const _ of [1, 2]) {
+        transactionQueue.clearInSession()
+        await transactionQueue.restore()
+        await vi.advanceTimersByTimeAsync(3000)
+        await vi.advanceTimersByTimeAsync(HOUR)
+      }
+      vi.mocked(SyncTransactionService.getAll).mockResolvedValue([])
+
+      expect(markAll.mock.calls.length).toBeGreaterThan(4)
+      for (const [body] of markAll.mock.calls) expect(body).toMatchObject({ insertedBefore: TAP })
+      const { data } = useEntryStore.getState()
+      expect([data.entry1?.read, data.entry2?.read]).toEqual([true, false])
+    })
+
+    it("is the end of the range in an inbox, and a mail that is dated ahead is marked by itself", async () => {
+      useEntryStore.setState(({ data }) => ({
+        data: {
+          ...data,
+          mail2: { ...mail, id: "mail2", publishedAt: new Date(TAP + 24 * HOUR) },
+        },
+        entryIdSet: new Set([...Object.keys(data), "mail2"]),
+      }))
+      markAll.mockResolvedValue({ code: 0, data: { read: {} } })
+      await unreadSyncService.markBatchAsRead({
+        view: FeedViewType.Articles,
+        excludePrivate: false,
+        filter: { inboxId: "inbox-1" },
+      })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(markAll.mock.calls.map(([body]) => body)).toEqual([
+        { entryIds: ["mail2"], isInbox: true, readHistories: [] },
+        expect.objectContaining({ inboxId: "inbox-1", endTime: TAP }),
+      ])
+      expect(markAll.mock.calls[1]![0]).not.toHaveProperty("insertedBefore")
+    })
   })
 })

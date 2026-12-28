@@ -611,7 +611,9 @@ const renameCategoryTransaction = defineSubscriptionChange<RenameCategoryPayload
   },
   send: ({ from, to, view, feedIds }) =>
     api().categories.update(feedIds ? { feedIdList: feedIds, category: to } : { from, to, view }),
-  noteFirstTry: (payload) => payload.feedIds ?? subscriptionActions.getFeedIdsInCategory(payload),
+  noteFirstTry: (payload) => ({
+    ids: payload.feedIds ?? subscriptionActions.getFeedIdsInCategory(payload),
+  }),
   findAnswer(payload, { actions, allActions, firstTry: { ids = [] } }) {
     const { feedIds, from, to, view } = payload
     if (feedIds) {

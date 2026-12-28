@@ -7,6 +7,7 @@ import type { SubscriptionRows } from "../modules/subscription/types"
 import { getLocalDataOwner, onSessionUserConfirmed, verifySessionUser } from "./account"
 import type { FirstTry } from "./first-try"
 import { getActionsSince, isLongAgo, startFirstTry } from "./first-try"
+import { fromDeviceTime, isServerTimeKnown, rememberMoment } from "./server-clock"
 import {
   catchUpThroughEngine,
   isSyncEngineBootstrapping,
@@ -61,8 +62,8 @@ export interface TransactionKind<P, R = unknown> {
   apply: (payload: P) => void
   /** Undo the optimistic effect. Only called when the server definitively rejects the transaction. */
   rollback: (payload: P) => void | Promise<void>
-  /** Send a batch of payloads to the server. */
-  execute: (payloads: P[]) => Promise<R>
+  /** Send a batch of payloads to the server. `firstTry` is that of the first of them. */
+  execute: (payloads: P[], firstTry: FirstTry) => Promise<R>
   /** Write the confirmed state to the local database after the server acknowledged the batch. */
   persist?: (payloads: P[], result: R, context: TransactionPersistContext) => void | Promise<void>
   /** Adjacent transactions with the same batch key are executed with a single `execute` call. */
@@ -97,8 +98,11 @@ export interface TransactionKind<P, R = unknown> {
    * shows it. Without this nobody can tell, and it is always sent again.
    */
   findAnswer?: (payload: P, logged: LoggedActions) => FoundAnswer<P, R> | null
-  /** What `findAnswer` has to know of the time before the first try. */
-  noteFirstTry?: (payload: P) => string[]
+  /**
+   * What has to stay the same with every try, or `findAnswer` has to know of the time before the
+   * first one. `madeAt` is when the change was made, by the clock of the server if that is known.
+   */
+  noteFirstTry?: (payload: P, madeAt: number | undefined) => Pick<FirstTry, "ids" | "madeAt">
   /**
    * What the change log said of the same things since was kept back, or is gone with a restart.
    * Take it in again before the transaction is over, so that the last of it counts.
@@ -172,6 +176,8 @@ interface QueuedTransaction<P = unknown> extends TransactionRecord<P> {
   /** It was sent before, so the server may have it although it did not answer. */
   wasSent?: boolean
   firstTry?: FirstTry
+  /** When it was made, by the clock of the server */
+  getMadeAt: () => number
   settled: Promise<void>
   resolve: () => void
   reject: (error: unknown) => void
@@ -291,6 +297,7 @@ class TransactionQueue {
       Date.now(),
       getLocalDataOwner(),
     )
+    record.getMadeAt = rememberMoment()
     this.queued.push(record)
     this.touch()
     definition.apply(payload)
@@ -701,7 +708,10 @@ class TransactionQueue {
       const sentAfter = this.syncedThrough
       let result: unknown
       try {
-        result = await definition.execute(batch.map((record) => record.payload))
+        result = await definition.execute(
+          batch.map((record) => record.payload),
+          batch[0]!.firstTry!,
+        )
         // What the log has already can only be told when no part of it is being applied
         if (definition.rebaseSubscriptions) await whenChangeLogApplied()
       } catch (error) {
@@ -738,8 +748,9 @@ class TransactionQueue {
     if (!isNew) return
     for (const record of batch) {
       if (record.firstTry) continue
-      const ids = record.definition.noteFirstTry?.(record.payload)
-      record.firstTry = startFirstTry(this.highestSyncId, ids)
+      const madeAt = isServerTimeKnown() ? record.getMadeAt() : undefined
+      const details = record.definition.noteFirstTry?.(record.payload, madeAt)
+      record.firstTry = startFirstTry(this.highestSyncId, details)
     }
     const firstTries = this.queued.flatMap(({ id, firstTry }) => (firstTry ? [[id, firstTry]] : []))
     await SyncMetaService.set(
@@ -1027,6 +1038,7 @@ class TransactionQueue {
       createdAt,
       userId,
       definition,
+      getMadeAt: () => fromDeviceTime(createdAt),
       settled,
       resolve,
       reject,

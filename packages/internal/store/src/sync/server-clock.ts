@@ -51,6 +51,9 @@ const toServerTime = (moment: Moment) => {
 
 export const getServerNow = () => toServerTime(getMoment())
 
+/** What time it was at the server when the clock of the device said this, if nobody set it since. */
+export const fromDeviceTime = (time: number) => getServerNow() - (Date.now() - time)
+
 /** Whether that is the time of the server indeed, and not that of the device for want of it. */
 export const isServerTimeKnown = () => lastAnswer !== null
 
