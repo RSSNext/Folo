@@ -490,6 +490,30 @@ describe("a change that the server refuses after another device has changed the 
     expect(general()).toMatchObject({ unreadOnly: false, dimRead: true })
   })
 
+  it("gives way as well to what came while it was not sent yet", async () => {
+    await launch("me")
+    app.general.setGeneralSetting("unreadOnly", true)
+    serverLog = [createRow(101, "general", { unreadOnly: false, dimRead: true })]
+    await catchUp()
+    expect(general()).toMatchObject({ unreadOnly: true, dimRead: true })
+    requests.update.mockRejectedValue(refused)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(general()).toMatchObject({ unreadOnly: false, dimRead: true })
+  })
+
+  it("does so also if the app was ended before it was sent once more", async () => {
+    await launch("me")
+    app.general.setGeneralSetting("unreadOnly", true)
+    serverLog = [createRow(101, "general", { unreadOnly: false })]
+    await catchUp()
+    requests.update.mockRejectedValue(new Error("fetch failed: offline"))
+    await vi.advanceTimersByTimeAsync(1500)
+    requests.update.mockRejectedValue(refused)
+    await launch("me")
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(general().unreadOnly).toBe(false)
+  })
+
   it("does not give way to what was set before it", async () => {
     await launch("me")
     await log(101, "general", { unreadOnly: false })

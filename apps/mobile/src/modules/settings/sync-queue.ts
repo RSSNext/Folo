@@ -201,6 +201,8 @@ export interface SettingSyncQueueItem<T extends SettingSyncTab = SettingSyncTab>
   isSignedOut?: boolean
   /** Spotlight rules that go behind those of the account, whatever these are by then */
   isAdded?: boolean
+  /** The highest sync id that was known when it was made */
+  madeAfter?: number
   /** It was sent before, so the server may have it although it did not answer */
   firstTry?: FirstTry
 }
@@ -268,6 +270,10 @@ const getUnlogged = ({ tab, payload, isAdded }: SettingSyncQueueItem, rows: TabR
   )
   return rest.length < entries.length ? Object.fromEntries(rest) : null
 }
+
+/** Rows of the change log behind this one came after the change was made. */
+const getKnownSyncId = ({ madeAfter, firstTry }: SettingSyncQueueItem) =>
+  madeAfter ?? firstTry?.after ?? 0
 
 const BASE_RETRY_DELAY_MS = 1000
 const MAX_RETRY_DELAY_MS = 60_000
@@ -557,6 +563,7 @@ class SettingSyncQueue {
       tab,
       payload,
       date: now,
+      madeAfter: transactionQueue.getHighestSyncId(),
       ...(!currentUserId && { isSignedOut: true }),
     })
 
@@ -663,14 +670,12 @@ class SettingSyncQueue {
   private async findAnswers(): Promise<"asked" | "retry" | "pause"> {
     const getUnanswered = () =>
       this.queue.filter(({ firstTry }) => firstTry && isLongAgo(firstTry))
-    const firstTries = getUnanswered().map(({ firstTry }) => firstTry!)
-    if (firstTries.length === 0) return "asked"
+    const knownIds = getUnanswered().map((item) => getKnownSyncId(item))
+    if (knownIds.length === 0) return "asked"
 
     let actions: SyncAction[] | null
     try {
-      actions = await transactionQueue.fetchChangeLog(
-        Math.min(...firstTries.map(({ after }) => after)),
-      )
+      actions = await transactionQueue.fetchChangeLog(Math.min(...knownIds))
     } catch (error) {
       const decision = classifyTransactionError(error)
       // The server has no change log
@@ -766,11 +771,11 @@ class SettingSyncQueue {
 
       // The server refuses one of them for good, which must not hold up the others. It stays in
       // effect here: taking it back without a word would look like a mistake. But what others have
-      // set since it was sent was held off by it, and counts now.
+      // set since it was made was held off by it, and counts now.
       if (items.length === 1) {
         this.removeFromQueue(items)
         const latestRow = this.latestRows.get(remoteTab)
-        if (latestRow && latestRow.id > items[0]!.firstTry!.after) {
+        if (latestRow && latestRow.id > getKnownSyncId(items[0]!)) {
           this.applyRemoteTab(remoteTab, latestRow)
         }
         return true
