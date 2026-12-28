@@ -1119,6 +1119,34 @@ describe("desktop spotlight setting sync", () => {
         expect(getSpotlightSettings().spotlights).toEqual(rules.slice(1))
       })
 
+      test.each([
+        {
+          name: "has signed in",
+          confirm: () => {
+            whoamiMock.mockReturnValue({ id: "user-2" })
+            clearAccountInSession()
+            startSessionCheck().confirm("user-2")
+          },
+        },
+        {
+          name: "is signed in, which the page has only just learned",
+          confirm: () => {
+            invalidateSessionUser()
+            startSessionCheck().confirm("user-2")
+          },
+        },
+      ])("is not sent for somebody who $name while the log was asked", async ({ confirm }) => {
+        await lose(() => setGeneralSetting("unreadOnly", true))
+        askLog.mockImplementation(async (query) => {
+          confirm()
+          return answerLog(query)
+        })
+        await restart()
+        await wait(10_000)
+        expect(askLog).toHaveBeenCalled()
+        expect(sent()).toEqual([])
+      })
+
       test("is sent again if the log has another value of the same setting", async () => {
         await lose(
           () => setGeneralSetting("unreadOnly", true),

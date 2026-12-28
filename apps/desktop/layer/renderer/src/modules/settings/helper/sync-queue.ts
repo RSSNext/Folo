@@ -836,7 +836,9 @@ class SettingSyncQueue {
   /**
    * Versions before this one went by the clock. So rules could stay here alone that the account
    * never got, as after a refused session, which deleted what waited. Now it says what is newer, and
-   * they would be gone. Once, those that it lacks are added to its own.
+   * they would be gone, and so would changes of others. Once, those that it lacks are added to its
+   * own, and those that both have count as they are here. One that was deleted on either side is there
+   * again: nobody can tell it from a new one.
    */
   private addUnsentRulesOnce({ payload, updated }: RemoteTabState) {
     if (localStorage.getItem(RULES_ADDED_KEY)) return
@@ -847,12 +849,13 @@ class SettingSyncQueue {
     const local = getLocalSpotlightSnapshot()
     const remote = pickSpotlightPayloadFromRemoteAppearance(payload, updated)
     if ((local.updated ?? 0) <= remote.updated) return
-    const rules = remote.spotlights
+    const localRules = new Map(local.spotlights.map((rule) => [rule.id, rule]))
+    const rules = remote.spotlights.map((rule) => localRules.get(rule.id) ?? rule)
     const unsent = local.spotlights.filter(
       (rule) => !rules.some((other) => isSameRule(rule, other)),
     )
-    if (unsent.length === 0) return
     const spotlights = [...rules, ...unsent]
+    if (isEqual(spotlights, remote.spotlights)) return
     localSettingSetterMap.spotlight({ spotlights })
     this.enqueue("spotlight", { spotlights })
   }

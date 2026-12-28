@@ -446,6 +446,27 @@ describe("Spotlight rules that a version before this one has left here alone", (
     expect(sent()).toHaveLength(1)
   })
 
+  test("count as they are here if the account has them as they were before", async () => {
+    const edited = { ...rule("r1"), pattern: "better", enabled: false }
+    keep([edited])
+    const a = await openTab()
+    a.queue.applyRemoteSettings(remote(["r0", "r1"], "2026-12-27T00:00:00.000Z"))
+    const { spotlights } = JSON.parse(localStorage.getItem(getStorageNS("spotlight"))!)
+    expect(spotlights).toEqual([rule("r0"), edited])
+    await wait(5000)
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ spotlights: [rule("r0"), edited] }),
+    )
+  })
+
+  test("are not sent if the account has all of them as they are", async () => {
+    const a = await openTab()
+    a.queue.applyRemoteSettings(remote(["r2", "r1"], "2026-12-27T00:00:00.000Z"))
+    expect(a.getRules()).toEqual(["r2", "r1"])
+    await wait(5000)
+    expect(sent()).toEqual([])
+  })
+
   test("are added to newer settings of another kind, which say nothing of rules", async () => {
     const a = await openTab()
     const answer = remote(["r1"], "2026-12-29T00:00:00.000Z")
