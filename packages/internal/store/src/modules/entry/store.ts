@@ -12,6 +12,8 @@ import { apiMorph } from "../../morph/api"
 import { dbStoreMorph } from "../../morph/db-store"
 import { storeDbMorph } from "../../morph/store-db"
 import { getLocalDataOwner } from "../../sync/account"
+import type { ListUnderWay } from "../../sync/lists-under-way"
+import { noteReads, withListUnderWay } from "../../sync/lists-under-way"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
 import { rememberMoment } from "../../sync/server-clock"
 import { transactionQueue } from "../../sync/transaction-queue"
@@ -489,7 +491,11 @@ class EntryActions implements Hydratable, Resetable {
 }
 
 class EntrySyncServices {
-  async fetchEntries(props: FetchEntriesProps) {
+  fetchEntries(props: FetchEntriesProps) {
+    return withListUnderWay((list) => this.loadEntries(props, list))
+  }
+
+  private async loadEntries(props: FetchEntriesProps, list: ListUnderWay) {
     const {
       feedId,
       inboxId,
@@ -581,9 +587,12 @@ class EntrySyncServices {
         entry.readabilityContent = entryInDB.readabilityContent
         entry.readabilityUpdatedAt = entryInDB.readabilityUpdatedAt
       }
+      const readSince = list.reads.get(entry.id)
+      if (readSince !== undefined) entry.read = readSince
       // The starred page has every entry as read, too, as the server does not look it up there
-      if (isStarredPage || isAboutVisitor)
+      else if (isStarredPage || isAboutVisitor)
         entry.read = entryInDB?.read ?? getEntry(entry.id)?.read ?? entry.read
+      else noteReads([entry.id], !!entry.read, list)
     }
 
     await entryActions.upsertMany(entries)
@@ -606,6 +615,7 @@ class EntrySyncServices {
         entryIdsNotInCollections,
         // Only the first page can show that there are no more of them
         ...(hasAllStars && { completeView: view }),
+        list,
       })
     }
 

@@ -10,6 +10,7 @@ import type { Hydratable, Resetable } from "../../lib/base"
 import { createTransaction, createZustandStore } from "../../lib/helper"
 import { findEach } from "../../sync/find-each"
 import { createHeldRows } from "../../sync/held-rows"
+import { noteReads } from "../../sync/lists-under-way"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
 import { getServerNow } from "../../sync/server-clock"
 import {
@@ -815,6 +816,7 @@ class UnreadActions implements Hydratable, Resetable {
    * server. On the screen a mark of this device wins until the log has reached it.
    */
   async applyConfirmedReads(entryIds: string[], read: boolean) {
+    noteReads(entryIds, read)
     const shownIds = entryIds.filter((entryId) => !heldReads.hold(entryId, read))
     if (shownIds.length > 0) {
       entryActions.markEntryReadStatusInSession({ entryIds: shownIds, read })

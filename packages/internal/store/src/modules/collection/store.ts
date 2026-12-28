@@ -7,6 +7,8 @@ import type { Hydratable, Resetable } from "../../lib/base"
 import { createTransaction, createZustandStore } from "../../lib/helper"
 import { findEach } from "../../sync/find-each"
 import { createHeldRows } from "../../sync/held-rows"
+import type { ListUnderWay } from "../../sync/lists-under-way"
+import { noteStars } from "../../sync/lists-under-way"
 import { collectionOverlayKey, isCollectionOverlayKey } from "../../sync/overlay-keys"
 import type { TransactionPersistContext } from "../../sync/transaction-queue"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
@@ -233,17 +235,19 @@ class CollectionActions implements Hydratable, Resetable {
 
   /**
    * Apply a server snapshot of collections while keeping local stars and unstars that the
-   * server has not acknowledged yet.
+   * server has not acknowledged yet, and what the device has learned since it was asked for.
    */
   async reconcileFromRemote({
     collections,
     entryIdsNotInCollections,
     completeView,
+    list,
   }: {
     collections: CollectionSchema[]
     entryIdsNotInCollections: string[]
     /** These are all stars of this view. What else has one there has lost it */
     completeView?: FeedViewType
+    list?: ListUnderWay
   }) {
     const { pendingStarIds, pendingUnstars } = getPendingCollectionChanges()
     const starredIds = new Set(collections.map(({ entryId }) => entryId))
@@ -255,9 +259,15 @@ class CollectionActions implements Hydratable, Resetable {
             .map(({ entryId }) => entryId)
             .filter((entryId) => !starredIds.has(entryId))
 
-    await this.upsertMany(collections.filter(({ entryId }) => !pendingUnstars.has(entryId)))
+    const unstarredIds = [...entryIdsNotInCollections, ...lostIds]
+    const isAsListed = (entryId: string) => !list?.stars.has(entryId)
+    if (list) noteStars([...starredIds, ...unstarredIds].filter(isAsListed), list)
+
+    await this.upsertMany(
+      collections.filter(({ entryId }) => isAsListed(entryId) && !pendingUnstars.has(entryId)),
+    )
     await this.delete(
-      [...entryIdsNotInCollections, ...lostIds].filter((entryId) => !pendingStarIds.has(entryId)),
+      unstarredIds.filter((entryId) => isAsListed(entryId) && !pendingStarIds.has(entryId)),
     )
   }
 
@@ -273,6 +283,7 @@ class CollectionActions implements Hydratable, Resetable {
    * is on the server. On the screen a change of this device wins until the log has reached it.
    */
   async applyConfirmedStar(entryId: string, collection: CollectionSchema | null) {
+    noteStars([entryId])
     if (!heldStars.hold(entryId, collection)) {
       if (collection) this.upsertManyInSession([collection])
       else this.deleteInSession(entryId)

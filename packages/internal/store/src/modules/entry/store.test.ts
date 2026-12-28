@@ -5,9 +5,10 @@ import { apiContext } from "../../context"
 import { clearAccountInSession, startSessionCheck } from "../../sync/account"
 import { trackServerTime } from "../../sync/server-clock"
 import type { FollowAPI } from "../../types"
-import { useCollectionStore } from "../collection/store"
+import { collectionActions, useCollectionStore } from "../collection/store"
 import { useFeedStore } from "../feed/store"
 import { subscriptionActions } from "../subscription/store"
+import { unreadActions } from "../unread/store"
 import { useUserStore } from "../user/store"
 import { entrySyncServices, useEntryStore } from "./store"
 
@@ -38,6 +39,7 @@ vi.mock("@follow/database/services/entry", () => ({
   EntryService: {
     getEntryMany: entryGetManyMock,
     getEntriesToHydrate: vi.fn(),
+    patchMany: vi.fn(async () => {}),
     upsertMany: entryUpsertManyMock,
   },
 }))
@@ -483,6 +485,123 @@ describe("entrySyncServices.fetchEntries", () => {
         ["entry-1", Articles],
         ["entry-2", Videos],
       ])
+    })
+  })
+
+  describe("that takes long", () => {
+    const { Articles } = FeedViewType
+    /** Asks for a list, and gives the way to answer it. */
+    const ask = (options: object = {}) => {
+      let answer!: (value: object) => void
+      listEntriesMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      const loaded = entrySyncServices.fetchEntries({ view: Articles, ...options })
+      return async (...entries: { index: number; read?: boolean; isStarred?: boolean }[]) => {
+        const data = entries.map(({ index, read = false, isStarred = false }) => {
+          const { collections, ...item } = createCollectionResponseItem(index)
+          return { ...item, read, from: ["feed"], ...(isStarred && { collections }) }
+        })
+        answer({ data })
+        await loaded
+      }
+    }
+    const star = (index: number) => ({
+      entryId: `entry-${index}`,
+      feedId: "feed-1",
+      view: Articles,
+      createdAt: "2026-03-01T00:00:00.000Z",
+    })
+    const isRead = (index: number) => useEntryStore.getState().data[`entry-${index}`]?.read
+    const getStars = () => Object.keys(useCollectionStore.getState().collections).sort()
+
+    it("does not undo what the change log has said since", async () => {
+      await ask()({ index: 1 }, { index: 2, read: true }, { index: 4, isStarred: true })
+      const answer = ask()
+      await unreadActions.applyConfirmedReads(["entry-1"], true)
+      await unreadActions.applyConfirmedReads(["entry-2"], false)
+      await collectionActions.applyConfirmedStar("entry-3", star(3))
+      await collectionActions.applyConfirmedStar("entry-4", null)
+      collectionDeleteManyMock.mockClear()
+      collectionUpsertManyMock.mockClear()
+
+      await answer(
+        { index: 1 },
+        { index: 2, read: true },
+        { index: 3 },
+        { index: 4, isStarred: true },
+      )
+      expect([isRead(1), isRead(2)]).toEqual([true, false])
+      expect(getStars()).toEqual(["entry-3"])
+      // Nor in the database, as no row will come to mend it
+      expect(entryUpsertManyMock.mock.lastCall![0]).toMatchObject([
+        { id: "entry-1", read: true },
+        { id: "entry-2", read: false },
+        { id: "entry-3", read: false },
+        { id: "entry-4", read: false },
+      ])
+      expect(collectionDeleteManyMock).not.toHaveBeenCalled()
+      expect(collectionUpsertManyMock.mock.calls.flat(2)).toEqual([])
+    })
+
+    it("does not undo it either if it changed nothing here, as after an own change", async () => {
+      await ask()({ index: 1, read: true }, { index: 2, isStarred: true })
+      const answer = ask()
+      await unreadActions.applyConfirmedReads(["entry-1"], true)
+      await collectionActions.applyConfirmedStar("entry-2", star(2))
+      await answer({ index: 1 }, { index: 2 })
+      expect(isRead(1)).toBe(true)
+      expect(getStars()).toEqual(["entry-2"])
+    })
+
+    it("does not undo it for an entry that only this list has", async () => {
+      const answer = ask()
+      await unreadActions.applyConfirmedReads(["entry-1"], true)
+      await answer({ index: 1 })
+      expect(isRead(1)).toBe(true)
+    })
+
+    it("counts for everything else, also of the same entry", async () => {
+      await unreadActions.applyConfirmedReads(["entry-2"], true)
+      const answer = ask()
+      await unreadActions.applyConfirmedReads(["entry-1"], true)
+      await collectionActions.applyConfirmedStar("entry-2", star(2))
+      await answer({ index: 1, isStarred: true }, { index: 2 })
+      expect([isRead(1), isRead(2)]).toEqual([true, false])
+      expect(getStars()).toEqual(["entry-1", "entry-2"])
+    })
+
+    it("does not take away stars on the page of all of them that have come since", async () => {
+      await collectionActions.applyConfirmedStar("entry-1", star(1))
+      const answer = ask({ isCollection: true })
+      await collectionActions.applyConfirmedStar("entry-2", star(2))
+      await answer()
+      expect(getStars()).toEqual(["entry-2"])
+    })
+
+    it("does not undo what a list has said that was asked for later", async () => {
+      const answerFirst = ask()
+      const answerSecond = ask({ feedId: "feed-1" })
+      await answerSecond({ index: 1, read: true }, { index: 2, isStarred: true }, { index: 3 })
+      await answerFirst({ index: 1 }, { index: 2 }, { index: 3, isStarred: true })
+      expect([isRead(1), isRead(2)]).toEqual([true, false])
+      expect(getStars()).toEqual(["entry-2"])
+
+      // The other way round the last one counts
+      const answerThird = ask()
+      const answerFourth = ask({ feedId: "feed-1" })
+      await answerThird({ index: 1 }, { index: 2 })
+      await answerFourth({ index: 1, read: true }, { index: 2, isStarred: true })
+      expect(isRead(1)).toBe(true)
+      expect(getStars()).toEqual(["entry-2"])
+    })
+
+    it("counts as well after a page of stars, which does not know what is read", async () => {
+      await ask()({ index: 1 })
+      const answerFirst = ask()
+      const answerStars = ask({ isCollection: true })
+      await answerStars({ index: 1, read: true, isStarred: true })
+      await answerFirst({ index: 1, read: true })
+      expect(isRead(1)).toBe(true)
+      expect(getStars()).toEqual(["entry-1"])
     })
   })
 
