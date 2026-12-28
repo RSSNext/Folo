@@ -41,7 +41,7 @@ const renderMarkdownComponent = async (element: React.ReactNode) => {
   return { container, root }
 }
 
-describe("markdown spotlight rendering", () => {
+describe("markdown rendering", () => {
   let root: Root | null = null
   let container: HTMLElement | null = null
 
@@ -80,5 +80,26 @@ describe("markdown spotlight rendering", () => {
     ))
 
     expect(container?.querySelector('[data-spotlight-rule-id="rule-1"]')?.textContent).toBe("alpha")
+  })
+
+  test.each([
+    { name: "long", more: "One line\n".repeat(600) },
+    { name: "deep", more: `${"> ".repeat(12)}A quote` },
+  ])("shows a text of an entry as it is written that is too $name", async ({ more }) => {
+    const text = `### One <b>line</b>\nand **another**\n\n${more}`
+    ;({ container, root } = await renderMarkdownComponent(<Markdown isFromEntry>{text}</Markdown>))
+
+    expect(container?.querySelector("p")?.textContent).toBe("### One <b>line</b>\nand **another**")
+    expect(container?.querySelector("h3, b, strong, blockquote")).toBeNull()
+  })
+
+  test("draws other texts of an entry, and any length of what does not come with one", async () => {
+    const text = `### One line\n\n${"and **another**\n".repeat(400)}`
+    ;({ container, root } = await renderMarkdownComponent(<Markdown>{text}</Markdown>))
+    expect(container?.querySelectorAll("strong")).toHaveLength(400)
+
+    await act(async () => root?.render(<Markdown isFromEntry>{text.slice(0, 300)}</Markdown>))
+    expect(container?.querySelector("h3")?.textContent).toBe("One line")
+    expect(container?.querySelector("strong")?.textContent).toBe("another")
   })
 })

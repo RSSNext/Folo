@@ -72,7 +72,7 @@ export function EntryContentMarkdownRenderer({
     <MarkdownImageRecordContext.Provider value={images}>
       <MarkdownRenderActionContext value={actions}>
         <EntryInfoContext value={useMemo(() => ({ feedId, entryId }), [feedId, entryId])}>
-          <Markdown {...props} spotlightRules={spotlightRules}>
+          <Markdown {...props} isFromEntry spotlightRules={spotlightRules}>
             {children ?? ""}
           </Markdown>
         </EntryInfoContext>

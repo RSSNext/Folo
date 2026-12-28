@@ -251,7 +251,11 @@ export const AISummaryCardBase: React.FC<AISummaryCardBaseProps> = ({
         {isLoading ? (
           loadingComponent || <DefaultLoadingState />
         ) : hasContent ? (
-          <Markdown className="prose-sm max-w-none prose-p:m-0" spotlightRules={spotlightRules}>
+          <Markdown
+            isFromEntry
+            className="prose-sm max-w-none prose-p:m-0"
+            spotlightRules={spotlightRules}
+          >
             {String(content)}
           </Markdown>
         ) : shouldSuggestUpgrade ? (
