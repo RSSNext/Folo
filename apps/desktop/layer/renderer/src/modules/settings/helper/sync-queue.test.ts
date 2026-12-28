@@ -1,6 +1,15 @@
 import type { AIShortcut } from "@follow/shared/settings/interface"
+import { syncApiContext } from "@follow/store/context"
+import {
+  clearAccountInSession,
+  invalidateSessionUser,
+  startSessionCheck,
+} from "@follow/store/sync/account"
 import { getSyncModelHandler } from "@follow/store/sync/model-registry"
-import type { SyncAction } from "@follow/store/sync/types"
+import type { SyncEngineHandle } from "@follow/store/sync/sync-status"
+import { registerSyncEngine } from "@follow/store/sync/sync-status"
+import { transactionQueue } from "@follow/store/sync/transaction-queue"
+import type { SyncAction, SyncAPI } from "@follow/store/sync/types"
 import { getStorageNS } from "@follow/utils/ns"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
@@ -117,6 +126,13 @@ const addServerShortcuts = () => {
   return getAISettings().shortcuts
 }
 
+/** Ends the app without a word, as a crash does. What it was about to do is not done any more. */
+const endApp = () => {
+  vi.clearAllTimers()
+  settingSyncQueue.teardown()
+  Object.assign(settingSyncQueue, { chain: Promise.resolve(), flushScheduled: false })
+}
+
 describe("desktop spotlight setting sync", () => {
   beforeEach(() => {
     const eventTarget = new EventTarget()
@@ -158,13 +174,14 @@ describe("desktop spotlight setting sync", () => {
     initializeDefaultSpotlightSettings()
     localStorage.clear()
     markLocalSettingsUploaded()
+    clearAccountInSession()
+    startSessionCheck().confirm("user-1")
   })
 
   afterEach(() => {
+    endApp()
     vi.useRealTimers()
     vi.clearAllMocks()
-    settingSyncQueue.teardown()
-    settingSyncQueue.queue = []
     setServerConfigs(null)
     localStorage.clear()
     initializeDefaultUISettings()
@@ -220,11 +237,7 @@ describe("desktop spotlight setting sync", () => {
   test("a logged tab does not override a local change that is still waiting to be sent", async () => {
     const handler = getSyncModelHandler("setting")!
     setGeneralSetting("actionLanguage", "ja")
-    settingSyncQueue.queue.push({
-      tab: "general",
-      payload: { actionLanguage: "ja" },
-      date: Date.now(),
-    })
+    settingSyncQueue.enqueue("general", { actionLanguage: "ja" })
 
     await handler.apply(
       settingAction("general", {
@@ -242,6 +255,8 @@ describe("desktop spotlight setting sync", () => {
     settingsPrefetchMock.mockRejectedValue(new FollowAPIError("unprocessable", 422))
 
     await expect(handler.bootstrap?.()).rejects.toThrow("unprocessable")
+    whoamiMock.mockReturnValueOnce(null)
+    await expect(handler.bootstrap?.()).rejects.toThrow("Nobody is signed in")
     // The launch path keeps swallowing the error, as before.
     await expect(settingSyncQueue.syncLocal()).resolves.toBeUndefined()
     queryClient.removeQueries({ queryKey: ["settings"] })
@@ -502,36 +517,6 @@ describe("desktop spotlight setting sync", () => {
     expect(settingSyncQueue.queue).toEqual([])
   })
 
-  test("an older row of the log does not undo an answered change after a restart", async () => {
-    vi.useFakeTimers({ now: Date.parse("2030-04-14T12:00:00.000Z") })
-    const handler = getSyncModelHandler("setting")!
-    const rules = [createRule(), { ...createRule(), id: "rule-2", pattern: "beta" }]
-    await settingSyncQueue.init()
-    setGeneralSetting("actionLanguage", "ja")
-    setSpotlightSetting("spotlights", rules)
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(settingSyncQueue.queue).toEqual([])
-    // What tells which one is older is kept with the settings, so the next start has it as well
-    for (const key of ["general", "spotlight"]) {
-      expect(JSON.parse(localStorage.getItem(getStorageNS(key))!)).toMatchObject({
-        updated: Date.parse("2030-04-14T12:00:00.000Z"),
-      })
-    }
-    settingSyncQueue.teardown()
-    await settingSyncQueue.init()
-
-    const updatedAt = "2030-04-14T11:59:59.000Z"
-    await handler.apply(settingAction("general", { payload: { actionLanguage: "en" }, updatedAt }))
-    await handler.apply(
-      settingAction("appearance", {
-        payload: { spotlights: rules.slice(0, 1), spotlightsUpdated: Date.parse(updatedAt) },
-        updatedAt,
-      }),
-    )
-    expect(getGeneralSettings().actionLanguage).toBe("ja")
-    expect(getSpotlightSettings().spotlights).toEqual(rules)
-  })
-
   test("newer settings from the account replace the local ones except the device-local ones", () => {
     setGeneralSetting("actionLanguage", "ja")
     setGeneralSetting("language", "ja")
@@ -574,7 +559,8 @@ describe("desktop spotlight setting sync", () => {
       },
     })
 
-    expect(getGeneralSettings()).toMatchObject({ actionLanguage: "zh-CN", unreadOnly: false })
+    // Only what was changed here keeps the account's out
+    expect(getGeneralSettings()).toMatchObject({ actionLanguage: "zh-CN", unreadOnly: true })
     expect(getAISettings().personalizePrompt).toBe("Call me Captain.")
 
     await vi.advanceTimersByTimeAsync(1000)
@@ -688,5 +674,368 @@ describe("desktop spotlight setting sync", () => {
     await settingSyncQueue.replaceRemoteIfEmpty()
 
     expect(settingsUpdateMock).not.toHaveBeenCalled()
+  })
+
+  describe("a change", () => {
+    const QUEUE_KEY = getStorageNS("setting_sync_queue")
+    const ANSWERED_KEY = getStorageNS("setting_sync_answered")
+    const offline = new TypeError("Failed to fetch")
+    const refused = new FollowAPIError("invalid", 400)
+    const rules = [createRule(), { ...createRule(), id: "rule-2", pattern: "beta" }]
+
+    /** The change log of the server, and how far the app is in it. */
+    let log: SyncAction[] = []
+    let cursor = 100
+    const askLog = vi.fn<SyncAPI["delta"]>()
+    const answerLog: SyncAPI["delta"] = async ({ lastSyncId }) => {
+      const actions = log.filter(({ id }) => id > lastSyncId)
+      const data = { actions, lastSyncId: actions.at(-1)?.id ?? lastSyncId, hasMore: false }
+      return { code: 0, data: { ...data, reset: false } }
+    }
+    const row = (id: number, tab: string, payload: object): SyncAction => ({
+      // Whatever the clocks say, the id tells which one is newer
+      ...settingAction(tab, { payload, updatedAt: "2020-01-01T00:00:00.000Z" }),
+      id,
+    })
+    /** Stands in for the sync engine. */
+    const catchUp = async () => {
+      for (const action of log.filter(({ id }) => id > cursor)) {
+        await settingSyncQueue.applyRemoteChange(action)
+        cursor = action.id
+      }
+      transactionQueue.markSynced(cursor)
+      return true
+    }
+    /** Other devices change something, and the log brings it. */
+    const bring = async (...rows: SyncAction[]) => {
+      log.push(...rows)
+      await catchUp()
+    }
+    const sent = () => settingsUpdateMock.mock.calls.map(([body]) => body as object)
+    const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+    const restart = async () => {
+      endApp()
+      transactionQueue.clearInSession()
+      transactionQueue.markSynced(cursor)
+      await settingSyncQueue.init()
+    }
+
+    beforeEach(async () => {
+      vi.useFakeTimers()
+      log = []
+      cursor = 100
+      askLog.mockReset().mockImplementation(answerLog)
+      syncApiContext.provide({ delta: askLog, state: vi.fn() })
+      registerSyncEngine({
+        catchUp,
+        whenApplied: async () => {},
+      } as unknown as SyncEngineHandle)
+      settingsUpdateMock.mockReset().mockResolvedValue({ code: 0 })
+      await restart()
+      return () => {
+        registerSyncEngine(null)
+        transactionQueue.clearInSession()
+      }
+    })
+
+    test("is sent after a crash, however often the app is started before", async () => {
+      settingsUpdateMock.mockRejectedValue(offline)
+      setGeneralSetting("unreadOnly", true)
+      await restart()
+      await restart()
+      settingsUpdateMock.mockReset().mockResolvedValue({ code: 0 })
+      await wait(5000)
+      expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+
+      await restart()
+      await wait(5000)
+      expect(sent()).toHaveLength(1)
+      expect(localStorage.getItem(QUEUE_KEY)).toBeNull()
+    })
+
+    test("is all that is kept of the ones before it of the same setting", async () => {
+      settingsUpdateMock.mockRejectedValue(offline)
+      setGeneralSetting("dimRead", true)
+      for (const pattern of ["b", "be", "beta"]) {
+        setSpotlightSetting("spotlights", [{ ...createRule(), pattern }])
+      }
+      const { queue } = JSON.parse(localStorage.getItem(QUEUE_KEY)!)
+      expect(queue.map(({ payload }: { payload: object }) => payload)).toEqual([
+        { dimRead: true },
+        { spotlights: [{ ...createRule(), pattern: "beta" }] },
+      ])
+    })
+
+    test("is kept when it cannot be written down, and sent all the same", async () => {
+      const failing = vi.spyOn(localStorage, "setItem").mockImplementation((key) => {
+        if (key === QUEUE_KEY || key === ANSWERED_KEY) throw new Error("the quota is exceeded")
+      })
+      settingsUpdateMock.mockResolvedValue({ code: 0, lastSyncId: 101 })
+      settingSyncQueue.enqueue("general", { unreadOnly: true })
+      await wait(1500)
+      failing.mockRestore()
+      expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+      expect(settingSyncQueue.queue).toEqual([])
+    })
+
+    test("does not take those of another browser tab away, nor send them again", async () => {
+      settingsUpdateMock.mockRejectedValue(offline)
+      setGeneralSetting("unreadOnly", true)
+      const stored = JSON.parse(localStorage.getItem(QUEUE_KEY)!)
+      const other = { id: "other", tab: "general", payload: { dimRead: true }, date: 1 }
+      localStorage.setItem(
+        QUEUE_KEY,
+        JSON.stringify({ ...stored, queue: [...stored.queue, other] }),
+      )
+
+      settingsUpdateMock.mockReset().mockResolvedValue({ code: 0 })
+      await wait(5000)
+      expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+      expect(JSON.parse(localStorage.getItem(QUEUE_KEY)!).queue).toEqual([other])
+
+      // Once that one is closed, whoever is started next takes it over
+      await restart()
+      await wait(5000)
+      expect(sent().at(-1)).toEqual({ tab: "general", dimRead: true })
+      expect(localStorage.getItem(QUEUE_KEY)).toBeNull()
+    })
+
+    test("of another account is not sent for the one that is signed in now", async () => {
+      settingsUpdateMock.mockRejectedValue(offline)
+      setGeneralSetting("unreadOnly", true)
+      whoamiMock.mockReturnValue({ id: "user-2" })
+      localStorage.setItem(getStorageNS("setting_sync_local_first_user-2"), "1")
+      clearAccountInSession()
+      startSessionCheck().confirm("user-2")
+      await restart()
+      await wait(5000)
+      expect(sent()).toEqual([])
+      expect(localStorage.getItem(QUEUE_KEY)).toBeNull()
+    })
+
+    test("is sent with what it changes alone, as the rest may be newer on the server", async () => {
+      setGeneralSetting("unreadOnly", true)
+      setSpotlightSetting("spotlights", rules)
+      await wait(5000)
+      expect(sent()).toEqual([
+        { tab: "general", unreadOnly: true },
+        { tab: "appearance", spotlights: rules, spotlightsUpdated: expect.any(Number) },
+      ])
+      expect(settingsPrefetchMock).not.toHaveBeenCalled()
+    })
+
+    test("waits until it is known whose session it is when the server refuses that", async () => {
+      settingsUpdateMock.mockRejectedValue(new FollowAPIError("Unauthorized", 401))
+      setGeneralSetting("unreadOnly", true)
+      await wait(5000)
+      expect(settingSyncQueue.queue).toHaveLength(1)
+
+      settingsUpdateMock.mockReset().mockResolvedValue({ code: 0 })
+      invalidateSessionUser()
+      startSessionCheck().confirm(null)
+      await wait(5000)
+      expect(sent()).toEqual([])
+      startSessionCheck().confirm("user-1")
+      await wait(5000)
+      expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+    })
+
+    test("that is refused stays here, is not sent again and holds nothing up", async () => {
+      settingsUpdateMock.mockImplementation(async (body: object) => {
+        if ("actionLanguage" in body) throw refused
+        return { code: 0 }
+      })
+      setGeneralSetting("actionLanguage", "xx")
+      setGeneralSetting("unreadOnly", true)
+      await wait(120_000)
+      expect(sent()).toEqual([
+        { tab: "general", actionLanguage: "xx", unreadOnly: true },
+        { tab: "general", actionLanguage: "xx" },
+        { tab: "general", unreadOnly: true },
+      ])
+      expect(getGeneralSettings()).toMatchObject({ actionLanguage: "xx", unreadOnly: true })
+
+      await bring(row(101, "general", { dimRead: true }))
+      expect(getGeneralSettings()).toMatchObject({ actionLanguage: "xx", dimRead: true })
+    })
+
+    test("that is refused gives way to what others have set since", async () => {
+      let refuse!: (error: unknown) => void
+      settingsUpdateMock.mockImplementationOnce(
+        () => new Promise((_, reject) => (refuse = reject)),
+      )
+      setGeneralSetting("actionLanguage", "xx")
+      await wait(1500)
+      await bring(row(101, "general", { actionLanguage: "ja" }))
+      expect(getGeneralSettings().actionLanguage).toBe("xx")
+      refuse(refused)
+      await wait(1500)
+      expect(getGeneralSettings().actionLanguage).toBe("ja")
+    })
+
+    describe("and those of other devices", () => {
+      test("count by their place in the log, however fast the clock of this one is", async () => {
+        settingsUpdateMock.mockResolvedValue({ code: 0, lastSyncId: 101 })
+        setGeneralSetting("unreadOnly", true)
+        await wait(5000)
+        await bring(
+          row(101, "general", { unreadOnly: true }),
+          row(102, "general", { unreadOnly: false }),
+        )
+        expect(getGeneralSettings().unreadOnly).toBe(false)
+      })
+
+      test("arrive although a setting of the device was changed after them", async () => {
+        setGeneralSetting("language", "ja")
+        await bring(row(101, "general", { unreadOnly: true }))
+        expect(getGeneralSettings()).toMatchObject({ language: "ja", unreadOnly: true })
+      })
+
+      test("wait for an own change of the same setting, and only for that", async () => {
+        settingsUpdateMock.mockRejectedValue(offline)
+        setGeneralSetting("unreadOnly", true)
+        await bring(row(101, "general", { unreadOnly: false, dimRead: true }))
+        expect(getGeneralSettings()).toMatchObject({ unreadOnly: true, dimRead: true })
+      })
+
+      test("count when the log brought them before the answer to an older own change", async () => {
+        let answer!: (value: object) => void
+        settingsUpdateMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+        setGeneralSetting("unreadOnly", true)
+        await wait(1500)
+        await bring(
+          row(101, "general", { unreadOnly: true }),
+          row(102, "general", { unreadOnly: false }),
+        )
+        expect(getGeneralSettings().unreadOnly).toBe(true)
+        answer({ code: 0, lastSyncId: 101 })
+        await wait(100)
+        expect(getGeneralSettings().unreadOnly).toBe(false)
+      })
+
+      test.each([
+        { name: "", again: async () => {} },
+        { name: " after a restart", again: restart },
+      ])("do not undo it$name when they are older", async ({ again }) => {
+        settingsUpdateMock.mockResolvedValue({ code: 0, lastSyncId: 102 })
+        setGeneralSetting("unreadOnly", true)
+        setSpotlightSetting("spotlights", rules)
+        await wait(5000)
+        await again()
+
+        await bring(
+          row(101, "general", { unreadOnly: false, dimRead: true }),
+          { ...row(101, "appearance", { spotlights: rules.slice(0, 1) }) },
+        )
+        expect(getGeneralSettings()).toMatchObject({ unreadOnly: true, dimRead: true })
+        await settingSyncQueue.applyRemoteChange(
+          row(101, "appearance", { spotlights: rules.slice(0, 1) }),
+        )
+        expect(getSpotlightSettings().spotlights).toEqual(rules)
+
+        await bring(
+          row(102, "general", { unreadOnly: true }),
+          row(103, "appearance", { spotlights: [] }),
+        )
+        expect(getSpotlightSettings().spotlights).toEqual([])
+        expect(localStorage.getItem(ANSWERED_KEY)).toBeNull()
+      })
+
+      test("do not undo it either when all settings are loaded that are from before it", async () => {
+        settingsUpdateMock.mockResolvedValue({ code: 0, lastSyncId: 102 })
+        let answer!: (value: object) => void
+        settingsPrefetchMock.mockImplementationOnce(
+          () => new Promise((resolve) => (answer = resolve)),
+        )
+        const loaded = settingSyncQueue.syncLocal()
+        setGeneralSetting("unreadOnly", true)
+        await wait(5000)
+        answer({
+          code: 0,
+          settings: { general: { unreadOnly: false, dimRead: true } },
+          updated: { general: "2030-01-01T00:00:00.000Z" },
+        })
+        await wait(100)
+        await loaded
+        expect(getGeneralSettings()).toMatchObject({ unreadOnly: true, dimRead: true })
+      })
+    })
+
+    describe("whose answer was lost", () => {
+      const lose = async (make: () => void, ...rows: SyncAction[]) => {
+        settingsUpdateMock.mockRejectedValue(offline)
+        make()
+        await wait(1500)
+        expect(sent()).toHaveLength(1)
+        log.push(...rows)
+        settingsUpdateMock.mockReset().mockResolvedValue({ code: 0, lastSyncId: 200 })
+      }
+
+      test("does not undo what others have set since", async () => {
+        await lose(
+          () => setGeneralSetting("unreadOnly", true),
+          row(101, "general", { unreadOnly: true }),
+          row(102, "general", { unreadOnly: false, dimRead: true }),
+        )
+        await restart()
+        await wait(5000)
+        expect(sent()).toEqual([])
+        expect(getGeneralSettings()).toMatchObject({ unreadOnly: false, dimRead: true })
+        expect(localStorage.getItem(QUEUE_KEY)).toBeNull()
+      })
+
+      test("does not bring back Spotlight rules that others have deleted since", async () => {
+        await lose(
+          () => setSpotlightSetting("spotlights", rules),
+          row(101, "appearance", { spotlights: rules }),
+          row(102, "appearance", { spotlights: rules.slice(1) }),
+        )
+        await restart()
+        await wait(5000)
+        expect(sent()).toEqual([])
+        expect(getSpotlightSettings().spotlights).toEqual(rules.slice(1))
+      })
+
+      test("is sent again if the log has another value of the same setting", async () => {
+        await lose(
+          () => setGeneralSetting("unreadOnly", true),
+          row(101, "general", { unreadOnly: false }),
+        )
+        await restart()
+        await wait(5000)
+        expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+      })
+
+      test("is sent again as far as the log does not have it", async () => {
+        await lose(
+          () => settingSyncQueue.enqueue("general", { unreadOnly: true, dimRead: true }),
+          row(101, "general", { unreadOnly: true }),
+        )
+        await restart()
+        await wait(5000)
+        expect(sent()).toEqual([{ tab: "general", dimRead: true }])
+      })
+
+      test("is sent again if nobody can tell, as with a tab that is logged without its content", async () => {
+        await lose(() => setAISetting("personalizePrompt", "Call me Captain."), {
+          ...settingAction("ai", { updatedAt: "2030-01-01T00:00:00.000Z" }),
+          id: 101,
+        })
+        await restart()
+        await wait(5000)
+        expect(sent()).toEqual([{ tab: "ai", personalizePrompt: "Call me Captain." }])
+      })
+
+      test("waits as long as the log does not answer", async () => {
+        await lose(() => setGeneralSetting("unreadOnly", true))
+        askLog.mockRejectedValue(new FollowAPIError("Internal error", 500))
+        await restart()
+        await wait(300_000)
+        expect(sent()).toEqual([])
+        askLog.mockReset().mockImplementation(answerLog)
+        await wait(65_000)
+        expect(sent()).toEqual([{ tab: "general", unreadOnly: true }])
+      })
+    })
   })
 })
