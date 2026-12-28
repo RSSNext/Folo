@@ -18,6 +18,7 @@ import type { FeedModel } from "../feed/types"
 import { useListStore } from "../list/store"
 import type { ListModel } from "../list/types"
 import { unreadActions, unreadSyncService, useUnreadStore } from "../unread/store"
+import { useUserStore } from "../user/store"
 import { getSortedGroupedSubscriptionSelector, getSubscriptionByFeedId } from "./getter"
 import { subscriptionActions, subscriptionSyncService, useSubscriptionStore } from "./store"
 import type { SubscriptionForm, SubscriptionModel } from "./types"
@@ -191,6 +192,55 @@ describe("subscriptionSyncService", () => {
       title: "Renamed",
     })
     expect(useSubscriptionStore.getState().feedIdByView[FeedViewType.Articles].has("a")).toBe(true)
+  })
+
+  describe("when all that is followed is loaded", () => {
+    const get = vi.fn()
+    const rowOf = (feedId: string, userId?: string) => ({
+      ...createSubscription(feedId, FeedViewType.Articles, null),
+      userId,
+      feeds: { id: feedId, url: `https://example.com/${feedId}.xml` },
+    })
+    const load = () => subscriptionSyncService.fetch()
+    const getFollowed = () => Object.keys(useSubscriptionStore.getState().data).sort()
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      get.mockReset()
+      apiContext.provide({ subscriptions: { get } } as unknown as FollowAPI)
+      useUserStore.setState({ whoami: { id: "user" } as never })
+      seed([createSubscription("a", FeedViewType.Articles, null)])
+      return () => useUserStore.setState({ whoami: null })
+    })
+
+    test("does not take what a visitor sees for that of the account, and asks again", async () => {
+      // A request without the session gets the subscriptions of a demo account
+      get.mockResolvedValueOnce({ code: 0, data: [rowOf("demo", "somebody")] })
+      get.mockResolvedValueOnce({ code: 0, data: [rowOf("b", "user"), rowOf("inbox")] })
+      const loaded = load()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(getFollowed()).toEqual(["a"])
+      await vi.advanceTimersByTimeAsync(1000)
+      await loaded
+      expect(getFollowed()).toEqual(["b", "inbox"])
+      expect(getFeedByIdOrUrl({ id: "demo" })).toBeUndefined()
+    })
+
+    test("fails if that goes on", async () => {
+      get.mockResolvedValue({ code: 0, data: [rowOf("demo", "somebody")] })
+      const loaded = expect(load()).rejects.toThrow("another account")
+      await vi.advanceTimersByTimeAsync(10_000)
+      await loaded
+      expect(get).toHaveBeenCalledTimes(3)
+      expect(getFollowed()).toEqual(["a"])
+    })
+
+    test("takes it if nobody is signed in", async () => {
+      useUserStore.setState({ whoami: null })
+      get.mockResolvedValue({ code: 0, data: [rowOf("demo", "somebody")] })
+      await load()
+      expect(getFollowed()).toEqual(["demo"])
+    })
   })
 
   test("takes feeds out of their category when the category is null", async () => {

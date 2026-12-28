@@ -1,6 +1,7 @@
 import { FeedViewType } from "@follow/constants"
 import { SubscriptionService } from "@follow/database/services/subscription"
 import { tracker } from "@follow/tracker"
+import { sleep } from "@follow/utils/utils"
 import type { WithLastSyncId } from "@follow-app/client-sdk"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import { isEqual, omit } from "es-toolkit"
@@ -835,12 +836,27 @@ class SubscriptionActions implements Hydratable, Resetable {
   }
 }
 
-class SubscriptionSyncService {
-  async fetch(view?: FeedViewType) {
-    const { data } = await api().subscriptions.get({
-      view: view !== undefined ? view : undefined,
-    })
+/** How long to wait before each request for all subscriptions, if the last answer was not ours */
+const REQUEST_DELAYS_MS = [0, 500, 2000]
 
+class SubscriptionSyncService {
+  /**
+   * A request that comes without a session is not refused: the answer has what a visitor sees,
+   * which are the subscriptions of a demo account. That is so once the session has ended, and in
+   * the desktop app now and then while its cookie is replaced.
+   */
+  private async requestOwn(view?: FeedViewType) {
+    for (const delay of REQUEST_DELAYS_MS) {
+      if (delay > 0) await sleep(delay)
+      const { data } = await api().subscriptions.get({ view })
+      const userId = whoami()?.id
+      if (!userId || data.every((row) => !row.userId || row.userId === userId)) return data
+    }
+    throw new Error("The server answered with the subscriptions of another account")
+  }
+
+  async fetch(view?: FeedViewType) {
+    const data = await this.requestOwn(view)
     const { subscriptions, collections } = apiMorph.toSubscription(data)
 
     feedActions.upsertMany(collections.feeds)
