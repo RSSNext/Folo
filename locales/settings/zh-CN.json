@@ -638,6 +638,8 @@
   "integration.use_browser_fetch.label": "使用浏览器发送请求",
   "integration.zotero.enable.description": "显示「保存到 Zotero」按钮（如果可用）。",
   "integration.zotero.enable.label": "启用",
+  "integration.zotero.saveArticle.description": "保存网页时，将文章正文和图片链接一并发送到 Zotero。",
+  "integration.zotero.saveArticle.label": "将正文保存为笔记",
   "integration.zotero.title": "Zotero",
   "integration.zotero.token.description": "Zotero API 密钥，你可以在此获取：",
   "integration.zotero.token.label": "Zotero API 密钥",

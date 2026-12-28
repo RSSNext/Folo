@@ -37,6 +37,8 @@ import {
 import { notionLocalClient } from "~/modules/integration/notion-local"
 import { useNotionStatus } from "~/modules/integration/notion-status"
 import { NotionIcon } from "~/modules/integration/NotionIcon"
+import type { ZoteroWriteResponse } from "~/modules/integration/zotero"
+import { buildZoteroItems, getZoteroSaveStatus } from "~/modules/integration/zotero"
 
 import { useRegisterCommandEffect } from "../hooks/use-register-command"
 import { defineFollowCommand } from "../registry/command"
@@ -645,39 +647,6 @@ const useRegisterZoteroCommands = () => {
   const zoteroToken = useIntegrationSettingKey("zoteroToken")
   const zoterAvailable = enableZotero && !!zoteroUserID && !!zoteroToken
 
-  // GET https://api.zotero.org/items/new?itemType=webpage
-  const buildZoteroWebpageRequestBody = (entry: EntryModel) => {
-    // Zotero API only support ISO 8601 format and without millisecond
-    const accessDate = `${entry.insertedAt.toISOString().slice(0, 19)}Z`
-    // should return an array, because this API endpoint also support multi-item upload
-    return [
-      {
-        itemType: "webpage",
-        title: entry.title || "",
-        creators: [
-          {
-            creatorType: "author",
-            firstName: entry.author || "",
-            lastName: "",
-          },
-        ],
-        abstractNote: entry.description || "",
-        websiteTitle: entry.title || "",
-        websiteType: "",
-        date: entry.publishedAt || "",
-        shortTitle: "",
-        url: entry.url || "",
-        accessDate: accessDate || "",
-        language: entry.language || "",
-        rights: "",
-        extra: "",
-        tags: [],
-        collections: [],
-        relations: {},
-      },
-    ]
-  }
-
   useRegisterCommandEffect(
     !zoterAvailable
       ? []
@@ -700,23 +669,42 @@ const useRegisterZoteroCommands = () => {
                 event: "save",
               })
 
-              const requestBody = buildZoteroWebpageRequestBody(entry)
+              const { zoteroSaveArticle } = getIntegrationSettings()
+              let article: string | undefined
+              if (zoteroSaveArticle) {
+                const readable = getReadabilityStatus()[entry.id] === ReadabilityStatus.SUCCESS
+                article = (readable && entry.readabilityContent) || entry.content || undefined
+                if (!article?.trim()) {
+                  const detail = await entrySyncServices.fetchEntryDetail(entryId).catch(() => null)
+                  article = detail?.content || undefined
+                }
+              }
+              const requestBody = buildZoteroItems(entry, article)
 
-              const response = await ofetch(`https://api.zotero.org/users/${zoteroUserID}/items`, {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "Zotero-API-Key": zoteroToken,
+              const response = await ofetch<ZoteroWriteResponse>(
+                `https://api.zotero.org/users/${zoteroUserID}/items`,
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "Zotero-API-Key": zoteroToken,
+                    "Zotero-API-Version": "3",
+                  },
+                  body: requestBody,
                 },
-                body: requestBody,
-              })
+              )
 
-              // Zotero keys the failed items by their index in the request, not as an array
-              const failedItems = Object.values<{ message?: string }>(response.failed ?? {})
-              failedItems.forEach((failedObj) => {
-                toast.error(failedObj.message, { duration: 3000 })
-              })
-              if (response.success && Object.keys(response.success).length > 0) {
+              const status = getZoteroSaveStatus(response, zoteroSaveArticle)
+              if (status === "failed") {
+                toast.error(
+                  response.failed?.[0]?.message || t("error_screen.unknown", { ns: "common" }),
+                  {
+                    duration: 3000,
+                  },
+                )
+              } else if (status === "missing-note") {
+                toast.warning(t("entry_actions.saved_to_zotero_without_note"), { duration: 3000 })
+              } else {
                 toast.success(t("entry_actions.saved_to_zotero"), {
                   duration: 3000,
                 })

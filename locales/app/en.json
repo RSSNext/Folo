@@ -192,6 +192,7 @@
   "entry_actions.saved_to_readeck": "Saved to Readeck.",
   "entry_actions.saved_to_readwise": "Saved to Readwise.",
   "entry_actions.saved_to_zotero": "Saved to Zotero",
+  "entry_actions.saved_to_zotero_without_note": "Saved the webpage to Zotero without the article note.",
   "entry_actions.saving_to_notion": "Saving to Notion…",
   "entry_actions.share": "Share",
   "entry_actions.star": "Star / UnStar",

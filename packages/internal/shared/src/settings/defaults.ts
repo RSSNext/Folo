@@ -143,6 +143,7 @@ export const defaultIntegrationSettings: IntegrationSettings = {
 
   // zotero
   enableZotero: false,
+  zoteroSaveArticle: false,
   zoteroUserID: "",
   zoteroToken: "",
 
