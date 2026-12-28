@@ -1192,13 +1192,22 @@ describe("syncEngine", () => {
         },
       )
 
-      it("leaves it as it was if all of them are refused", async () => {
-        for (const one of [markAsRead, markAsUnread]) one.mockRejectedValue(refused)
-        await mark(true)
-        await mark(false)
+      it.each([
+        { name: "it was marked, and made unread again", first: () => mark(true), wasRead: false },
+        { name: "everything was marked, and it made unread again", first: markAll, wasRead: false },
+        { name: "it was made unread, and marked again", first: () => mark(false), wasRead: true },
+      ])("leaves it as it was if both are refused: $name", async ({ first, wasRead }) => {
+        const count = wasRead ? 0 : 1
+        setRead(wasRead)
+        await unreadActions.upsertMany({ "feed-1": count }, { reset: true })
+        readsGetMock.mockResolvedValue({ data: { "feed-1": count } })
+        for (const one of [markAsRead, markAsUnread, markAllAsRead]) one.mockRejectedValue(refused)
+        await first()
+        await mark(wasRead)
         await settle()
-        expect(isRead()).toBe(false)
-        expect(getCount()).toBe(1)
+        expect(isRead()).toBe(wasRead)
+        // A recount would not mend it, as it finds what is confirmed already
+        expect(getCount()).toBe(count)
       })
 
       it("does not show it as unread while a later one still waits", async () => {

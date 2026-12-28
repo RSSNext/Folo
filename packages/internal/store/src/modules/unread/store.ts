@@ -203,15 +203,20 @@ const showMark = (payload: MarkEntriesReadPayload | MarkEntryUnreadPayload, read
 /**
  * Takes a refused mark back. Another own one may be on top of it. Otherwise the entries are as they
  * were before: not always the opposite, as another device can have done the same meanwhile.
+ *
+ * The mark only changed the displayed counts, and the queue no longer holds it, so deriving them again
+ * from the confirmed ones undoes it. How many entries change here does not tell: those that a waiting
+ * mark is about do not, though it is counted on top.
  */
-const takeMarkBack = (entryIds: string[], read: boolean) => {
+const takeMarkBack = (entryIds: string[], read: boolean, ids: FeedIdOrInboxHandle[]) => {
   const overlays = transactionQueue.getOverlays()
   const getRead = (entryId: string) =>
     overlays.get(entryReadOverlayKey(entryId)) ?? heldReads.getPrevious(entryId) ?? !read
-  return entryActions.markEntryReadStatusInSession({
+  entryActions.markEntryReadStatusInSession({
     entryIds: entryIds.filter((entryId) => getRead(entryId) !== read),
     read: !read,
   })
+  unreadActions.syncDisplayedCounts(ids)
 }
 
 export const markEntriesReadTransaction = defineTransactionKind<
@@ -221,10 +226,8 @@ export const markEntriesReadTransaction = defineTransactionKind<
   kind: "reads.mark-entries-read",
   batchKey: (payload) => (payload.isInbox ? "inbox" : "feed"),
   apply: (payload) => showMark(payload, true),
-  rollback(payload) {
-    const affected = takeMarkBack(payload.entryIds, true)
-    unreadActions.changeBatchInSession(countEntriesById(affected), "increment")
-  },
+  rollback: ({ entryIds, unreadCountById }) =>
+    takeMarkBack(entryIds, true, Object.keys(unreadCountById)),
   async execute(payloads) {
     const res = await api().reads.markAsRead({
       entryIds: mergeEntryIds(payloads),
@@ -274,10 +277,7 @@ export const markEntryUnreadTransaction = defineTransactionKind<
 >({
   kind: "reads.mark-entry-unread",
   apply: (payload) => showMark(payload, false),
-  rollback(payload) {
-    const affected = takeMarkBack([payload.entryId], false)
-    unreadActions.changeBatchInSession(countEntriesById(affected), "decrement")
-  },
+  rollback: ({ entryId, id }) => takeMarkBack([entryId], false, [id]),
   async execute(payloads) {
     const payload = payloads[0]!
     const res = await api().reads.markAsUnread({
@@ -340,11 +340,8 @@ export const markAllReadTransaction = defineTransactionKind<
     }
   },
   async rollback(payload) {
-    takeMarkBack(payload.entryIds, true)
-    // `apply` only changed the displayed counts, and the queue no longer holds this
-    // transaction, so deriving them again from the confirmed ones undoes it. The recount
-    // after it may find the confirmed counts unchanged, or not get an answer at all.
-    unreadActions.syncDisplayedCounts(payload.ids)
+    takeMarkBack(payload.entryIds, true, payload.ids)
+    // The count may have been wrong before. That this fails, or finds nothing new, does not matter
     await unreadSyncService.resetFromRemote().catch((error) => {
       console.error(error)
     })
