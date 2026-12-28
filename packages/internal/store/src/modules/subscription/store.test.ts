@@ -288,8 +288,24 @@ describe("subscriptionSyncService", () => {
       expect(getFollowed()).toEqual(["a"])
     })
 
-    test("takes it if nobody is signed in", async () => {
+    test("keeps what the account follows after its session has ended, and asks only once", async () => {
+      // Its data is still here, and is there again once it signs in
       useUserStore.setState({ whoami: null })
+      get.mockResolvedValue({ code: 0, data: [rowOf("demo", "somebody")] })
+      await load()
+      expect(getFollowed()).toEqual(["a"])
+      expect(getFeedByIdOrUrl({ id: "demo" })).toBeUndefined()
+      expect(get).toHaveBeenCalledTimes(1)
+
+      // The answer can also be faster than the one that says who has signed in
+      get.mockResolvedValue({ code: 0, data: [rowOf("b", "user")] })
+      await load()
+      expect(getFollowed()).toEqual(["b"])
+    })
+
+    test("takes it where nobody has ever signed in", async () => {
+      useUserStore.setState({ whoami: null })
+      clearAccountInSession()
       get.mockResolvedValue({ code: 0, data: [rowOf("demo", "somebody")] })
       await load()
       expect(getFollowed()).toEqual(["demo"])

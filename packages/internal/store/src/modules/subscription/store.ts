@@ -13,6 +13,7 @@ import { createImmerSetter, createTransaction, createZustandStore } from "../../
 import { apiMorph } from "../../morph/api"
 import { dbStoreMorph } from "../../morph/db-store"
 import { storeDbMorph } from "../../morph/store-db"
+import { getLocalDataOwner } from "../../sync/account"
 import { findEach } from "../../sync/find-each"
 import {
   catchUpThroughEngine,
@@ -854,20 +855,23 @@ class SubscriptionSyncService {
   /**
    * A request that comes without a session is not refused: the answer has what a visitor sees,
    * which are the subscriptions of a demo account. That is so once the session has ended, and in
-   * the desktop app now and then while its cookie is replaced.
+   * the desktop app now and then while its cookie is replaced. Null if nobody is signed in, but
+   * the data of an account is here, which is there again once it signs in.
    */
   private async requestOwn(view?: FeedViewType) {
     for (const delay of REQUEST_DELAYS_MS) {
       if (delay > 0) await sleep(delay)
       const { data } = await api().subscriptions.get({ view })
-      const userId = whoami()?.id
+      const userId = whoami()?.id ?? getLocalDataOwner()
       if (!userId || data.every((row) => !row.userId || row.userId === userId)) return data
+      if (!whoami()) return null
     }
     throw new Error("The server answered with the subscriptions of another account")
   }
 
   async fetch(view?: FeedViewType) {
     const data = await this.requestOwn(view)
+    if (!data) return null
     const { subscriptions, collections } = apiMorph.toSubscription(data)
 
     feedActions.upsertMany(collections.feeds)

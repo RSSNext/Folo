@@ -11,6 +11,7 @@ import { readNdjsonStream } from "../../lib/stream"
 import { apiMorph } from "../../morph/api"
 import { dbStoreMorph } from "../../morph/db-store"
 import { storeDbMorph } from "../../morph/store-db"
+import { getLocalDataOwner } from "../../sync/account"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
 import { rememberMoment } from "../../sync/server-clock"
 import { transactionQueue } from "../../sync/transaction-queue"
@@ -21,6 +22,7 @@ import { feedActions } from "../feed/store"
 import { getSubscriptionById } from "../subscription/getter"
 import { getDefaultCategory } from "../subscription/utils"
 import type { EntryTimeRange, FeedIdOrInboxHandle } from "../unread/types"
+import { whoami } from "../user/getters"
 import { userActions } from "../user/store"
 import { getEntry } from "./getter"
 import type { EntryModel, FetchEntriesProps, FetchEntriesPropsSettings } from "./types"
@@ -567,6 +569,9 @@ class EntrySyncServices {
       }
     }
 
+    // To a visitor every entry is read, and none has a star. That says nothing of the account whose
+    // data is here, and is there again once it signs in
+    const isAboutVisitor = !whoami() && getLocalDataOwner() !== null
     const entries = apiMorph.toEntryList(res.data)
     const entriesInDB = await EntryService.getEntryMany(entries.map((e) => e.id))
     for (const entry of entries) {
@@ -576,13 +581,14 @@ class EntrySyncServices {
         entry.readabilityContent = entryInDB.readabilityContent
         entry.readabilityUpdatedAt = entryInDB.readabilityUpdatedAt
       }
-      // This page has every entry as read, as the server does not look it up there
-      if (isStarredPage) entry.read = entryInDB?.read ?? getEntry(entry.id)?.read ?? entry.read
+      // The starred page has every entry as read, too, as the server does not look it up there
+      if (isStarredPage || isAboutVisitor)
+        entry.read = entryInDB?.read ?? getEntry(entry.id)?.read ?? entry.read
     }
 
     await entryActions.upsertMany(entries)
 
-    if (typeof view === "number") {
+    if (typeof view === "number" && !isAboutVisitor) {
       const { collections, entryIdsNotInCollections } = apiMorph.toCollections(res.data, view)
       const isPageOfView = isStarredPage && view !== FeedViewType.All
       const getStarView = ({ entryId, feedId }: (typeof collections)[number]) => {

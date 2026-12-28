@@ -2,11 +2,13 @@ import { FeedViewType } from "@follow/constants"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { apiContext } from "../../context"
+import { clearAccountInSession, startSessionCheck } from "../../sync/account"
 import { trackServerTime } from "../../sync/server-clock"
 import type { FollowAPI } from "../../types"
 import { useCollectionStore } from "../collection/store"
 import { useFeedStore } from "../feed/store"
 import { subscriptionActions } from "../subscription/store"
+import { useUserStore } from "../user/store"
 import { entrySyncServices, useEntryStore } from "./store"
 
 const {
@@ -307,6 +309,60 @@ describe("entrySyncServices.fetchEntries", () => {
     })
     expect(inboxListEntriesMock.mock.calls[0]?.[0]).not.toHaveProperty("publishedBefore")
     expect(inboxListEntriesMock.mock.calls[0]?.[0]).not.toHaveProperty("sortOrder")
+  })
+
+  describe("while nobody is signed in", () => {
+    // To a visitor every entry is read, and none has a star. Both devices know better here
+    const visitorItem = () => {
+      const { collections: _, ...item } = createCollectionResponseItem(1)
+      return { ...item, from: ["feed"] }
+    }
+    const load = async () => {
+      useCollectionStore.setState({
+        collections: {
+          "entry-1": {
+            entryId: "entry-1",
+            feedId: "feed-1",
+            view: FeedViewType.Articles,
+            createdAt: "2026-03-01T00:00:00.000Z",
+          },
+        },
+      })
+      entryGetManyMock.mockResolvedValue([{ id: "entry-1", read: false }])
+      listEntriesMock.mockResolvedValue({ data: [visitorItem()] })
+      await entrySyncServices.fetchEntries({ view: FeedViewType.Articles })
+      return {
+        read: useEntryStore.getState().data["entry-1"]?.read,
+        isStarred: "entry-1" in useCollectionStore.getState().collections,
+      }
+    }
+
+    beforeEach(() => {
+      clearAccountInSession()
+      return () => {
+        clearAccountInSession()
+        useUserStore.setState({ whoami: null })
+      }
+    })
+
+    it("changes nothing that the device knows of an account whose session has ended", async () => {
+      startSessionCheck().confirm("user-1")
+      expect(await load()).toEqual({ read: false, isStarred: true })
+      expect(collectionDeleteManyMock).not.toHaveBeenCalled()
+      expect(entryUpsertManyMock).toHaveBeenLastCalledWith([
+        expect.objectContaining({ id: "entry-1", read: false }),
+      ])
+    })
+
+    it("takes what the server says once the account is signed in again", async () => {
+      startSessionCheck().confirm("user-1")
+      useUserStore.setState({ whoami: { id: "user-1" } as never })
+      expect(await load()).toEqual({ read: true, isStarred: false })
+    })
+
+    it("takes what the server says where nobody has ever signed in", async () => {
+      expect(await load()).toEqual({ read: true, isStarred: false })
+    })
   })
 
   describe("with the page of the starred entries", () => {
