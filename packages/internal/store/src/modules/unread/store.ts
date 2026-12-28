@@ -164,6 +164,12 @@ const replayMarks = (entryIds: string[], actions: SyncAction[]) => {
   }
 }
 
+/** What the change log has brought after an own mark is in the database already. */
+const storeMarks = async (entryIds: string[], read: boolean, isInLog: boolean) => {
+  const ids = entryIds.filter((entryId) => !isInLog || heldReads.get(entryId) === undefined)
+  if (ids.length > 0) await EntryService.patchMany({ entry: { read }, entryIds: ids })
+}
+
 /** A part of a mark, with as many of its unread entries as can be in there. */
 const getPartOfMark = (
   payload: MarkEntriesReadPayload,
@@ -211,11 +217,8 @@ export const markEntriesReadTransaction = defineTransactionKind<
     return { lastSyncId: res.lastSyncId }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads, _result, { awaitsSync }) {
-    await EntryService.patchMany({
-      entry: { read: true },
-      entryIds: mergeEntryIds(payloads),
-    })
+  async persist(payloads, _result, { awaitsSync, isInLog }) {
+    await storeMarks(mergeEntryIds(payloads), true, isInLog)
     // With a change log the server reports how many rows really flipped; guessing here as
     // well would count entries twice that another device had already marked.
     if (!awaitsSync) {
@@ -279,12 +282,9 @@ export const markEntryUnreadTransaction = defineTransactionKind<
     return { lastSyncId: res.lastSyncId }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads, _result, { awaitsSync }) {
+  async persist(payloads, _result, { awaitsSync, isInLog }) {
     const payload = payloads[0]!
-    await EntryService.patchMany({
-      entry: { read: false },
-      entryIds: [payload.entryId],
-    })
+    await storeMarks([payload.entryId], false, isInLog)
     if (!awaitsSync) {
       await unreadActions.commitLocalEffect([payload.id], (counts) => {
         applyCountDelta(counts, { [payload.id]: 1 }, "increment")
@@ -354,7 +354,7 @@ export const markAllReadTransaction = defineTransactionKind<
     return { read: res.data.read, lastSyncId: res.lastSyncId, time: until }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads, { read, time }, { awaitsSync }) {
+  async persist(payloads, { read, time }, { awaitsSync, isInLog, isLogged }) {
     const payload = payloads[0]!
     if (!payload.time) {
       // The change log takes off what was marked, and adds what has come since
@@ -371,6 +371,8 @@ export const markAllReadTransaction = defineTransactionKind<
       await unreadActions.upsertMany(finalUnreadList)
     }
 
+    // The log names each entry that was marked, and what came after it may be newer
+    if (isInLog && isLogged) return
     await EntryService.patchMany({ feedIds: payload.ids, entry: { read: true }, time })
   },
   overlays: (payload) =>

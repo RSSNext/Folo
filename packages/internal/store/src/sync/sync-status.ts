@@ -44,6 +44,8 @@ export interface SyncEngineHandle {
   requestUnreadCalibration: () => Promise<void>
   /** A full unread snapshot was taken; the counters logged up to this id are inside it. */
   recordUnreadSnapshot: (lastSyncId: number) => Promise<void>
+  /** Something that the server has said could not be stored. */
+  noteFailedWrite: (error: unknown) => void
   /** Resolves when no page of the change log is applied in part. */
   whenPageApplied: () => Promise<void>
   /** The same, also if everything is being loaded anew. */
@@ -74,6 +76,8 @@ export const requestUnreadCalibration = () =>
 
 export const recordUnreadSnapshotThroughEngine = (lastSyncId: number) =>
   engine?.recordUnreadSnapshot(lastSyncId) ?? Promise.resolve()
+
+export const noteFailedWriteInEngine = (error: unknown) => engine?.noteFailedWrite(error)
 
 export const whenChangeLogPageApplied = () => engine?.whenPageApplied() ?? Promise.resolve()
 

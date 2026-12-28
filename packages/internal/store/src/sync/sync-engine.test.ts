@@ -977,7 +977,13 @@ describe("syncEngine", () => {
         await pull(row(21, true), row(22, false))
         expect(isRead()).toBe(true)
 
+        // The database has it already, and must not have the older one again for a moment
+        entryPatchManyMock.mockClear()
         await request.answer(21)
+        expect(entryPatchManyMock).not.toHaveBeenCalledWith({
+          entry: { read: true },
+          entryIds: ["entry1"],
+        })
         await vi.waitFor(() => expect(isRead()).toBe(false))
         expect(entryPatchManyMock).toHaveBeenLastCalledWith({
           entry: { read: false },
@@ -989,6 +995,10 @@ describe("syncEngine", () => {
         await pull(row(21, true), row(22, false))
         await request.answer(23)
         expect(isRead()).toBe(true)
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read: true },
+          entryIds: ["entry1"],
+        })
 
         await pull(row(23, true))
         expect(isRead()).toBe(true)
@@ -1139,6 +1149,9 @@ describe("syncEngine", () => {
         expect(isStarred()).toBe(true)
 
         await request.answer(22)
+        expect(collectionUpsertManyMock).toHaveBeenLastCalledWith([
+          expect.objectContaining({ entryId: "entry1" }),
+        ])
         await pull(row(22, true))
         expect(isStarred()).toBe(true)
       })
@@ -1149,6 +1162,16 @@ describe("syncEngine", () => {
 
         expect(isStarred()).toBe(false)
         expect(collectionDeleteManyMock).toHaveBeenLastCalledWith(["entry1"])
+      })
+
+      it("wins if it is newer, when the log brings both before the answer", async () => {
+        await pull(row(21, true), row(22, false))
+        expect(isStarred()).toBe(true)
+        collectionUpsertManyMock.mockClear()
+        await request.answer(21)
+        expect(isStarred()).toBe(false)
+        // The database has it already, and must not have the older one again for a moment
+        expect(collectionUpsertManyMock.mock.calls.flat(2)).toEqual([])
       })
 
       it("is there when the own one is refused", async () => {
@@ -2375,6 +2398,26 @@ describe("syncEngine", () => {
       expect(isAllLoaded()).toBe(false)
     })
 
+    it("has the counts asked for if those of new entries could not be stored", async () => {
+      unreadUpsertManyMock.mockRejectedValueOnce(full)
+      const data = { feedId: "feed-1", count: 1, unread: 1, from: ["feed"] }
+      await pull(createAction({ id: 81, modelId: "feed-1", action: "N", data }))
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(4)
+    })
+
+    it("goes for all that is followed as well, when everything is loaded", async () => {
+      syncMetaStore.delete("lastSyncId")
+      subscriptionUpsertManyMock.mockRejectedValueOnce(full)
+      await syncEngine.pull("launch")
+      expect(syncEngine.getLastSyncId()).toBe(90)
+      expect(syncMetaStore.has("lastSyncId")).toBe(false)
+
+      await restart()
+      expect(syncMetaStore.get("lastSyncId")).toBe("90")
+      expect(subscriptionsGetMock).toHaveBeenCalledTimes(2)
+    })
+
     it("is no reason any more once everything was loaded for another one", async () => {
       entryPatchManyMock.mockRejectedValueOnce(full)
       await pull(marked(81, "entry1"))
@@ -2482,6 +2525,38 @@ describe("syncEngine", () => {
         await vi.advanceTimersByTimeAsync(60_000)
         await syncEngine.pull("interval")
         expect(readsGetMock).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it("is made as well if more changes could not be fetched, and nothing else is lost", async () => {
+      vi.useFakeTimers()
+      try {
+        await syncEngine.pull("launch")
+        invalidateEntriesQueryMock.mockClear()
+        const arrived = createAction({
+          id: 82,
+          modelId: "feed-1",
+          action: "N",
+          data: { feedId: "feed-1", count: 1, unread: 1, from: ["feed"] },
+        })
+        deltaMock
+          .mockReset()
+          .mockResolvedValueOnce(
+            deltaResponse([{ ...followed, id: 81 }, arrived], { hasMore: true }),
+          )
+          .mockRejectedValueOnce(offline)
+          .mockResolvedValue(deltaResponse([], { lastSyncId: 82 }))
+        readsGetMock.mockReset().mockResolvedValue({ data: { "feed-1": 20 } })
+        await syncEngine.pull("interval").catch(() => {})
+        expect(readsGetMock).not.toHaveBeenCalled()
+
+        await syncEngine.pull("resume")
+        expect(getCount()).toBe(20)
+        expect(invalidateEntriesQueryMock).toHaveBeenCalledWith({
+          views: expect.arrayContaining([FeedViewType.Articles]),
+        })
       } finally {
         vi.useRealTimers()
       }
@@ -3364,10 +3439,10 @@ describe("syncEngine", () => {
     const markAll = vi.fn()
     let clock: typeof import("./server-clock")
     /** An answer names what time it is at the server. The clock of the device is an hour ahead. */
-    const answer = () => {
+    const answer = (ahead = HOUR) => {
       clock.trackServerTime({
         addResponseInterceptor: (interceptor) => {
-          const date = new Date(Date.now() - HOUR).toUTCString()
+          const date = new Date(Date.now() - ahead).toUTCString()
           interceptor({ response: new Response(null, { headers: { date } }) })
         },
       })
@@ -3433,6 +3508,22 @@ describe("syncEngine", () => {
       for (const [body] of markAll.mock.calls) expect(body).toMatchObject({ insertedBefore: TAP })
     })
 
+    it("is read up to the tap also if that clock was set forward right before it", async () => {
+      vi.setSystemTime(Date.now() + 2 * HOUR)
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      markAll.mockClear()
+      clock.trackServerTime({
+        addResponseInterceptor: (interceptor) => {
+          const date = new Date(TAP + 1000).toUTCString()
+          interceptor({ response: new Response(null, { headers: { date } }) })
+        },
+      })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(markAll).toHaveBeenCalled()
+      for (const [body] of markAll.mock.calls) expect(body).toMatchObject({ insertedBefore: TAP })
+    })
+
     it("does not count what came after it as read, on the screen or in the database", async () => {
       await unreadSyncService.markFeedAsRead("feed-1")
       await vi.advanceTimersByTimeAsync(1000)
@@ -3450,6 +3541,26 @@ describe("syncEngine", () => {
       expect(getCount()).toBe(1)
       // It is counted once more, as nobody can tell whether that is what came or was wrong before
       expect(readsGetMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not cover what was marked as unread elsewhere since, when the log is faster", async () => {
+      let answerMark!: (value: object) => void
+      markAll.mockImplementationOnce(() => new Promise((resolve) => (answerMark = resolve)))
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      const unread = createAction({
+        id: 22,
+        data: { entryIds: ["entry9"], read: false, isInbox: false, feeds: { "feed-1": 1 } },
+      })
+      deltaMock.mockResolvedValueOnce(deltaResponse([marked(21, 5), unread]))
+      await syncEngine.pull("interval")
+      entryPatchManyMock.mockClear()
+      answerMark({ code: 0, data: { read: { "feed-1": 5 } }, lastSyncId: 21 })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+      expect(entryPatchManyMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ feedIds: ["feed-1"] }),
+      )
     })
 
     it("needs no recount if nothing is left", async () => {
@@ -3500,6 +3611,9 @@ describe("syncEngine", () => {
         await transactionQueue.restore()
         await vi.advanceTimersByTimeAsync(3000)
         await vi.advanceTimersByTimeAsync(HOUR)
+        // The time that was noted counts, and not another guess by this clock
+        vi.setSystemTime(Date.now() + 5 * HOUR)
+        answer(6 * HOUR)
       }
       vi.mocked(SyncTransactionService.getAll).mockResolvedValue([])
 

@@ -52,6 +52,8 @@ export const createHeldRows = <T>({ getIds, overlayKey, release }: HeldRowsOptio
       rows.set(id, row)
       return true
     },
+    /** The last row that is kept back. */
+    get: (id: string) => rows.get(id),
     /** Note how it was before an own change. */
     notePrevious(id: string, row: T) {
       previousRows.set(id, row)

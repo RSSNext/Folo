@@ -20,6 +20,7 @@ import {
   ensureSyncedThroughEngine,
   isInChangeLog,
   isSyncEngineActive,
+  noteFailedWriteInEngine,
   willSyncEngineDeliver,
 } from "../../sync/sync-status"
 import type {
@@ -874,13 +875,19 @@ class SubscriptionSyncService {
     if (!data) return null
     const { subscriptions, collections } = apiMorph.toSubscription(data)
 
-    feedActions.upsertMany(collections.feeds)
-    subscriptionActions.upsertMany(subscriptions, {
-      resetBeforeUpsert: typeof view === "number" ? view : true,
-    })
-    listActions.upsertMany(collections.lists)
-
-    inboxActions.upsertMany(collections.inboxes)
+    const writes = await Promise.allSettled([
+      feedActions.upsertMany(collections.feeds),
+      subscriptionActions.upsertMany(subscriptions, {
+        resetBeforeUpsert: typeof view === "number" ? view : true,
+      }),
+      listActions.upsertMany(collections.lists),
+      inboxActions.upsertMany(collections.inboxes),
+    ])
+    for (const write of writes) {
+      if (write.status === "fulfilled") continue
+      console.error("[subscription] failed to store what is followed", write.reason)
+      noteFailedWriteInEngine(write.reason)
+    }
 
     return {
       subscriptions,

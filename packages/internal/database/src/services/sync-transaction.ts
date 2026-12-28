@@ -1,4 +1,4 @@
-import { asc, eq, inArray } from "drizzle-orm"
+import { asc, eq, inArray, sql } from "drizzle-orm"
 
 import { db } from "../db"
 import { syncTransactionsTable } from "../schemas"
@@ -10,10 +10,9 @@ class SyncTransactionServiceStatic implements Resetable {
     await db.delete(syncTransactionsTable).execute()
   }
 
+  /** In the order they were made in. Not by the time: somebody may have set the clock back. */
   getAll() {
-    return db.query.syncTransactionsTable.findMany({
-      orderBy: asc(syncTransactionsTable.createdAt),
-    })
+    return db.query.syncTransactionsTable.findMany({ orderBy: asc(sql`rowid`) })
   }
 
   async insert(transaction: SyncTransactionSchema) {

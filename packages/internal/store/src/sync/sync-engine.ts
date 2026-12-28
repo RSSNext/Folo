@@ -161,6 +161,8 @@ class SyncEngine implements Resetable {
   private hasPulled = false
   /** Something that the change log brought could not be stored, and does not come again. */
   private areChangesMissing = false
+  /** What is left to do for the pages that were applied. */
+  private summary: PullSummary | null = null
   /** The app was started or came back, and has not got the changes since. */
   private isReturning = false
   /** Models whose actions were skipped this session because nobody handled them yet. */
@@ -480,6 +482,7 @@ class SyncEngine implements Resetable {
     this.lastPullFinishedAt = 0
     this.hasPulled = false
     this.areChangesMissing = false
+    this.summary = null
     this.isReturning = false
     this.unhandledModels.clear()
     this.pendingNewEntryViews.clear()
@@ -488,6 +491,11 @@ class SyncEngine implements Resetable {
     this.lastFetchedAt = 0
     setSyncEngineActive(false)
     setSyncEngineBootstrapping(false)
+  }
+
+  /** Something that the server has said could not be stored. The next start asks again if so. */
+  noteFailedWrite(error: unknown) {
+    if (isStorageFull(error)) this.areChangesMissing = true
   }
 
   /** Returns whether the change log was fetched. */
@@ -501,7 +509,8 @@ class SyncEngine implements Resetable {
       return true
     }
 
-    const summary = createPullSummary()
+    // What an earlier page asked for is still to be done if a later one could not be fetched
+    const summary = (this.summary ??= createPullSummary())
     let cursor = this.lastSyncId
 
     for (let page = 0; page < MAX_PAGES_PER_PULL; page++) {
@@ -517,6 +526,7 @@ class SyncEngine implements Resetable {
       const { data } = response
       if (data.reset) {
         await this.bootstrap()
+        this.summary = null
         return true
       }
 
@@ -529,6 +539,7 @@ class SyncEngine implements Resetable {
 
     // After the delta, so a snapshot taken now is never overwritten by an older action.
     await this.bootstrapRegisteredModels()
+    this.summary = null
     await this.finishPull(summary)
     return true
   }
@@ -630,16 +641,16 @@ class SyncEngine implements Resetable {
         await this.applyAction(action, summary)
       } catch (error) {
         console.error(`[sync-engine] failed to apply ${action.model}/${action.action}`, error)
-        if (!isStorageFull(error)) continue
-        this.areChangesMissing = true
+        this.noteFailedWrite(error)
         // It has not come as far as the counts
-        summary.refreshUnread = true
+        if (isStorageFull(error)) summary.refreshUnread = true
       }
     }
     try {
       await this.flushNewEntryCounters(summary)
     } catch (error) {
       console.error("[sync-engine] failed to apply new entry counters", error)
+      summary.refreshUnread = true
     }
   }
 

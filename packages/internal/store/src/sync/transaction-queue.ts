@@ -132,6 +132,8 @@ export interface TransactionPersistContext {
    * it. It must not be stored over them then.
    */
   isInLog: boolean
+  /** The server has logged the change itself. It does not if there was nothing to change. */
+  isLogged: boolean
 }
 
 export interface TransactionRecord<P = unknown> {
@@ -178,6 +180,8 @@ interface QueuedTransaction<P = unknown> extends TransactionRecord<P> {
   firstTry?: FirstTry
   /** When it was made, by the clock of the server */
   getMadeAt: () => number
+  /** It was made before the last start of the app */
+  isRestored?: boolean
   settled: Promise<void>
   resolve: () => void
   reject: (error: unknown) => void
@@ -269,6 +273,10 @@ class TransactionQueue {
   private syncedThrough = 0
   /** The highest sync id that the change log or an answer has named. */
   private highestSyncId = 0
+  /** What was fetched of the change log to look for lost answers. */
+  private fetchedLog: { after: number; through: number; actions: SyncAction[] } | null = null
+  /** The first tries of this queue. Others that are stored are of another browser tab. */
+  private notedIds = new Set<string>()
   /** The last unread snapshot already counts every change the server numbered up to this id. */
   private unreadSnapshotThrough = 0
   private version = 0
@@ -348,7 +356,8 @@ class TransactionQueue {
         row.createdAt.getTime(),
         row.userId ?? null,
       )
-      restored.push({ ...record, wasSent: true, firstTry: firstTries.get(row.id) })
+      const firstTry = firstTries.get(row.id)
+      restored.push({ ...record, wasSent: true, isRestored: true, firstTry })
     }
 
     if (orphaned.length > 0) {
@@ -635,6 +644,8 @@ class TransactionQueue {
     this.paused = false
     this.syncedThrough = 0
     this.highestSyncId = 0
+    this.fetchedLog = null
+    this.notedIds.clear()
     this.unreadSnapshotThrough = 0
     this.touch()
     this.notifyIdleWaiters()
@@ -705,12 +716,19 @@ class TransactionQueue {
       this.touch()
       for (const record of batch) record.wasSent = true
 
+      // What was noted is too late if the clock of the device had just been set forward. The answers
+      // since then tell better what time it was
+      const { firstTry, getMadeAt, isRestored } = batch[0]!
+      if (firstTry?.madeAt !== undefined && !isRestored) {
+        firstTry.madeAt = Math.min(firstTry.madeAt, getMadeAt())
+      }
+
       const sentAfter = this.syncedThrough
       let result: unknown
       try {
         result = await definition.execute(
           batch.map((record) => record.payload),
-          batch[0]!.firstTry!,
+          firstTry!,
         )
         // What the log has already can only be told when no part of it is being applied
         if (definition.rebaseSubscriptions) await whenChangeLogApplied()
@@ -752,21 +770,44 @@ class TransactionQueue {
       const details = record.definition.noteFirstTry?.(record.payload, madeAt)
       record.firstTry = startFirstTry(this.highestSyncId, details)
     }
-    const firstTries = this.queued.flatMap(({ id, firstTry }) => (firstTry ? [[id, firstTry]] : []))
-    await SyncMetaService.set(
-      FIRST_TRIES_KEY,
-      JSON.stringify(Object.fromEntries(firstTries)),
-    ).catch((error) => {
+    try {
+      await this.storeFirstTries()
+    } catch (error) {
       console.error("[transaction-queue] failed to note a first try", error)
-    })
+    }
+  }
+
+  private async storeFirstTries() {
+    const firstTries = await this.readFirstTriesOfOthers()
+    for (const { id, firstTry } of this.queued) {
+      if (!firstTry) continue
+      firstTries.set(id, firstTry)
+      this.notedIds.add(id)
+    }
+    await SyncMetaService.set(FIRST_TRIES_KEY, JSON.stringify(Object.fromEntries(firstTries)))
+  }
+
+  /** Those of changes that wait in another browser tab, which has the same database. */
+  private async readFirstTriesOfOthers() {
+    const stored = await this.readFirstTries()
+    for (const id of this.notedIds) stored.delete(id)
+    if (stored.size === 0) return stored
+    const waitingIds = new Set((await SyncTransactionService.getAll()).map(({ id }) => id))
+    return new Map([...stored].filter(([id]) => waitingIds.has(id)))
+  }
+
+  private async readFirstTries() {
+    const stored = JSON.parse((await SyncMetaService.get(FIRST_TRIES_KEY)) ?? "{}")
+    return new Map(Object.entries<FirstTry>(stored))
   }
 
   private async loadFirstTries(): Promise<Map<string, FirstTry>> {
     try {
       const lastSyncId = Number(await SyncMetaService.get(LAST_SYNC_ID_KEY)) || 0
       this.noteSyncId(lastSyncId)
-      const stored = JSON.parse((await SyncMetaService.get(FIRST_TRIES_KEY)) ?? "{}")
-      return new Map(Object.entries<FirstTry>(stored))
+      const firstTries = await this.readFirstTries()
+      this.notedIds = new Set(firstTries.keys())
+      return firstTries
     } catch (error) {
       console.error("[transaction-queue] failed to load the first tries", error)
       return new Map()
@@ -808,25 +849,36 @@ class TransactionQueue {
    * far. Without an answer, or if the stores cannot follow, it fails as any other request.
    */
   async fetchChangeLog(after: number): Promise<SyncAction[] | null> {
-    const actions: SyncAction[] = []
-    let cursor = after
+    // A change that is never answered is looked up every minute, so only what is new is fetched
+    const known = this.fetchedLog && this.fetchedLog.after <= after ? this.fetchedLog : null
+    const actions = [...(known?.actions ?? [])]
+    let cursor = known?.through ?? after
     for (;;) {
       const { data } = await syncApi().delta({ lastSyncId: cursor })
       if (data.reset) {
+        this.fetchedLog = null
         // The engine finds out by itself whether it has lost its place, too
         await catchUpThroughEngine(0)
         return null
       }
-      actions.push(...data.actions)
+      // New entries are most of it, and say nothing of a change
+      actions.push(...data.actions.filter(({ action }) => action !== "N"))
       const isFurther = data.lastSyncId > cursor
       cursor = Math.max(cursor, data.lastSyncId)
+      this.fetchedLog = { after: known?.after ?? after, through: cursor, actions: [...actions] }
       if (data.hasMore && isFurther) continue
 
-      if (cursor > this.syncedThrough) await catchUpThroughEngine(0)
-      if (cursor > this.syncedThrough) throw new Error("fetch failed: the change log is ahead")
+      // An engine that has given up does not follow any more
+      const isFollowed = willSyncEngineDeliver()
+      if (isFollowed && cursor > this.syncedThrough) await catchUpThroughEngine(0)
+      if (isFollowed && cursor > this.syncedThrough) {
+        throw new Error("fetch failed: the change log is ahead")
+      }
       await whenChangeLogApplied()
       // It may have gone on meanwhile, with more that is kept back here
-      if (cursor === this.syncedThrough || !isFurther) return actions
+      if (!isFollowed || cursor === this.syncedThrough || !isFurther) {
+        return actions.filter(({ id }) => id > after)
+      }
     }
   }
 
@@ -945,7 +997,7 @@ class TransactionQueue {
       await definition.persist?.(
         batch.map((record) => record.payload),
         result,
-        { awaitsSync, isInLog },
+        { awaitsSync, isInLog, isLogged },
       )
     } catch (error) {
       console.error(`[transaction-queue] failed to persist ${definition.kind}`, error)

@@ -506,7 +506,7 @@ describe("transactionQueue", () => {
     await vi.advanceTimersByTimeAsync(100)
     await transactionQueue.whenIdle()
 
-    expect(persistContexts).toEqual([{ awaitsSync: true, isInLog: false }])
+    expect(persistContexts).toEqual([{ awaitsSync: true, isInLog: false, isLogged: true }])
     const beforeSync = { a: 5 }
     transactionQueue.rebaseUnreadCounts(beforeSync)
     expect(beforeSync).toEqual({ a: 4 })
@@ -723,7 +723,7 @@ describe("transactionQueue", () => {
     await transactionQueue.whenIdle()
 
     // The engine is not running, so the kind commits its prediction itself.
-    expect(persistContexts).toEqual([{ awaitsSync: false, isInLog: false }])
+    expect(persistContexts).toEqual([{ awaitsSync: false, isInLog: false, isLogged: true }])
     const counts = { a: 5 }
     transactionQueue.rebaseUnreadCounts(counts)
     expect(counts).toEqual({ a: 5 })
@@ -1278,7 +1278,7 @@ describe("transactionQueue and a change whose answer was lost", () => {
     expect(persist).toHaveBeenCalledWith(
       [{ ids: ["a"], tag: "x" }],
       { lastSyncId: 101 },
-      { awaitsSync: true, isInLog: true },
+      { awaitsSync: true, isInLog: true, isLogged: true },
     )
     expect(replay).toHaveBeenCalledWith({ ids: ["a"], tag: "x" }, log)
     expect(transactionQueue.getOverlays().size).toBe(0)
@@ -1408,6 +1408,69 @@ describe("transactionQueue and a change whose answer was lost", () => {
     delta.mockReset().mockImplementation(answerLog)
     await vi.advanceTimersByTimeAsync(60_000)
     expect(sentIds()).toEqual([["a"], ["a"]])
+  })
+
+  it("does not wait for an engine that has given up, as after a 404", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate()), row(102, "a", "y", serverDate())]
+    await restart()
+    catchUp.mockResolvedValue(false)
+    setSyncEngineActive(false)
+    await transactionQueue.enqueue(tags, { ids: ["b"], tag: "z" })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sentIds()).toEqual([["a"], ["b"]])
+    expect(transactionQueue.getPendingCount()).toBe(0)
+  })
+
+  it("is not looked up from the beginning with every try", async () => {
+    execute.mockRejectedValue(new FollowAPIError("Internal error", 500))
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(61_000)
+    log = Array.from({ length: 50 }, (_, index) => row(101 + index, "b", "x", serverDate()))
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    const asked = delta.mock.calls.map(([{ lastSyncId }]) => lastSyncId)
+    expect(asked.length).toBeGreaterThan(8)
+    expect(asked.filter((id) => id < 150)).toHaveLength(1)
+
+    // What comes later is found all the same, with what was fetched before
+    log = [...log, row(151, "a", "x", serverDate())]
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(transactionQueue.getPendingCount()).toBe(0)
+    expect(replay).toHaveBeenLastCalledWith({ ids: ["a"], tag: "x" }, log)
+  })
+
+  it("is looked up in all of the log that it can be in, whatever was fetched before", async () => {
+    const ask = async (after: number) =>
+      (await transactionQueue.fetchChangeLog(after))?.map(({ id }) => id)
+    log = [101, 102, 103].map((id) => row(id, "a", "x", serverDate()))
+    expect(await ask(102)).toEqual([103])
+    expect(await ask(100)).toEqual([101, 102, 103])
+    expect(await ask(101)).toEqual([102, 103])
+
+    // It starts over: what is there by now may have the same ids
+    delta.mockResolvedValueOnce({
+      code: 0,
+      data: { actions: [], lastSyncId: 103, hasMore: false, reset: true },
+    })
+    expect(await ask(100)).toBeUndefined()
+    delta.mockClear()
+    await ask(100)
+    expect(delta.mock.calls[0]![0].lastSyncId).toBe(100)
+  })
+
+  it("keeps what another browser tab has noted, as long as that waits there", async () => {
+    const others = { waiting: { after: 90 }, sent: { after: 80 } }
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    outboxRows.push({ ...outboxRows[0]!, id: "waiting" })
+    syncMeta.set(FIRST_TRIES_KEY, JSON.stringify(others))
+    lose()
+    await vi.advanceTimersByTimeAsync(150)
+    const { id } = outboxRows[0]!
+    const stored = JSON.parse(syncMeta.get(FIRST_TRIES_KEY)!)
+    expect(Object.keys(stored).sort()).toEqual([id, "waiting"].sort())
+    expect(stored.waiting).toEqual(others.waiting)
   })
 
   it("waits until the stores have what it was looked up in", async () => {

@@ -8,6 +8,7 @@ import { createTransaction, createZustandStore } from "../../lib/helper"
 import { findEach } from "../../sync/find-each"
 import { createHeldRows } from "../../sync/held-rows"
 import { collectionOverlayKey, isCollectionOverlayKey } from "../../sync/overlay-keys"
+import type { TransactionPersistContext } from "../../sync/transaction-queue"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
 import type { CollectionActionData, SyncAction } from "../../sync/types"
 import { getEntry } from "../entry/getter"
@@ -68,6 +69,12 @@ const replayStar = ({ entryId }: { entryId: string }, actions: SyncAction[]) => 
   if (last) heldStars.hold(entryId, toLoggedStar(entryId, last))
 }
 
+/** What the change log has brought after an own change is in the database already. */
+const withoutNewer = <P extends { entryId: string }>(
+  payloads: P[],
+  { isInLog }: TransactionPersistContext,
+) => payloads.filter(({ entryId }) => !isInLog || heldStars.get(entryId) === undefined)
+
 export const starEntryTransaction = defineTransactionKind<CollectionSchema, SyncedResult>({
   kind: "collections.star",
   apply(payload) {
@@ -82,8 +89,8 @@ export const starEntryTransaction = defineTransactionKind<CollectionSchema, Sync
     return { lastSyncId: res.lastSyncId }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads) {
-    await CollectionService.upsertMany(payloads)
+  async persist(payloads, _result, context) {
+    await CollectionService.upsertMany(withoutNewer(payloads, context))
   },
   overlays: (payload) => [{ key: collectionOverlayKey(payload.entryId), value: payload }],
   findAnswer(payload, { actions }) {
@@ -108,8 +115,10 @@ export const unstarEntryTransaction = defineTransactionKind<UnstarPayload, Synce
     return { lastSyncId: res.lastSyncId }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads) {
-    await CollectionService.deleteMany(payloads.map((payload) => payload.entryId))
+  async persist(payloads, _result, context) {
+    await CollectionService.deleteMany(
+      withoutNewer(payloads, context).map((payload) => payload.entryId),
+    )
   },
   overlays: (payload) => [{ key: collectionOverlayKey(payload.entryId), value: null }],
   findAnswer(payload, { actions }) {
