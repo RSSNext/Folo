@@ -271,9 +271,9 @@ const getUnlogged = ({ tab, payload, isAdded }: SettingSyncQueueItem, rows: TabR
   return rest.length < entries.length ? Object.fromEntries(rest) : null
 }
 
-/** Rows of the change log behind this one came after the change was made. */
+/** Rows of the change log behind this one came after the change was made. 0 if nobody can tell. */
 const getKnownSyncId = ({ madeAfter, firstTry }: SettingSyncQueueItem) =>
-  madeAfter ?? firstTry?.after ?? 0
+  madeAfter || firstTry?.after || 0
 
 const BASE_RETRY_DELAY_MS = 1000
 const MAX_RETRY_DELAY_MS = 60_000
@@ -452,17 +452,22 @@ class SettingSyncQueue {
   }
 
   private readonly storageKey = "setting_sync_queue"
+  /** A storage that fails must hold up neither the changes nor what is done with an answer. */
   private persist() {
-    if (this.queue.length === 0) {
-      kv.deleteSync(this.storageKey)
-      return
-    }
+    try {
+      if (this.queue.length === 0) {
+        kv.deleteSync(this.storageKey)
+        return
+      }
 
-    const payload: PersistedSettingSyncQueue = {
-      ownerUserId: this.ownerUserId,
-      queue: this.queue,
+      const payload: PersistedSettingSyncQueue = {
+        ownerUserId: this.ownerUserId,
+        queue: this.queue,
+      }
+      kv.setSync(this.storageKey, JSON.stringify(payload))
+    } catch (error) {
+      console.error("[setting-sync] failed to keep the changes that wait", error)
     }
-    kv.setSync(this.storageKey, JSON.stringify(payload))
   }
 
   private isLoaded = false
@@ -714,11 +719,7 @@ class SettingSyncQueue {
       ...this.acknowledged.map(({ syncId }) => syncId),
     )
     for (const item of newItems) item.firstTry = startFirstTry(after)
-    try {
-      this.persist()
-    } catch (error) {
-      console.error("[setting-sync] failed to note a first try", error)
-    }
+    this.persist()
   }
 
   /**
@@ -965,10 +966,11 @@ class SettingSyncQueue {
     for (const [tab, payload] of Object.entries(remoteSettings.settings ?? {})) {
       const updated = remoteSettings.updated[tab]
       if (!updated || !payload || typeof payload !== "object") continue
-      this.applyRemoteTab(tab as RemoteSettingsTab, {
-        payload,
-        updated: new Date(updated).getTime(),
-      })
+      const state = { payload, updated: new Date(updated).getTime() }
+      // The answer took so long that the log has brought something newer meanwhile
+      const latestRow = this.latestRows.get(tab as RemoteSettingsTab)
+      if (latestRow && latestRow.updated > state.updated) continue
+      this.applyRemoteTab(tab as RemoteSettingsTab, state)
     }
   }
 

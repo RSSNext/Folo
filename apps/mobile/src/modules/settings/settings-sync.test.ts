@@ -1,7 +1,7 @@
 import type { SpotlightRule } from "@follow/shared/spotlight"
 import type { SyncAction, SyncAPI } from "@follow/store/sync/types"
 import { FollowAPIError } from "@follow-app/client-sdk"
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 
 /**
  * The settings with the queue that syncs them, on a phone whose storage outlives the app. Only
@@ -133,6 +133,7 @@ const launch = async (userId: string | null, { first, before, meanwhile }: Launc
     whenApplied: async () => {},
     reloadModel: async () => {},
   } as never)
+  app.syncStatus.setSyncEngineActive(true)
   app.transactionQueue.markSynced(cursor)
   app.ui.initializeDefaultUISettings()
   app.general.initializeDefaultGeneralSettings()
@@ -316,6 +317,33 @@ describe("a change that was not sent yet", () => {
       { tab: "general", unreadOnly: false },
     ])
     expect(app.general.getGeneralSettings().unreadOnly).toBe(false)
+  })
+
+  it("is sent once also when nothing can be written down any more", async () => {
+    await launch("me")
+    app.general.setGeneralSetting("unreadOnly", true)
+    app.ui.setUISetting("colorScheme", "dark")
+    const failing = vi.spyOn(storage, "set").mockImplementation(() => {
+      throw new Error("database or disk is full")
+    })
+    onTestFinished(() => failing.mockRestore())
+    requests.update.mockImplementation(async ({ tab }: { tab: string }) => {
+      if (tab === "appearance") throw new Error("fetch failed: offline")
+      return { code: 0, lastSyncId: 102 }
+    })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent().filter(({ tab }) => tab === "general")).toHaveLength(1)
+    expect(app.settingSyncQueue.queue).toMatchObject([{ tab: "appearance" }])
+
+    failing.mockRestore()
+    // Nor is it undone by what is older
+    await log(101, "general", { unreadOnly: false })
+    expect(app.general.getGeneralSettings().unreadOnly).toBe(true)
+    requests.update.mockReset().mockResolvedValue({ code: 0, lastSyncId: 103 })
+    app.settingSyncQueue.resume()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()).toEqual([{ tab: "appearance", colorScheme: "dark" }])
+    expect(storage.has("setting_sync_queue")).toBe(false)
   })
 
   it("does not get in the way when it cannot be read", async () => {
@@ -605,6 +633,27 @@ describe("changes from other devices", () => {
     expect(requests.get).not.toHaveBeenCalled()
   })
 
+  it("are not undone by settings that took longer to load", async () => {
+    await launch("me")
+    let answer!: (value: object) => void
+    requests.get.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    const loaded = app.settingSyncQueue.syncLocal()
+    await log(101, "general", { unreadOnly: true })
+    answer({
+      code: 0,
+      settings: { general: { unreadOnly: false }, appearance: { colorScheme: "dark" } },
+      updated: { general: "2026-12-26T11:59:59.000Z", appearance: "2026-12-26T11:59:59.000Z" },
+    })
+    await loaded
+    expect(general().unreadOnly).toBe(true)
+    expect(app.ui.getUISettings().colorScheme).toBe("dark")
+
+    // Those that are as new as the last row are as good
+    answerWith({ general: { unreadOnly: true, dimRead: true } }, "2026-12-26T12:00:00.000Z")
+    await app.settingSyncQueue.syncLocal()
+    expect(general().dimRead).toBe(true)
+  })
+
   it("bring Spotlight rules, and leave them alone when they say nothing of them", async () => {
     await launch("me")
     await loadFromServer({})
@@ -780,6 +829,23 @@ describe("a change that the server has and the log did not bring yet", () => {
 })
 
 describe("a change whose answer was lost", () => {
+  it("is looked up from its first try on if nobody was signed in when it was made", async () => {
+    await launch("me")
+    cursor = 0
+    await signOut()
+    app.general.setGeneralSetting("unreadOnly", true)
+    cursor = 100
+    app.transactionQueue.markSynced(cursor)
+    requests.update.mockRejectedValue(new Error("fetch failed: offline"))
+    signIn("me")
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(sent()).toHaveLength(1)
+    await launch("me")
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(askLog).toHaveBeenCalledWith(expect.objectContaining({ lastSyncId: 100 }))
+    expect(askLog).not.toHaveBeenCalledWith(expect.objectContaining({ lastSyncId: 0 }))
+  })
+
   const general = () => app.general.getGeneralSettings()
   const rules = () => app.spotlight.getSpotlightSettings().spotlights
   const otherRule = { ...rule, id: "rule-2", pattern: "RSS" }
