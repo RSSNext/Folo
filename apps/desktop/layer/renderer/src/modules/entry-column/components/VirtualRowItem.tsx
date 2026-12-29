@@ -56,9 +56,7 @@ export const VirtualRowItem: FC<VirtualRowItemProps> = memo(
         {isStickyItem && (
           <div
             className={clsx(
-              isActiveStickyItem
-                ? "sticky top-0 z-[1]"
-                : "absolute left-0 top-0 w-full will-change-transform",
+              isActiveStickyItem ? "sticky top-0 z-[1]" : "absolute left-0 top-0 w-full",
             )}
             style={
               !isActiveStickyItem

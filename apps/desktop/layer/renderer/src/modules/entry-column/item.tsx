@@ -80,7 +80,7 @@ export const EntryVirtualListItem = ({
   const isFirstItem = props["data-index"] === 0
 
   return (
-    <div className="absolute left-0 top-0 w-full will-change-transform" ref={ref} {...props}>
+    <div className="absolute left-0 top-0 w-full" ref={ref} {...props}>
       <EntryItemImpl
         entryId={entryId}
         view={view}
