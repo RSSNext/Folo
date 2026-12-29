@@ -1,16 +1,16 @@
 import type { Metadata } from 'next'
-import { headers } from 'next/headers'
 import { getTranslations } from 'next-intl/server'
 
 import { DownloadHero } from '~/components/widgets/download/DownloadHero'
 import { PlatformDownloads } from '~/components/widgets/download/PlatformDownloads'
-import { defaultLocale, locales } from '~/i18n/routing'
-import { detectPlatform } from '~/lib/platform'
+import { defaultLocale, generateLocaleParams, locales } from '~/i18n/routing'
 import { getLocaleAlternates } from '~/lib/seo'
 
 type LocaleParams = { locale?: string }
 
 const localeSet = new Set(locales)
+
+export const generateStaticParams = generateLocaleParams
 
 export async function generateMetadata({
   params,
@@ -32,14 +32,11 @@ export async function generateMetadata({
   }
 }
 
-export default async function DownloadPage() {
-  const headerList = await headers()
-  const ua = headerList.get('user-agent')?.toLowerCase()
-
+export default function DownloadPage() {
   return (
     <>
       <DownloadHero />
-      <PlatformDownloads detectedOS={detectPlatform(ua || '')} />
+      <PlatformDownloads />
     </>
   )
 }

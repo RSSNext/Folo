@@ -1,6 +1,4 @@
 const PRODUCTION_API_URL = 'https://api.folo.is'
-export const PRODUCTION_RSSHUB_ROUTES_URL =
-  'https://docs.rsshub.app/routes.json'
 const isDevelopment = process.env.NODE_ENV !== 'production'
 
 const HERO_ITEM_LIMIT = 12
@@ -51,16 +49,6 @@ type TrendingFeedsResponse = {
     }
   }>
 }
-
-export type RSSHubRoutesIndex = Record<
-  string,
-  {
-    name: string
-    url: string
-    heat?: number
-    categories?: string[]
-  }
->
 
 const HERO_FALLBACK: HeroTimelineItem[] = [
   {
@@ -412,35 +400,6 @@ const fetchJson = async <T>(url: string) => {
 const getTrendingLanguage = (locale?: string) =>
   locale === 'zh' ? 'cmn' : 'eng'
 
-export const buildDiscoverSourcesFromIndex = (
-  result: RSSHubRoutesIndex,
-): DiscoverSource[] => {
-  const uniqueByHost = new Map<string, DiscoverSource>()
-
-  for (const [key, value] of Object.entries(result)) {
-    const host = normalizeHost(value.url) || value.url
-    if (!host) continue
-
-    const nextItem = {
-      key,
-      name: value.name,
-      host,
-      heat: value.heat ?? 0,
-      categories: value.categories ?? [],
-    }
-
-    const existing = uniqueByHost.get(host)
-    if (!existing || nextItem.heat > existing.heat) {
-      uniqueByHost.set(host, nextItem)
-    }
-  }
-
-  return Array.from(uniqueByHost.values()).sort(
-    (left, right) =>
-      right.heat - left.heat || left.name.localeCompare(right.name),
-  )
-}
-
 export const getHeroTimelineItems = async (
   locale?: string,
 ): Promise<HeroTimelineItem[]> => {
@@ -484,19 +443,5 @@ export const getHeroTimelineItems = async (
   } catch (error) {
     console.error('Failed to load landing hero timeline items', error)
     return HERO_FALLBACK
-  }
-}
-
-export const getDiscoverSources = async (): Promise<DiscoverSource[]> => {
-  try {
-    const result = await fetchJson<RSSHubRoutesIndex>(
-      PRODUCTION_RSSHUB_ROUTES_URL,
-    )
-    const items = buildDiscoverSourcesFromIndex(result)
-
-    return items.length >= 8 ? items : DISCOVER_FALLBACK
-  } catch (error) {
-    console.error('Failed to load landing discover sources', error)
-    return DISCOVER_FALLBACK
   }
 }

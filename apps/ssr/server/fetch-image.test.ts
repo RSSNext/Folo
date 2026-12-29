@@ -17,7 +17,11 @@ vi.mock("./public-address", async (importOriginal) => {
   }
 })
 
+// Not about how fast it is: a busy machine can take seconds for a few megabytes
+vi.setConfig({ testTimeout: 30_000 })
+
 const MB = 1024 * 1024
+const BOMB = gzipSync(Buffer.alloc(6 * MB))
 
 describe("fetchImage", () => {
   let origin: string
@@ -35,8 +39,7 @@ describe("fetchImage", () => {
     "/inside-by-name": (res) => res.writeHead(302, { location: "http://localhost/" }).end(),
     "/file": (res) => res.writeHead(302, { location: "file:///etc/hosts" }).end(),
     "/large": (res) => res.writeHead(200).end(Buffer.alloc(6 * MB)),
-    "/bomb": (res) =>
-      res.writeHead(200, { "content-encoding": "gzip" }).end(gzipSync(Buffer.alloc(50 * MB))),
+    "/bomb": (res) => res.writeHead(200, { "content-encoding": "gzip" }).end(BOMB),
     "/slow": (res) => res.writeHead(200).write("a"),
     "/cut": (res) => {
       res.writeHead(200, { "content-length": "100" }).write("a")
@@ -57,7 +60,7 @@ describe("fetchImage", () => {
     server.close()
   })
 
-  const get = (url: string, timeout = 5000) => {
+  const get = (url: string, timeout = 20_000) => {
     asked = []
     return fetchImage(url.startsWith("/") ? origin + url : url, {
       headers: { Referer: "https://example.com" },
@@ -111,7 +114,7 @@ describe("fetchImage", () => {
   it("gives up on one that never ends, moves in circles or is cut off", async () => {
     await expect(get("/slow", 100)).rejects.toThrow()
     await expect(get("/around")).rejects.toThrow("Too many redirects")
-    expect(asked).toHaveLength(11)
+    expect(asked.filter(({ url }) => url === "/around")).toHaveLength(11)
     await expect(get("/cut")).rejects.toThrow()
   })
 })

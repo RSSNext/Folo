@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl'
 import * as React from 'react'
 
 import { Button } from '~/components/ui/button/Button'
+import { useCurrentPricingPlans } from '~/hooks/biz/use-current-pricing-plans'
 import { cx } from '~/lib/cn'
 import type { PricingPlan, PricingPlanLimit } from '~/lib/pricing-data'
 import { FEATURE_ORDER } from '~/lib/pricing-data'
@@ -73,9 +74,10 @@ const getVisibleFeatures = (plans: PricingPlan[]) =>
   )
 
 export const PricingPlans: Component<{ plans: PricingPlan[] }> = ({
-  plans,
+  plans: plansOfBuild,
 }) => {
   const pricingT = useTranslations('pricing')
+  const plans = useCurrentPricingPlans(plansOfBuild)
   const [billingPeriod, setBillingPeriod] =
     React.useState<BillingPeriod>('yearly')
 

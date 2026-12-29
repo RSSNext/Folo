@@ -23,6 +23,7 @@ import { EntryContentFallback } from "./components/entry-content/EntryContentFal
 import { EntryContentLoading } from "./components/entry-content/EntryContentLoading"
 import { EntryNoContent } from "./components/entry-content/EntryNoContent"
 import { EntryRenderError } from "./components/entry-content/EntryRenderError"
+import { InboxEmailStyle } from "./components/entry-content/InboxEmailStyle"
 import type { EntryContentProps } from "./components/entry-content/types"
 import { EntryAttachments } from "./components/EntryAttachments"
 import { EntryTitle } from "./components/EntryTitle"
@@ -64,6 +65,7 @@ const EntryContentImpl: Component<EntryContentProps> = ({
           <div className="mx-auto my-8 max-w-full cursor-auto">
             <ErrorBoundary fallback={EntryRenderError}>
               <ShadowDOM injectHostStyles={!isInbox}>
+                {isInbox && <InboxEmailStyle />}
                 <Renderer
                   entryId={entryId}
                   view={view}

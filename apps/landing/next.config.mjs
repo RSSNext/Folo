@@ -9,6 +9,8 @@ const isProd = process.env.NODE_ENV === 'production'
 const withNextIntl = createNextIntlPlugin('./src/i18n/request.ts')
 
 const nextConfig = {
+  // Every page is written to dist/client as a file; scripts/finish-export.ts adds the rest of the site
+  output: 'export',
   reactStrictMode: false,
   productionBrowserSourceMaps: true,
 
@@ -28,19 +30,6 @@ const nextConfig = {
     dangerouslyAllowSVG: true,
     contentSecurityPolicy:
       "default-src 'self'; script-src 'none'; sandbox; style-src 'unsafe-inline';",
-  },
-
-  async rewrites() {
-    return {
-      beforeFiles: [
-        { source: '/atom.xml', destination: '/feed' },
-        { source: '/sitemap.xml', destination: '/sitemap' },
-        {
-          source: '/.well-known/apple-app-site-association',
-          destination: '/apple-app-site-association',
-        },
-      ],
-    }
   },
 }
 
