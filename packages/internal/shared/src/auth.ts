@@ -14,6 +14,8 @@ import {
   twoFactorClient,
 } from "better-auth/client/plugins"
 
+import { startSocialSignIn } from "./social-sign-in"
+
 type AuthPlugin = AuthPlugins[number]
 
 export const baseAuthPlugins = [
@@ -75,6 +77,9 @@ export type AuthClient<ExtraPlugins extends BetterAuthClientPlugin[] = []> = Ret
 
 export type LoginRuntime = "browser" | "app"
 
+/** For how long the desktop app takes no second click, which would open a second page in the browser */
+const BROWSER_OPENING_MS = 1000
+
 export class Auth {
   authClient: AuthClient
 
@@ -108,6 +113,17 @@ export class Auth {
     })
   }
 
+  signInWithProvider = (provider: string, callbackURL: string) =>
+    startSocialSignIn(provider, () =>
+      this.authClient.signIn.social({
+        provider: provider as "google" | "github" | "apple",
+        callbackURL,
+        // A refused sign-in, such as account_not_linked, comes back to the app with `?error=`
+        // instead of ending on the API's error page
+        errorCallbackURL: callbackURL,
+      }),
+    )
+
   loginHandler = async (
     provider: string,
     runtime?: LoginRuntime,
@@ -120,7 +136,14 @@ export class Auth {
     const { email, password, headers } = args ?? {}
     const callbackURL = runtime === "app" ? `${this.options.webURL}/login` : this.options.webURL
     if (IN_ELECTRON && provider !== "credential" && provider !== "magicLink") {
-      window.open(`${this.options.webURL}/login?provider=${provider}`)
+      await startSocialSignIn(
+        provider,
+        async () => {
+          window.open(`${this.options.webURL}/login?provider=${provider}`)
+          return { error: null }
+        },
+        BROWSER_OPENING_MS,
+      )
     } else {
       if (provider === "credential") {
         if (!email || !password) {
@@ -145,13 +168,7 @@ export class Auth {
         )
       }
 
-      this.authClient.signIn.social({
-        provider: provider as "google" | "github" | "apple",
-        callbackURL,
-        // A refused sign-in, such as account_not_linked, comes back to the app with `?error=`
-        // instead of ending on the API's error page
-        errorCallbackURL: callbackURL,
-      })
+      await this.signInWithProvider(provider, callbackURL)
     }
   }
 }
