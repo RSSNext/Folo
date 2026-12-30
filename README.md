@@ -62,10 +62,10 @@ You can also install using the following methods maintained by our community:
 
 ![Star Folo on GitHub](https://github.com/user-attachments/assets/a08f9437-b24c-4388-8f01-2826e09eeaf2)
 
-<a href="https://next.ossinsight.io/widgets/official/compose-last-28-days-stats?repo_id=783512367" target="_blank" style="display: block" align="center">
+<a href="https://gitdebt.com/RSSNext/Folo?ref=readme" target="_blank" style="display: block" align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://next.ossinsight.io/widgets/official/compose-last-28-days-stats/thumbnail.png?repo_id=783512367&image_size=auto&color_scheme=dark" width="655" height="auto">
-    <img alt="Performance Stats of RSSNext/Folo - Last 28 days" src="https://next.ossinsight.io/widgets/official/compose-last-28-days-stats/thumbnail.png?repo_id=783512367&image_size=auto&color_scheme=light" width="655" height="auto">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.gitdebt.com/api/repos/RSSNext/Folo/stats/heatmap.svg?theme=dark" width="655" height="auto">
+    <img alt="Commits of RSSNext/Folo in the last 52 weeks" src="https://api.gitdebt.com/api/repos/RSSNext/Folo/stats/heatmap.svg?theme=light" width="655" height="auto">
   </picture>
 </a>
 
