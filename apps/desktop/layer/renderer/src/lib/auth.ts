@@ -40,7 +40,6 @@ export const {
   getAccountInfo,
   getProviders,
   getSession,
-  linkSocial,
   listAccounts,
   oneTimeToken,
   resetPassword,
@@ -56,4 +55,4 @@ export const {
 
 export const forgetPassword = auth.authClient.requestPasswordReset
 
-export const { loginHandler } = auth
+export const { linkProvider, loginHandler } = auth

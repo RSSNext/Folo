@@ -121,6 +121,12 @@ export class Auth {
       }),
     )
 
+  /** Adds an account of a provider to the one that is signed in, for which it is asked in the same way */
+  linkProvider = (provider: string) =>
+    startSocialSignIn(provider, () =>
+      this.authClient.linkSocial({ provider: provider as "google" | "github" | "apple" }),
+    )
+
   loginHandler = async (
     provider: string,
     runtime?: LoginRuntime,

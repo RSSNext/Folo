@@ -43,9 +43,9 @@ const handlePageShow = (event: PageTransitionEvent) => {
 }
 
 /**
- * Starts a sign-in with a provider, unless another one is under way. That is until it has failed,
- * until one comes back to the page, which a browser can show just as it was left, or until the server
- * or the provider has taken too long.
+ * Starts a sign-in with a provider, or the linking of one, unless another is under way. That is until
+ * it has failed, until one comes back to the page, which a browser can show just as it was left, or
+ * until the server or the provider has taken too long.
  *
  * The server knows a sign-in again by a cookie, which has the last one alone. Of two that are started
  * at once the browser can go on with the first, which then comes back with `state_mismatch`.
