@@ -14,7 +14,7 @@ import {
   twoFactorClient,
 } from "better-auth/client/plugins"
 
-import { startSocialSignIn } from "./social-sign-in"
+import { openSocialSignInPage, startSocialSignIn } from "./social-sign-in"
 
 type AuthPlugin = AuthPlugins[number]
 
@@ -77,9 +77,6 @@ export type AuthClient<ExtraPlugins extends BetterAuthClientPlugin[] = []> = Ret
 
 export type LoginRuntime = "browser" | "app"
 
-/** For how long the desktop app takes no second click, which would open a second page in the browser */
-const BROWSER_OPENING_MS = 1000
-
 export class Auth {
   authClient: AuthClient
 
@@ -136,14 +133,9 @@ export class Auth {
     const { email, password, headers } = args ?? {}
     const callbackURL = runtime === "app" ? `${this.options.webURL}/login` : this.options.webURL
     if (IN_ELECTRON && provider !== "credential" && provider !== "magicLink") {
-      await startSocialSignIn(
-        provider,
-        async () => {
-          window.open(`${this.options.webURL}/login?provider=${provider}`)
-          return { error: null }
-        },
-        BROWSER_OPENING_MS,
-      )
+      openSocialSignInPage(provider, () => {
+        window.open(`${this.options.webURL}/login?provider=${provider}`)
+      })
     } else {
       if (provider === "credential") {
         if (!email || !password) {

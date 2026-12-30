@@ -55,6 +55,8 @@ const offline: Answer = async () => {
 }
 
 let answer: Answer
+/** How long the page takes to know that nobody is signed in */
+let sessionMs: number
 let requests: { provider: string; callbackURL: string }[]
 let root: Root
 let container: HTMLElement
@@ -91,10 +93,14 @@ beforeEach(() => {
   vi.useFakeTimers()
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   answer = accepted
+  sessionMs = 0
   requests = []
   fetchMock.mockImplementation(async (input, init) => {
     const { pathname } = new URL(input instanceof Request ? input.url : input)
-    if (pathname !== "/better-auth/sign-in/social") return json(null)
+    if (pathname !== "/better-auth/sign-in/social") {
+      await new Promise((resolve) => setTimeout(resolve, sessionMs))
+      return json(null)
+    }
     expect(init?.method).toBe("POST")
     requests.push(JSON.parse(init!.body as string))
     // Long enough for a second click
@@ -102,6 +108,7 @@ beforeEach(() => {
     return answer()
   })
   vi.spyOn(window.location, "href", "set").mockImplementation(() => {})
+  window.stop = vi.fn()
   container = document.createElement("div")
   document.body.append(container)
   root = createRoot(container)
@@ -179,24 +186,44 @@ describe.each([
   it("works again when the provider's page does not open", async () => {
     await open(page)
     await click("google")
-    await pass(9000)
+    await pass(300 + 9900)
     expect(getButton("github")!.disabled).toBe(true)
-    await pass(1000)
+    await pass(200)
+    expect(window.stop).not.toHaveBeenCalled()
+
+    // The first one may still open, but no longer beside the second
     await click("github")
+    expect(window.stop).toHaveBeenCalledOnce()
     expect(requests).toHaveLength(2)
   })
 
-  it("is not freed by the late failure of a sign-in that was given up", async () => {
+  it("starts one sign-in when the connection is so slow that one clicks on and on", async () => {
+    answer = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15_000))
+      return accepted()
+    }
+    await open(page)
+    for (let second = 0; second < 20; second += 1) {
+      await click("google")
+      await pass(1000)
+    }
+    expect(requests).toHaveLength(1)
+  })
+
+  it("works again when the server does not answer, and is not freed by its late failure", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
     answer = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 11_000))
+      await new Promise((resolve) => setTimeout(resolve, 31_000))
       return refused()
     }
     await open(page)
     await click("google")
-    await pass(10_000)
+    await pass(29_000)
+    expect(getButton("github")!.disabled).toBe(true)
+    await pass(1000)
     answer = accepted
     await click("github")
+    expect(window.stop).toHaveBeenCalledOnce()
     await pass(2000)
     expect(getButton("google")!.disabled).toBe(true)
   })
@@ -213,6 +240,16 @@ describe("the sign-in page with a provider in its address", () => {
     expect(requests).toHaveLength(1)
     await click("google")
     expect(requests).toHaveLength(2)
+  })
+
+  // The page shows its buttons until it knows that nobody is signed in, which takes seconds for some
+  it("starts none beside the one that somebody has started while it was loading", async () => {
+    sessionMs = 2000
+    await open(<Login />, "/login?provider=google")
+    await click("google")
+    await pass(1000)
+    await pass(2000)
+    expect(requests).toHaveLength(1)
   })
 
   it("shows the buttons when one comes back", async () => {
