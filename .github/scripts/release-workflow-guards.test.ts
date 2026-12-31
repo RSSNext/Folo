@@ -35,6 +35,14 @@ describe("release build workflow guards", () => {
     expect(desktopWorkflow).toContain("release(mobile):")
   })
 
+  // The Linux download in the README, the web app's download link and the API's update routes for older
+  // desktop apps all follow the latest release, which has to be one of the desktop app
+  it("leaves the latest release to the desktop app when a mobile update is published", () => {
+    const command = workflow("publish-ota.yml").match(/gh release create(?:.*\\\n)*.*/)?.[0]
+
+    expect(command).toContain("--latest=false")
+  })
+
   // The sync PRs that merge main and mobile-main back into dev are opened with GITHUB_TOKEN, which
   // starts no pull_request workflows. Their auto-merge waits for dev's required checks, so those
   // checks have to run on pushes to both release branches.
