@@ -2,13 +2,15 @@ import type { Metadata } from 'next'
 import { getTranslations } from 'next-intl/server'
 
 import { PricingPlans } from '~/components/widgets/pricing/PricingPlans'
-import { defaultLocale, locales } from '~/i18n/routing'
-import { fetchPricingPlans } from '~/lib/pricing-data'
+import { defaultLocale, generateLocaleParams, locales } from '~/i18n/routing'
+import { getPricingPlans } from '~/lib/pricing-data'
 import { getLocaleAlternates } from '~/lib/seo'
 
 type LocaleParams = { locale?: string }
 
 const localeSet = new Set(locales)
+
+export const generateStaticParams = generateLocaleParams
 
 export async function generateMetadata({
   params,
@@ -31,7 +33,7 @@ export async function generateMetadata({
 }
 
 export default async function PricingPage() {
-  const plans = await fetchPricingPlans()
+  const plans = await getPricingPlans()
 
   return <PricingPlans plans={plans} />
 }

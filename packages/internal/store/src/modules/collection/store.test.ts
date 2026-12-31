@@ -94,7 +94,7 @@ describe("collectionSyncService", () => {
     await collectionActions.reconcileFromRemote({
       collections: [],
       entryIdsNotInCollections: ["entry1"],
-      reset: true,
+      completeView: FeedViewType.Articles,
     })
 
     expect(useCollectionStore.getState().collections.entry1).toBeDefined()

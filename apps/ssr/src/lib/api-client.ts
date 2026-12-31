@@ -8,7 +8,22 @@ import { ofetch } from "ofetch"
 
 import PKG from "../../../desktop/package.json"
 
+/** Where a server finds the API in its own network. The browser still asks VITE_API_URL. */
+const API_ORIGIN = process.env.API_ORIGIN
+
+/**
+ * The API limits how often a visitor may ask, and knows them by this header, which Cloudflare sets on
+ * the way to VITE_API_URL. A server that does not go that way has to say itself for whom it asks. All
+ * visitors would share one limit otherwise.
+ */
+const getVisitorHeaders = (): Record<string, string> => {
+  const address = API_ORIGIN && requestContext.get("req")?.headers["x-folo-client-address"]
+  return address ? { "CF-Connecting-IP": String(address) } : {}
+}
+
 const getBaseURL = () => {
+  if (API_ORIGIN) return API_ORIGIN
+
   const req = requestContext.get("req")!
   const { host } = req.headers
   let baseURL = env.VITE_API_URL
@@ -18,6 +33,7 @@ const getBaseURL = () => {
   }
   return baseURL
 }
+
 export const createApiFetch = () => {
   const baseURL = getBaseURL()
 
@@ -30,7 +46,7 @@ export const createApiFetch = () => {
 
       const header = new Headers(context.options.headers)
 
-      const headers = createSSRAPIHeaders({ version: PKG.version })
+      const headers = { ...createSSRAPIHeaders({ version: PKG.version }), ...getVisitorHeaders() }
 
       Object.entries(headers).forEach(([key, value]) => {
         header.set(key, value)
@@ -63,7 +79,7 @@ export const createFollowClient = () => {
     const { options } = ctx
     const header = new Headers(options.headers)
 
-    const headers = createSSRAPIHeaders({ version: PKG.version })
+    const headers = { ...createSSRAPIHeaders({ version: PKG.version }), ...getVisitorHeaders() }
 
     Object.entries(headers).forEach(([key, value]) => {
       header.set(key, value)

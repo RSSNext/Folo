@@ -127,9 +127,16 @@ const refreshEntriesTail = async (query: Query) => {
   await observer.fetchNextPage({ cancelRefetch: false })
 }
 
-// `since` is read from the server's clock and `dataUpdatedAt` from this device's, so a list only
+// Where the app cannot read the clock of the server, a list has the time of this device. So it only
 // counts as fetched after the new entries when it is later by more than any likely clock skew
 const CLOCK_SKEW_MARGIN_MS = 5 * 60 * 1000
+
+/**
+ * When the edge of a list was asked for at which new entries arrive. Its other end says nothing
+ * about that, and one loads it by scrolling.
+ */
+const getEdgeRequestedAt = ({ pages }: EntriesQueryData, isOldestFirst: boolean) =>
+  pages.at(isOldestFirst ? -1 : 0)?.requestedAt ?? 0
 
 /**
  * New entries arrived for these views, or perhaps for any. Fetch the edge of the entry lists that
@@ -143,7 +150,7 @@ export const refreshEntriesHead = async ({
   since,
 }: {
   views?: FeedViewType[]
-  /** Lists fetched after this moment already contain the new entries. */
+  /** Lists asked for after this moment, by the clock of the server, have the new entries. */
   since?: number
 }) => {
   const client = queryClient()
@@ -168,9 +175,11 @@ export const refreshEntriesHead = async ({
       if (isCollectionQuery || params.aiSort) return
       if (!query.isActive() || query.state.fetchStatus === "fetching") return
       if (!query.state.data) return
-      if (since !== undefined && query.state.dataUpdatedAt > since + CLOCK_SKEW_MARGIN_MS) return
+      const isOldestFirst = params.sortOrder === "asc"
+      const requestedAt = getEdgeRequestedAt(query.state.data as EntriesQueryData, isOldestFirst)
+      if (since !== undefined && requestedAt > since + CLOCK_SKEW_MARGIN_MS) return
 
-      if (params.sortOrder === "asc") {
+      if (isOldestFirst) {
         await refreshEntriesTail(query)
         return
       }

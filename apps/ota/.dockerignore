@@ -1,0 +1,3 @@
+*
+!dist/node/server.mjs
+!src/node/microsoft-root-ca-2011.pem

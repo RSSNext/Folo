@@ -1,7 +1,7 @@
 {
   "name": "Folo",
   "type": "module",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "private": true,
   "description": "Follow everything in one place",
   "author": "Folo Team",
@@ -105,5 +105,5 @@
   },
   "runtimeVersion": "1.19.0",
   "productName": "Folo",
-  "mainHash": "fbf84ba5a4b1c438e3fce4fe2a7eca543ed8db12b9269358663f1b7a12dbc8ef"
+  "mainHash": "7b00b3cf3ba8c1d3c771eb0cc44cb7620549d4513ef7360a6a948d9c61528f35"
 }

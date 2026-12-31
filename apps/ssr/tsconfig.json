@@ -31,6 +31,7 @@
     "./src/**/*.ts",
     "./src/**/*.tsx",
     "./index.ts",
+    "./server/**/*.ts",
     "./api/index.ts",
     "./scripts/**/*.ts",
     "tsdown.config.ts",

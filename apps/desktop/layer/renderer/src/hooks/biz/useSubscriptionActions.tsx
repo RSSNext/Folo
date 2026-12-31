@@ -122,7 +122,8 @@ export const useBatchUpdateSubscription = () => {
     }: {
       feedIdList: string[]
       category?: string | null
-      view: number
+      /** Only to move them there: without it each of them stays in its view */
+      view?: number
     }) => {
       await subscriptionSyncService.batchUpdateSubscription({
         category,

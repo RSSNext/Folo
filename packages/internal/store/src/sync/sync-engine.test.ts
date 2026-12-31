@@ -1,4 +1,5 @@
 import { FeedViewType } from "@follow/constants"
+import { SyncTransactionService } from "@follow/database/services/sync-transaction"
 import { FollowAPIError } from "@follow-app/client-sdk"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -22,6 +23,7 @@ import { useUserStore } from "../modules/user/store"
 import type { FollowAPI } from "../types"
 import { clearAccountInSession, startSessionCheck } from "./account"
 import { registerSyncModel } from "./model-registry"
+import { trackServerTime } from "./server-clock"
 import { syncEngine } from "./sync-engine"
 import { isSyncEngineActive } from "./sync-status"
 import { transactionQueue } from "./transaction-queue"
@@ -79,6 +81,7 @@ vi.mock("@follow/database/services/sync-meta", () => ({
 vi.mock("@follow/database/services/sync-transaction", () => ({
   SyncTransactionService: {
     insert: vi.fn(async () => {}),
+    setPayload: vi.fn(async () => {}),
     deleteMany: vi.fn(async () => {}),
     getAll: vi.fn(async () => []),
     reset: vi.fn(async () => {}),
@@ -683,6 +686,71 @@ describe("syncEngine", () => {
     expect(syncEngine.getLastSyncId()).toBe(14)
   })
 
+  it("shows what is followed again although the change log only has the unfollow", async () => {
+    seedCursor(10)
+    const subscription = {
+      feedId: "feed-1",
+      listId: null,
+      inboxId: null,
+      userId: "user-1",
+      view: FeedViewType.Articles,
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: "Mine",
+      category: "News",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      type: "feed" as const,
+    }
+    subscriptionActions.upsertManyInSession([subscription])
+    const feed = { type: "feed", id: "feed-1", url: "https://example.com/feed.xml", title: "Feed" }
+    const createMock = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"))
+    apiContext.provide({
+      subscriptions: {
+        get: subscriptionsGetMock,
+        delete: async () => ({ code: 0, lastSyncId: 11 }),
+        create: createMock,
+      },
+      reads: { get: readsGetMock },
+    } as unknown as FollowAPI)
+    const getTitle = () => useSubscriptionStore.getState().data["feed-1"]?.title
+    const row = (id: number, action: "I" | "D") =>
+      createAction({
+        id,
+        model: "subscription",
+        modelId: "feed-1",
+        action,
+        data: action === "I" ? { ...subscription, feeds: feed } : null,
+      })
+    const pull = async (...actions: SyncAction[]) => {
+      deltaMock.mockResolvedValueOnce(deltaResponse(actions))
+      await syncEngine.pull("interval")
+    }
+
+    await subscriptionSyncService.unsubscribe("feed-1")
+    await transactionQueue.flush()
+    await subscriptionSyncService.undoUnsubscribe({
+      url: feed.url,
+      feedId: "feed-1",
+      listId: undefined,
+      view: subscription.view,
+      category: subscription.category,
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: subscription.title,
+    })
+    await transactionQueue.flush()
+    await pull(row(11, "D"))
+    expect(getTitle()).toBe("Mine")
+
+    createMock.mockResolvedValue({ code: 0, feed, list: null, unread: {}, lastSyncId: 12 })
+    transactionQueue.resume()
+    await transactionQueue.flush()
+    expect(transactionQueue.getPendingCount()).toBe(0)
+    expect(getTitle()).toBe("Mine")
+    await pull(row(12, "I"), row(13, "D"))
+    expect(getTitle()).toBeUndefined()
+  })
+
   it("keeps a confirmed unfollow out of a subscription list read from a lagging replica", async () => {
     seedCursor(10)
     deltaMock.mockResolvedValueOnce(deltaResponse([], { lastSyncId: 10 }))
@@ -909,7 +977,13 @@ describe("syncEngine", () => {
         await pull(row(21, true), row(22, false))
         expect(isRead()).toBe(true)
 
+        // The database has it already, and must not have the older one again for a moment
+        entryPatchManyMock.mockClear()
         await request.answer(21)
+        expect(entryPatchManyMock).not.toHaveBeenCalledWith({
+          entry: { read: true },
+          entryIds: ["entry1"],
+        })
         await vi.waitFor(() => expect(isRead()).toBe(false))
         expect(entryPatchManyMock).toHaveBeenLastCalledWith({
           entry: { read: false },
@@ -921,6 +995,10 @@ describe("syncEngine", () => {
         await pull(row(21, true), row(22, false))
         await request.answer(23)
         expect(isRead()).toBe(true)
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read: true },
+          entryIds: ["entry1"],
+        })
 
         await pull(row(23, true))
         expect(isRead()).toBe(true)
@@ -931,6 +1009,265 @@ describe("syncEngine", () => {
         await request.refuse()
 
         expect(isRead()).toBe(true)
+      })
+
+      it("stays if the server had nothing to change, as it was read there before", async () => {
+        await request.answer(21)
+        await pull(row(21, true), row(22, false))
+        expect(isRead()).toBe(false)
+        await unreadSyncService.markEntriesAsRead(["entry1"])
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalledTimes(2))
+        // The answer names the newest id then, which is about something else
+        await request.answer(23)
+        await pull(createAction({ id: 23, data: { entryIds: ["entry2"], read: true, feeds: {} } }))
+        transactionQueue.getOverlays()
+        expect(isRead()).toBe(true)
+      })
+    })
+
+    describe("a mark that something is unread", () => {
+      const request = createRequest()
+      const row = (id: number, entryId: string, read = false) =>
+        createAction({ id, data: { entryIds: [entryId], read, isInbox: false, feeds: {} } })
+      const isRead = () => useEntryStore.getState().data.entry1?.read
+      const mark = async () => {
+        apiContext.provide({
+          subscriptions: { get: subscriptionsGetMock },
+          reads: { get: readsGetMock, markAsUnread: request.send },
+        } as never)
+        const sentBefore = request.send.mock.calls.length
+        await unreadSyncService.markEntryAsUnread("entry1")
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(request.send).toHaveBeenCalledTimes(sentBefore + 1))
+      }
+
+      beforeEach(async () => {
+        vi.useFakeTimers()
+        seedCursor(20)
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: { entry1: { ...createEntry("entry1", "feed-1"), read: true } },
+          entryIdSet: new Set(["entry1"]),
+        }))
+        await pull()
+        await mark()
+        return async () => {
+          await request.end()
+          vi.useRealTimers()
+        }
+      })
+      const expectStored = (read: boolean) =>
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read },
+          entryIds: ["entry1"],
+        })
+
+      it("is over if the server had nothing to change, as with what is not in the timeline", async () => {
+        // The answer names the newest id then
+        await request.answer(22)
+        expect(isRead()).toBe(false)
+        await pull(row(21, "entry2"), row(22, "entry2", true))
+        expect(isRead()).toBe(true)
+        expectStored(true)
+        expect(useUnreadStore.getState().data["feed-1"] ?? 0).toBe(0)
+
+        // Nothing is left to wait for if this device has it already
+        await mark()
+        expect(isRead()).toBe(false)
+        await request.answer(22)
+        expect(isRead()).toBe(true)
+        expectStored(true)
+      })
+
+      it("stays if the change log has it, also from an earlier try", async () => {
+        await pull(row(21, "entry1"))
+        await request.answer(21)
+        expect(isRead()).toBe(false)
+        expectStored(false)
+      })
+
+      it("stays if the log had it from an earlier try before the app was started again", async () => {
+        await request.end()
+        await unreadActions.reset()
+        // The database has it as it is on the server
+        useEntryStore.setState((state) => ({
+          data: { entry1: { ...state.data.entry1!, read: false } },
+        }))
+        const payload = { entryId: "entry1", isInbox: false, id: "feed-1" }
+        vi.mocked(SyncTransactionService.getAll).mockResolvedValueOnce([
+          {
+            id: "left",
+            kind: "reads.mark-entry-unread",
+            payload,
+            createdAt: new Date(),
+            userId: "user-1",
+          },
+        ])
+        await transactionQueue.restore()
+        void transactionQueue.flush()
+        await vi.advanceTimersByTimeAsync(0)
+        await request.answer(20)
+        expect(isRead()).toBe(false)
+      })
+
+      it("stays as long as the change log cannot be fetched", async () => {
+        await request.answer(21)
+        deltaMock.mockRejectedValue(new TypeError("Failed to fetch"))
+        await vi.advanceTimersByTimeAsync(10 * 60_000)
+        transactionQueue.getOverlays()
+        expect(isRead()).toBe(false)
+
+        await pull(row(21, "entry1"))
+        expect(isRead()).toBe(false)
+      })
+
+      it("stays if everything is loaded anew, as the log says nothing of it then", async () => {
+        await request.answer(21)
+        deltaMock.mockResolvedValueOnce(deltaResponse([], { reset: true }))
+        stateMock.mockResolvedValue({ code: 0, data: { lastSyncId: 50 } })
+        await syncEngine.pull("interval")
+        expect(syncEngine.getLastSyncId()).toBe(50)
+        expect(isRead()).toBe(false)
+      })
+    })
+
+    describe("a mark that the server refuses", () => {
+      const refused = new FollowAPIError("No", 422)
+      const [markAsRead, markAsUnread, markAllAsRead] = [vi.fn(), vi.fn(), vi.fn()]
+      const isRead = () => useEntryStore.getState().data.entry1?.read
+      const getCount = () => useUnreadStore.getState().data["feed-1"] ?? 0
+      const setRead = (read: boolean) =>
+        useEntryStore.setState((state) => ({
+          ...state,
+          data: { entry1: createEntry("entry1", "feed-1", read) },
+          entryIdSet: new Set(["entry1"]),
+        }))
+      const markAll = () => unreadSyncService.markFeedAsRead("feed-1")
+      const mark = (read: boolean) =>
+        read
+          ? unreadSyncService.markEntryAsRead("entry1")
+          : unreadSyncService.markEntryAsUnread("entry1")
+      const settle = async () => {
+        void transactionQueue.flush()
+        await vi.advanceTimersByTimeAsync(5000)
+      }
+
+      beforeEach(async () => {
+        vi.useFakeTimers()
+        seedCursor(20)
+        deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 20 }))
+        await syncEngine.pull("interval")
+        setRead(false)
+        await unreadActions.upsertMany({ "feed-1": 1 }, { reset: true })
+        readsGetMock.mockResolvedValue({ data: { "feed-1": 1 } })
+        for (const one of [markAsRead, markAsUnread, markAllAsRead]) {
+          one.mockReset().mockResolvedValue({ code: 0, lastSyncId: 20, data: { read: {} } })
+        }
+        apiContext.provide({
+          reads: { get: readsGetMock, markAsRead, markAsUnread, markAllAsRead },
+        } as never)
+        return () => {
+          transactionQueue.clearInSession()
+          vi.useRealTimers()
+        }
+      })
+
+      it.each([
+        { name: "it", first: () => mark(true) },
+        { name: "everything", first: markAll },
+      ])(
+        "leaves it unread if $name was marked and it was made unread again before the answer",
+        async ({ first }) => {
+          markAsRead.mockRejectedValue(refused)
+          markAllAsRead.mockRejectedValue(refused)
+          await first()
+          await mark(false)
+          await settle()
+          // The log has reached the second mark, and says nothing, as it changed nothing
+          await pull()
+          transactionQueue.getOverlays()
+          expect(isRead()).toBe(false)
+          expect(getCount()).toBe(1)
+        },
+      )
+
+      it.each([
+        { name: "it was marked, and made unread again", first: () => mark(true), wasRead: false },
+        { name: "everything was marked, and it made unread again", first: markAll, wasRead: false },
+        { name: "it was made unread, and marked again", first: () => mark(false), wasRead: true },
+      ])("leaves it as it was if both are refused: $name", async ({ first, wasRead }) => {
+        const count = wasRead ? 0 : 1
+        setRead(wasRead)
+        await unreadActions.upsertMany({ "feed-1": count }, { reset: true })
+        readsGetMock.mockResolvedValue({ data: { "feed-1": count } })
+        for (const one of [markAsRead, markAsUnread, markAllAsRead]) one.mockRejectedValue(refused)
+        await first()
+        await mark(wasRead)
+        await settle()
+        expect(isRead()).toBe(wasRead)
+        // A recount would not mend it, as it finds what is confirmed already
+        expect(getCount()).toBe(count)
+      })
+
+      it("does not show it as unread while a later one still waits", async () => {
+        let answer!: (value: object) => void
+        const waiting = new Promise((resolve) => (answer = resolve))
+        markAsRead.mockRejectedValueOnce(refused).mockReturnValue(waiting)
+        await mark(true)
+        await mark(false)
+        await mark(true)
+        void transactionQueue.flush()
+        await vi.waitFor(() => expect(markAsRead).toHaveBeenCalledTimes(2))
+        expect(isRead()).toBe(true)
+        answer({ code: 0, lastSyncId: 21 })
+        await settle()
+      })
+
+      describe("after the app was started again, and another device had done the same", () => {
+        /** The change log had brought that before the end. The database has it as the server has. */
+        const startWith = async (read: boolean, kind: string, payload: object) => {
+          setRead(read)
+          await unreadActions.upsertMany({ "feed-1": read ? 0 : 1 }, { reset: true })
+          readsGetMock.mockResolvedValue({ data: { "feed-1": read ? 0 : 1 } })
+          vi.mocked(SyncTransactionService.getAll).mockResolvedValueOnce([
+            { id: "left", kind, payload, createdAt: new Date(), userId: "user-1" },
+          ])
+          for (const one of [markAsRead, markAsUnread, markAllAsRead]) {
+            one.mockRejectedValue(refused)
+          }
+          await transactionQueue.restore()
+          await settle()
+        }
+        const counts = { unreadCountById: { "feed-1": 1 }, unreadBefore: { "feed-1": 1 } }
+
+        it.each([
+          { kind: "reads.mark-entries-read", payload: { entryIds: ["entry1"], isInbox: false } },
+          {
+            kind: "reads.mark-all-read",
+            payload: { ids: ["feed-1"], entryIds: ["entry1"], args: {} },
+          },
+          {
+            kind: "reads.mark-all-read",
+            payload: {
+              ids: ["feed-1"],
+              entryIds: ["entry1"],
+              args: {},
+              time: { insertedBefore: Date.parse("2026-06-01T00:00:00.000Z") },
+            },
+          },
+        ])("leaves it read: $kind", async ({ kind, payload }) => {
+          await startWith(true, kind, { ...payload, ...counts })
+          expect(isRead()).toBe(true)
+          expect(getCount()).toBe(0)
+        })
+
+        it("leaves it unread", async () => {
+          const payload = { entryId: "entry1", isInbox: false, id: "feed-1" }
+          await startWith(false, "reads.mark-entry-unread", payload)
+          expect(isRead()).toBe(false)
+          expect(getCount()).toBe(1)
+        })
       })
     })
 
@@ -965,6 +1302,9 @@ describe("syncEngine", () => {
         expect(isStarred()).toBe(true)
 
         await request.answer(22)
+        expect(collectionUpsertManyMock).toHaveBeenLastCalledWith([
+          expect.objectContaining({ entryId: "entry1" }),
+        ])
         await pull(row(22, true))
         expect(isStarred()).toBe(true)
       })
@@ -975,6 +1315,16 @@ describe("syncEngine", () => {
 
         expect(isStarred()).toBe(false)
         expect(collectionDeleteManyMock).toHaveBeenLastCalledWith(["entry1"])
+      })
+
+      it("wins if it is newer, when the log brings both before the answer", async () => {
+        await pull(row(21, true), row(22, false))
+        expect(isStarred()).toBe(true)
+        collectionUpsertManyMock.mockClear()
+        await request.answer(21)
+        expect(isStarred()).toBe(false)
+        // The database has it already, and must not have the older one again for a moment
+        expect(collectionUpsertManyMock.mock.calls.flat(2)).toEqual([])
       })
 
       it("is there when the own one is refused", async () => {
@@ -1426,6 +1776,469 @@ describe("syncEngine", () => {
     })
   })
 
+  describe("a change whose answer was lost, once more than a minute has passed", () => {
+    const { Articles, Videos } = FeedViewType
+    /** All changes go through this. The first tries fail as without a connection. */
+    const send = vi.fn(async (_body: unknown): Promise<object> => ({}))
+    let log: SyncAction[] = []
+
+    const mark = (id: number, entryIds: string[], read: boolean) =>
+      createAction({ id, data: { entryIds, read, isInbox: false, feeds: {} } })
+    const star = { entryId: "entry1", feedId: "feed-1", view: Articles }
+    const starRow = (id: number, isStarred: boolean) =>
+      createAction({
+        id,
+        model: "collection",
+        modelId: "entry1",
+        action: isStarred ? "I" : "D",
+        data: isStarred ? { ...star, createdAt: "2026-09-16T00:00:00.000Z" } : null,
+      })
+    const follow = (feedId: string, fields: object = {}) => ({
+      feedId,
+      listId: null,
+      inboxId: null,
+      userId: "user-1",
+      view: Articles,
+      isPrivate: false,
+      hideFromTimeline: null,
+      title: null,
+      category: "Daily",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      type: "feed" as const,
+      ...fields,
+    })
+    const edited = (id: number, feedId: string, data: object) =>
+      createAction({ id, model: "subscription", modelId: feedId, data })
+    const followed = (id: number, feedId: string, fields: object = {}) =>
+      createAction({
+        id,
+        model: "subscription",
+        modelId: feedId,
+        action: "I",
+        data: {
+          ...follow(feedId, fields),
+          feeds: { type: "feed", id: feedId, url: `https://example.com/${feedId}`, title: feedId },
+        },
+      })
+    const unfollowed = (id: number, feedId: string) =>
+      createAction({ id, model: "subscription", modelId: feedId, action: "D" })
+
+    /** What the change log has by then. Nothing of it is known here before it is asked. */
+    const loseAnswer = async (make: () => Promise<unknown>, actions: SyncAction[]) => {
+      send.mockRejectedValue(new TypeError("Failed to fetch"))
+      void make()
+      await transactionQueue.flush()
+      expect(send).toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(59_000)
+      // An answer to a follow has what is followed
+      const feed = { type: "feed", id: "feed-1", url: "https://example.com/feed-1" }
+      send.mockReset().mockResolvedValue({ code: 0, lastSyncId: 90, feed })
+      log = actions.map((action) => ({ ...action, createdAt: new Date().toISOString() }))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+      // What was sent again stays on top until the log has it
+      if (send.mock.calls.length === 0) expect(transactionQueue.getOverlays().size).toBe(0)
+    }
+    const getEntries = () => useEntryStore.getState().data
+    const getFollowed = () => useSubscriptionStore.getState().data
+    const getUnread = () => useUnreadStore.getState().data["feed-1"]
+
+    beforeEach(async () => {
+      vi.useFakeTimers()
+      seedCursor(20)
+      log = []
+      deltaMock.mockImplementation(async ({ lastSyncId }: { lastSyncId: number }) =>
+        deltaResponse(
+          log.filter(({ id }) => id > lastSyncId),
+          { lastSyncId: Math.max(lastSyncId, log.at(-1)?.id ?? 0) },
+        ),
+      )
+      useEntryStore.setState((state) => ({
+        ...state,
+        data: {
+          entry1: createEntry("entry1", "feed-1"),
+          entry2: createEntry("entry2", "feed-1"),
+          entry3: createEntry("entry3", "feed-1", true),
+        },
+        entryIdSet: new Set(["entry1", "entry2", "entry3"]),
+      }))
+      apiContext.provide({
+        subscriptions: {
+          get: subscriptionsGetMock,
+          create: send,
+          update: send,
+          batchUpdate: send,
+          delete: send,
+        },
+        categories: { update: send, delete: send },
+        collections: { post: send, delete: send },
+        reads: { get: readsGetMock, markAsRead: send, markAsUnread: send },
+      } as never)
+      await syncEngine.pull("interval")
+      subscriptionActions.upsertManyInSession([
+        follow("feed-1"),
+        follow("feed-2"),
+        { ...follow("list-1", { category: null }), feedId: null, listId: "list-1", type: "list" },
+      ])
+      unreadActions.upsertManyInSession([{ id: "feed-1", count: 5 }])
+      return () => {
+        transactionQueue.clearInSession()
+        vi.useRealTimers()
+      }
+    })
+
+    it("does not mark as read again what is unread by now", async () => {
+      await loseAnswer(
+        () => unreadSyncService.markEntriesAsRead(["entry1", "entry2"]),
+        [mark(21, ["entry1", "entry2"], true), mark(22, ["entry1"], false)],
+      )
+      expect(send).not.toHaveBeenCalled()
+      expect(getEntries().entry1?.read).toBe(false)
+      expect(getEntries().entry2?.read).toBe(true)
+    })
+
+    it("marks only the rest if the log has some of it", async () => {
+      const data = { entryIds: ["entry1"], read: true, isInbox: false, feeds: { "feed-1": 1 } }
+      await loseAnswer(
+        () => unreadSyncService.markEntriesAsRead(["entry1", "entry2"]),
+        [createAction({ id: 21, data })],
+      )
+
+      expect(send).toHaveBeenCalledExactlyOnceWith({ entryIds: ["entry2"], isInbox: false })
+      expect(getEntries().entry1?.read).toBe(true)
+      expect(getEntries().entry2?.read).toBe(true)
+      expect(getUnread()).toBe(3)
+    })
+
+    it("does not mark as unread again what is read by now", async () => {
+      await loseAnswer(
+        () => unreadSyncService.markEntryAsUnread("entry3"),
+        [mark(21, ["entry3"], false), mark(22, ["entry3"], true)],
+      )
+      expect(send).not.toHaveBeenCalled()
+      expect(getEntries().entry3?.read).toBe(true)
+    })
+
+    it("does not give a star again that is taken away by now", async () => {
+      await loseAnswer(
+        () => collectionSyncService.starEntry(star),
+        [starRow(21, true), starRow(22, false)],
+      )
+      expect(send).not.toHaveBeenCalled()
+      expect(useCollectionStore.getState().collections.entry1).toBeUndefined()
+    })
+
+    it("does not take a star away again that is given by now", async () => {
+      await collectionActions.applyConfirmedStar("entry1", {
+        ...star,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      })
+      await loseAnswer(
+        () => collectionSyncService.unstarEntry({ entryId: "entry1" }),
+        [starRow(21, false), starRow(22, true)],
+      )
+      expect(send).not.toHaveBeenCalled()
+      expect(useCollectionStore.getState().collections.entry1).toBeDefined()
+    })
+
+    it("does not unfollow again what is followed by now, but the rest", async () => {
+      await loseAnswer(
+        () => subscriptionSyncService.unsubscribe(["feed-1", "feed-2", "list-1"]),
+        [
+          unfollowed(21, "feed-1"),
+          followed(22, "feed-1", { title: "Again" }),
+          // Its owner has deleted it
+          createAction({ id: 23, model: "list", modelId: "list-1", action: "D" }),
+        ],
+      )
+      expect(send).toHaveBeenCalledExactlyOnceWith({ feedIdList: ["feed-2"] })
+      expect(getFollowed()["feed-1"]?.title).toBe("Again")
+      expect(getFollowed()["feed-2"]).toBeUndefined()
+      expect(getFollowed()["list-1"]).toBeUndefined()
+    })
+
+    it.each([
+      {
+        name: "does not follow again what is unfollowed by now",
+        rows: [followed(21, "feed-1"), unfollowed(22, "feed-1")],
+        sent: 0,
+      },
+      { name: "follows again what is only unfollowed", rows: [unfollowed(21, "feed-1")], sent: 1 },
+    ])("$name", async ({ rows, sent }) => {
+      const makeBoth = async () => {
+        void subscriptionSyncService.unsubscribe("feed-1")
+        void transactionQueue.flush()
+        await vi.advanceTimersByTimeAsync(100)
+        const { type: _type, inboxId: _inboxId, listId: _listId, ...form } = follow("feed-1")
+        await subscriptionSyncService.undoUnsubscribe({
+          url: undefined,
+          listId: undefined,
+          ...form,
+        })
+      }
+      await loseAnswer(makeBoth, rows)
+      expect(send).toHaveBeenCalledTimes(sent)
+      if (sent === 0) expect(getFollowed()["feed-1"]).toBeUndefined()
+    })
+
+    it("does not edit again what is different by now", async () => {
+      await loseAnswer(
+        () => subscriptionSyncService.edit({ ...follow("feed-1"), title: "Mine" }),
+        [
+          // As the server logs it: all fields that were sent
+          edited(21, "feed-1", {
+            view: Articles,
+            isPrivate: false,
+            hideFromTimeline: null,
+            title: "Mine",
+            category: "Daily",
+          }),
+          edited(22, "feed-1", { title: "Theirs" }),
+        ],
+      )
+      expect(send).not.toHaveBeenCalled()
+      expect(getFollowed()["feed-1"]?.title).toBe("Theirs")
+    })
+
+    it("edits again if the log has only some of it", async () => {
+      await loseAnswer(
+        () => subscriptionSyncService.edit({ ...follow("feed-1"), title: "Mine", category: "New" }),
+        [edited(21, "feed-1", { category: "New" })],
+      )
+      expect(send).toHaveBeenCalledOnce()
+      expect(getFollowed()["feed-1"]).toMatchObject({ title: "Mine", category: "New" })
+    })
+
+    it("moves only the feeds that the log does not have", async () => {
+      await loseAnswer(
+        () =>
+          subscriptionSyncService.changeCategoryView({
+            category: "Daily",
+            currentView: Articles,
+            newView: Videos,
+          }),
+        [
+          edited(21, "feed-1", { view: Videos, category: "Daily" }),
+          edited(22, "feed-1", { view: Articles }),
+        ],
+      )
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ feedIds: ["feed-2"], view: Videos }),
+      )
+      expect(getFollowed()["feed-1"]?.view).toBe(Articles)
+      expect(getFollowed()["feed-2"]?.view).toBe(Videos)
+    })
+
+    it("takes only the feeds out of a category that the log does not have", async () => {
+      await loseAnswer(
+        () => subscriptionSyncService.deleteCategory({ category: "Daily", view: Articles }),
+        [edited(21, "feed-1", { category: null }), edited(22, "feed-1", { category: "World" })],
+      )
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        feedIdList: ["feed-2"],
+        deleteSubscriptions: false,
+      })
+      expect(getFollowed()["feed-1"]?.category).toBe("World")
+      expect(getFollowed()["feed-2"]?.category).toBeNull()
+    })
+
+    it.each([
+      {
+        name: "a mark as read",
+        make: () => unreadSyncService.markEntriesAsRead(["entry1"]),
+        rows: [mark(21, ["entry1"], false), mark(22, ["entry2"], true)],
+      },
+      {
+        name: "a mark as unread",
+        make: () => unreadSyncService.markEntryAsUnread("entry3"),
+        rows: [mark(21, ["entry3"], true)],
+      },
+      {
+        name: "a star",
+        make: () => collectionSyncService.starEntry(star),
+        rows: [starRow(21, false)],
+      },
+      {
+        name: "an unfollow",
+        make: () => subscriptionSyncService.unsubscribe("feed-1"),
+        rows: [edited(21, "feed-1", { title: "Theirs" }), unfollowed(22, "feed-2")],
+      },
+      {
+        name: "an edit",
+        make: () => subscriptionSyncService.edit({ ...follow("feed-1"), title: "Mine" }),
+        rows: [edited(21, "feed-1", follow("feed-1", { title: "Theirs" }))],
+      },
+    ])("is sent again if the log has something else of the same: $name", async ({ make, rows }) => {
+      await loseAnswer(make, rows)
+      expect(send).toHaveBeenCalledOnce()
+    })
+
+    /** The app had all of the log before it was ended, so nothing of it comes once more. */
+    describe("and the app was started again since", () => {
+      const restart = async (make: () => Promise<unknown>, actions: SyncAction[]) => {
+        send.mockRejectedValue(new TypeError("Failed to fetch"))
+        void make()
+        await transactionQueue.flush()
+        log = actions
+        await syncEngine.pull("interval")
+        const row = vi.mocked(SyncTransactionService.insert).mock.lastCall![0]
+
+        transactionQueue.clearInSession()
+        await unreadActions.reset()
+        await collectionActions.reset()
+        send.mockReset().mockResolvedValue({ code: 0, lastSyncId: 90 })
+        return async () => {
+          transactionQueue.markSynced(log.at(-1)!.id)
+          vi.mocked(SyncTransactionService.getAll).mockResolvedValueOnce([row as never])
+          await transactionQueue.restore()
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(transactionQueue.getPendingCount()).toBe(0)
+        }
+      }
+      const setRead = (id: string, read: boolean) =>
+        useEntryStore.setState(({ data }) => ({ data: { ...data, [id]: { ...data[id]!, read } } }))
+
+      it("shows what is unread by now", async () => {
+        const start = await restart(
+          () => unreadSyncService.markEntriesAsRead(["entry1"]),
+          [mark(21, ["entry1"], true), mark(22, ["entry1"], false)],
+        )
+        setRead("entry1", false)
+        await start()
+        expect(send).not.toHaveBeenCalled()
+        expect(getEntries().entry1?.read).toBe(false)
+      })
+
+      it("shows what is read by now", async () => {
+        const start = await restart(
+          () => unreadSyncService.markEntryAsUnread("entry3"),
+          [mark(21, ["entry3"], false), mark(22, ["entry3"], true)],
+        )
+        setRead("entry3", true)
+        await start()
+        expect(send).not.toHaveBeenCalled()
+        expect(getEntries().entry3?.read).toBe(true)
+      })
+
+      it("stores what is read by now, also if it is not loaded", async () => {
+        const start = await restart(
+          () => unreadSyncService.markEntryAsUnread("entry3"),
+          [mark(21, ["entry3"], false), mark(22, ["entry3"], true)],
+        )
+        useEntryStore.setState({ data: {} })
+        await start()
+        expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+          entry: { read: true },
+          entryIds: ["entry3"],
+        })
+      })
+
+      it("shows no star that is taken away by now", async () => {
+        const start = await restart(
+          () => collectionSyncService.starEntry(star),
+          [starRow(21, true), starRow(22, false)],
+        )
+        await start()
+        expect(send).not.toHaveBeenCalled()
+        expect(useCollectionStore.getState().collections.entry1).toBeUndefined()
+      })
+
+      it("does not take the name of a category for its own that another one gave before", async () => {
+        const createdAt = new Date(Date.now() - 60_000).toISOString()
+        const start = await restart(
+          () =>
+            subscriptionSyncService.renameCategory({
+              lastCategory: "Daily",
+              newCategory: "Morning",
+              view: Articles,
+            }),
+          ["feed-1", "feed-2"].map((id, index) => ({
+            ...edited(21 + index, id, { category: "Morning" }),
+            createdAt,
+          })),
+        )
+        const [[id, firstTry]] = Object.entries<object>(
+          JSON.parse(syncMetaStore.get("transactionFirstTries")!),
+        ) as [[string, object]]
+        const at = Date.now()
+        syncMetaStore.set("transactionFirstTries", JSON.stringify({ [id]: { ...firstTry, at } }))
+        await start()
+        expect(send).toHaveBeenCalledOnce()
+      })
+    })
+
+    describe("the new name of a category", () => {
+      const rename = (lastCategory = "Daily") =>
+        subscriptionSyncService.renameCategory({
+          lastCategory,
+          newCategory: "Morning",
+          view: Articles,
+        })
+
+      it("is not sent again if none has the old one any more", async () => {
+        await loseAnswer(rename, [
+          edited(21, "feed-1", { category: "Morning" }),
+          edited(22, "feed-2", { category: "Morning" }),
+          edited(23, "feed-1", { category: "World" }),
+          // What is filed there since is not meant
+          followed(24, "feed-3"),
+        ])
+        expect(send).not.toHaveBeenCalled()
+        expect(getFollowed()["feed-1"]?.category).toBe("World")
+        expect(getFollowed()["feed-2"]?.category).toBe("Morning")
+        expect(getFollowed()["feed-3"]?.category).toBe("Daily")
+      })
+
+      it("is not sent again either if the others had left by themselves", async () => {
+        subscriptionActions.upsertManyInSession([follow("feed-3")])
+        await loseAnswer(rename, [
+          edited(21, "feed-2", { view: Videos }),
+          unfollowed(22, "feed-3"),
+          edited(23, "feed-1", { category: "Morning" }),
+        ])
+        expect(send).not.toHaveBeenCalled()
+        expect(getFollowed()["feed-2"]).toMatchObject({ view: Videos, category: "Daily" })
+      })
+
+      it("is sent again if another device has only filed one there", async () => {
+        await loseAnswer(rename, [edited(21, "feed-1", { category: "Morning" })])
+        expect(send).toHaveBeenCalledExactlyOnceWith({
+          from: "Daily",
+          to: "Morning",
+          view: Articles,
+        })
+        expect(getFollowed()["feed-2"]?.category).toBe("Morning")
+      })
+
+      it("is sent again if all have left it for others", async () => {
+        await loseAnswer(rename, [unfollowed(21, "feed-1"), unfollowed(22, "feed-2")])
+        expect(send).toHaveBeenCalledOnce()
+      })
+
+      it("is sent only for the feeds of a website that the log does not have", async () => {
+        const byWebsite = ["feed-4", "feed-5"].map((id) => follow(id, { category: null }))
+        subscriptionActions.upsertManyInSession(byWebsite)
+        const { feedActions } = await import("../modules/feed/store")
+        feedActions.upsertManyInSession(
+          byWebsite.map(
+            ({ feedId }) =>
+              ({ type: "feed", id: feedId, siteUrl: "https://blog.example.com/" }) as never,
+          ),
+        )
+        await loseAnswer(
+          () => rename("Example.com"),
+          [edited(21, "feed-4", { category: "Morning" })],
+        )
+        expect(send).toHaveBeenCalledExactlyOnceWith({
+          feedIdList: ["feed-5"],
+          category: "Morning",
+        })
+        expect(getFollowed()["feed-4"]?.category).toBe("Morning")
+        expect(getFollowed()["feed-5"]?.category).toBe("Morning")
+      })
+    })
+  })
+
   it("asks again for the starred entries when another device changes a star", async () => {
     seedCursor(20)
     let id = 20
@@ -1675,6 +2488,386 @@ describe("syncEngine", () => {
     expect(setFeedUnreadDirtyMock).toHaveBeenCalledWith("feed-2")
     // One write for the first three actions, one for the delete and one for the last action
     expect(unreadUpsertManyMock).toHaveBeenCalledTimes(3)
+  })
+
+  describe("a change that cannot be stored", () => {
+    const marked = (id: number, entryId: string) =>
+      createAction({
+        id,
+        data: { entryIds: [entryId], read: true, isInbox: false, feeds: { "feed-1": 1 } },
+      })
+    /** As drizzle wraps what SQLite says. */
+    const full = new Error("Failed query: update `entries` …", {
+      cause: new Error("Error code 13: database or disk is full"),
+    })
+    const pull = async (...actions: SyncAction[]) => {
+      deltaMock.mockResolvedValueOnce(deltaResponse(actions))
+      await syncEngine.pull("interval")
+    }
+    const restart = async () => {
+      syncEngine.clearInSession()
+      transactionQueue.clearInSession()
+      stateMock.mockClear()
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 90 }))
+      await syncEngine.pull("launch")
+    }
+    /** Whether the next start loads everything anew, which is a lot for the server. */
+    const isAllLoaded = () => stateMock.mock.calls.length > 0 && !deltaMock.mock.calls.length
+
+    beforeEach(() => {
+      seedCursor(80)
+      stateMock.mockResolvedValue({ code: 0, data: { lastSyncId: 90 } })
+      deltaMock.mockReset().mockResolvedValue(deltaResponse([], { lastSyncId: 80 }))
+      readsGetMock.mockResolvedValue({ data: { "feed-1": 4 } })
+      const store = syncMetaSetMock.getMockImplementation()!
+      return () => void syncMetaSetMock.mockImplementation(store)
+    })
+
+    beforeEach(() => {
+      useEntryStore.setState((state) => ({
+        ...state,
+        data: { entry1: createEntry("entry1", "feed-1"), entry2: createEntry("entry2", "feed-1") },
+        entryIdSet: new Set(["entry1", "entry2"]),
+      }))
+    })
+
+    it("has everything loaded with the next start if the storage was full, once", async () => {
+      entryPatchManyMock.mockRejectedValueOnce(full)
+      await pull(marked(81, "entry1"))
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(4)
+      // There is room again, and what comes now is stored
+      await pull(marked(82, "entry2"))
+      await pull(marked(83, "entry2"))
+      expect(syncMetaStore.has("lastSyncId")).toBe(false)
+      expect(syncEngine.getLastSyncId()).toBe(83)
+
+      deltaMock.mockClear()
+      await restart()
+      expect(isAllLoaded()).toBe(true)
+      expect(syncMetaStore.get("lastSyncId")).toBe("90")
+      await pull(marked(91, "entry2"))
+      expect(syncMetaStore.get("lastSyncId")).toBe("91")
+      await restart()
+      expect(isAllLoaded()).toBe(false)
+    })
+
+    it("has the counts asked for if those of new entries could not be stored", async () => {
+      unreadUpsertManyMock.mockRejectedValueOnce(full)
+      const data = { feedId: "feed-1", count: 1, unread: 1, from: ["feed"] }
+      await pull(createAction({ id: 81, modelId: "feed-1", action: "N", data }))
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+      expect(useUnreadStore.getState().data["feed-1"]).toBe(4)
+    })
+
+    it("goes for all that is followed as well, when everything is loaded", async () => {
+      syncMetaStore.delete("lastSyncId")
+      subscriptionUpsertManyMock.mockRejectedValueOnce(full)
+      await syncEngine.pull("launch")
+      expect(syncEngine.getLastSyncId()).toBe(90)
+      expect(syncMetaStore.has("lastSyncId")).toBe(false)
+
+      await restart()
+      expect(syncMetaStore.get("lastSyncId")).toBe("90")
+      expect(subscriptionsGetMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("is no reason any more once everything was loaded for another one", async () => {
+      entryPatchManyMock.mockRejectedValueOnce(full)
+      await pull(marked(81, "entry1"))
+      deltaMock.mockResolvedValueOnce(deltaResponse([], { reset: true }))
+      await syncEngine.pull("interval")
+      expect(syncMetaStore.get("lastSyncId")).toBe("90")
+    })
+
+    it("comes again by itself if the app is ended before there is room", async () => {
+      entryPatchManyMock.mockRejectedValueOnce(full)
+      const { SyncMetaService } = await import("@follow/database/services/sync-meta")
+      vi.mocked(SyncMetaService.delete).mockRejectedValueOnce(full)
+      await pull(marked(81, "entry1"))
+      expect(syncMetaStore.get("lastSyncId")).toBe("80")
+    })
+
+    it.each([
+      { name: "nothing went wrong", fail: () => {} },
+      {
+        name: "the database was busy",
+        fail: () => entryPatchManyMock.mockRejectedValueOnce(new Error("database is locked")),
+      },
+      {
+        name: "the phone was locked",
+        fail: () => entryPatchManyMock.mockRejectedValueOnce(new Error("disk I/O error")),
+      },
+      {
+        name: "a row could not be read",
+        fail: () =>
+          entryPatchManyMock.mockRejectedValueOnce(new TypeError("Cannot read properties of null")),
+      },
+      {
+        name: "the cursor alone could not be stored",
+        fail: () =>
+          syncMetaSetMock.mockImplementation(async (key, value) => {
+            if (key === "lastSyncId" && value === "81") throw full
+            syncMetaStore.set(key, value)
+          }),
+      },
+      { name: "the counts could not be asked for", fail: () => readsGetMock.mockRejectedValue(1) },
+      {
+        name: "the log could not be asked for",
+        fail: () => deltaMock.mockRejectedValueOnce(new TypeError("Failed to fetch")),
+      },
+    ])("never has everything loaded again if $name", async ({ fail }) => {
+      fail()
+      await syncEngine.pull("interval").catch(() => {})
+      await pull(marked(81, "entry1"))
+      await pull(
+        marked(82, "entry2"),
+        createAction({ id: 83, model: "unknown" }),
+        createAction({ id: 84, data: null }),
+        createAction({ id: 85, model: "subscription", modelId: "feed-1", action: "I", data: {} }),
+      )
+      await pull(marked(86, "entry2"))
+      expect(syncMetaStore.get("lastSyncId")).toBe("86")
+      deltaMock.mockClear()
+      await restart()
+      expect(isAllLoaded()).toBe(false)
+    })
+  })
+
+  describe("a recount that the change log asks for", () => {
+    const offline = new TypeError("Failed to fetch")
+    const followed = createAction({
+      id: 81,
+      model: "subscription",
+      modelId: "feed-1",
+      action: "I",
+      data: {
+        feedId: "feed-1",
+        userId: "user-1",
+        view: FeedViewType.Articles,
+        feeds: { type: "feed", id: "feed-1", url: "https://example.com/feed.xml" },
+      },
+    })
+    const getCount = () => useUnreadStore.getState().data["feed-1"]
+    const restart = async () => {
+      syncEngine.clearInSession()
+      transactionQueue.clearInSession()
+      unreadActions.upsertManyInSession([], { reset: true })
+      await syncEngine.pull("launch")
+    }
+
+    beforeEach(() => {
+      seedCursor(80)
+      stateMock.mockResolvedValue({ code: 0, data: { lastSyncId: 81 } })
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 81 }))
+      deltaMock.mockResolvedValueOnce(deltaResponse([followed]))
+    })
+
+    it("is made a minute later if it failed, not with every pull until then, and then no more", async () => {
+      vi.useFakeTimers()
+      try {
+        readsGetMock.mockRejectedValueOnce(offline).mockResolvedValue({ data: { "feed-1": 20 } })
+        await syncEngine.pull("interval")
+        await vi.advanceTimersByTimeAsync(2000)
+        await syncEngine.pull("ack")
+        expect(readsGetMock).toHaveBeenCalledTimes(1)
+        expect(getCount()).toBeUndefined()
+
+        await vi.advanceTimersByTimeAsync(60_000)
+        await syncEngine.pull("interval")
+        expect(getCount()).toBe(20)
+        await vi.advanceTimersByTimeAsync(60_000)
+        await syncEngine.pull("interval")
+        expect(readsGetMock).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it("is made as well if more changes could not be fetched, and nothing else is lost", async () => {
+      vi.useFakeTimers()
+      try {
+        await syncEngine.pull("launch")
+        invalidateEntriesQueryMock.mockClear()
+        const arrived = createAction({
+          id: 82,
+          modelId: "feed-1",
+          action: "N",
+          data: { feedId: "feed-1", count: 1, unread: 1, from: ["feed"] },
+        })
+        deltaMock
+          .mockReset()
+          .mockResolvedValueOnce(
+            deltaResponse([{ ...followed, id: 81 }, arrived], { hasMore: true }),
+          )
+          .mockRejectedValueOnce(offline)
+          .mockResolvedValue(deltaResponse([], { lastSyncId: 82 }))
+        readsGetMock.mockReset().mockResolvedValue({ data: { "feed-1": 20 } })
+        await syncEngine.pull("interval").catch(() => {})
+        expect(readsGetMock).not.toHaveBeenCalled()
+
+        await syncEngine.pull("resume")
+        expect(getCount()).toBe(20)
+        expect(invalidateEntriesQueryMock).toHaveBeenCalledWith({
+          views: expect.arrayContaining([FeedViewType.Articles]),
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it("is made after a start if the app was ended before it was answered", async () => {
+      let answer!: (value: object) => void
+      readsGetMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      const pulled = syncEngine.pull("interval")
+      await vi.waitFor(() => expect(readsGetMock).toHaveBeenCalledTimes(1))
+      const database = new Map(syncMetaStore)
+      answer({ data: {} })
+      await pulled
+
+      for (const [key, value] of database) syncMetaStore.set(key, value)
+      readsGetMock.mockResolvedValue({ data: { "feed-1": 20 } })
+      await restart()
+      expect(getCount()).toBe(20)
+      await restart()
+      expect(readsGetMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("is made after a start if the app was ended while more changes were asked for", async () => {
+      let answer!: (value: object) => void
+      deltaMock
+        .mockReset()
+        .mockResolvedValueOnce(deltaResponse([followed], { hasMore: true }))
+        .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+        .mockResolvedValue(deltaResponse([], { lastSyncId: 81 }))
+      const pulled = syncEngine.pull("interval")
+      await vi.waitFor(() => expect(deltaMock).toHaveBeenCalledTimes(2))
+      const database = new Map(syncMetaStore)
+      answer(deltaResponse([], { lastSyncId: 81 }))
+      await pulled
+
+      for (const [key, value] of database) syncMetaStore.set(key, value)
+      readsGetMock.mockClear()
+      await restart()
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("is not made again and again for a list whose count is wrong, once it has failed", async () => {
+      readsGetMock.mockRejectedValue(offline)
+      await syncEngine.pull("interval")
+      await syncEngine.requestUnreadCalibration()
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+    })
+
+    describe("while the server cannot count", () => {
+      const MINUTE = 60_000
+      /** Uses the app for so many minutes, and says in which of them it asked for the counts. */
+      const use = async (minutes: number, inEach: () => Promise<unknown>) => {
+        const asked: number[] = []
+        for (let minute = 0; minute <= minutes; minute++) {
+          readsGetMock.mockClear()
+          await inEach()
+          for (const _ of readsGetMock.mock.calls) asked.push(minute)
+          await vi.advanceTimersByTimeAsync(MINUTE)
+        }
+        return asked
+      }
+      const EACH_TWICE_AS_LONG = [0, 1, 3, 7, 15, 31, 63, 123, 183]
+
+      beforeEach(() => {
+        vi.useFakeTimers()
+        deltaMock.mockReset().mockResolvedValue(deltaResponse([], { lastSyncId: 80 }))
+        readsGetMock.mockReset().mockRejectedValue(offline)
+        return () => void vi.useRealTimers()
+      })
+
+      it("waits twice as long after each failure, an hour at most", async () => {
+        seedCursor(80, 0)
+        syncMetaStore.set("subscriptionsCalibratedAt", String(Date.now()))
+        expect(await use(200, () => syncEngine.pull("interval"))).toEqual(EACH_TWICE_AS_LONG)
+        expect(stateMock).toHaveBeenCalledTimes(EACH_TWICE_AS_LONG.length)
+      })
+
+      it("does so whatever asks for it: changes, lists whose count is wrong, and returns", async () => {
+        let id = 80
+        const asked = await use(200, async () => {
+          id += 1
+          deltaMock.mockResolvedValueOnce(deltaResponse([{ ...followed, id }]))
+          await syncEngine.pull("resume")
+          await syncEngine.requestUnreadCalibration()
+        })
+        expect(asked).toEqual(EACH_TWICE_AS_LONG)
+      })
+
+      it("does so as well if the app is started again and again", async () => {
+        seedCursor(80, 0)
+        expect(await use(60, restart)).toEqual([0, 1, 3, 7, 15, 31])
+      })
+
+      it("asks once a minute for whoever pulls a list down, as the server may be back", async () => {
+        const refresh = () => syncEngine.requestUnreadCalibration({ isByHand: true })
+        seedCursor(80, 0)
+        await use(20, () => syncEngine.pull("interval"))
+        readsGetMock.mockClear()
+        await refresh()
+        await refresh()
+        expect(readsGetMock).toHaveBeenCalledTimes(1)
+
+        await vi.advanceTimersByTimeAsync(MINUTE)
+        readsGetMock.mockResolvedValue({ data: { "feed-1": 20 } })
+        await refresh()
+        expect(getCount()).toBe(20)
+      })
+
+      it("counts once it can, also what was asked for meanwhile, and starts over after that", async () => {
+        deltaMock.mockResolvedValueOnce(deltaResponse([followed]))
+        await use(10, () => syncEngine.pull("interval"))
+        deltaMock.mockResolvedValueOnce(deltaResponse([{ ...followed, id: 82 }]))
+        readsGetMock.mockResolvedValue({ data: { "feed-1": 20 } })
+        const recover = () => syncEngine.pull("interval")
+        expect(await use(30, recover)).toEqual([4])
+        expect(getCount()).toBe(20)
+        expect(syncMetaStore.has("unreadRecountFailures")).toBe(false)
+
+        readsGetMock.mockRejectedValue(offline)
+        deltaMock.mockResolvedValueOnce(deltaResponse([{ ...followed, id: 83 }]))
+        expect(await use(5, recover)).toEqual([0, 1, 3])
+      })
+
+      it("does not ask again while it waits for the answer", async () => {
+        let fail!: (error: unknown) => void
+        readsGetMock.mockImplementation(() => new Promise((_, reject) => (fail = reject)))
+        await syncEngine.pull("interval")
+        await vi.advanceTimersByTimeAsync(2 * MINUTE)
+        const first = syncEngine.requestUnreadCalibration()
+        await vi.waitFor(() => expect(readsGetMock).toHaveBeenCalledTimes(1))
+        await syncEngine.requestUnreadCalibration({ isByHand: true })
+        expect(readsGetMock).toHaveBeenCalledTimes(1)
+        fail(offline)
+        await first
+      })
+
+      it("is not held up by a clock that was set back since", async () => {
+        seedCursor(80, 0)
+        await use(40, () => syncEngine.pull("interval"))
+        vi.setSystemTime(Date.now() - 24 * 60 * MINUTE)
+        expect(await use(0, () => syncEngine.pull("interval"))).toEqual([0])
+      })
+    })
+  })
+
+  it("loads all that is followed again after the next start if that failed", async () => {
+    seedCursor(90, Date.now() - 25 * 60 * 60 * 1000)
+    deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 90 }))
+    subscriptionsGetMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    await syncEngine.pull("interval")
+    await syncEngine.pull("interval")
+    expect(subscriptionsGetMock).toHaveBeenCalledTimes(1)
+
+    for (const _ of [1, 2]) {
+      syncEngine.clearInSession()
+      await syncEngine.pull("launch")
+      expect(subscriptionsGetMock).toHaveBeenCalledTimes(2)
+    }
   })
 
   it("takes full snapshots again only when a calibration is due", async () => {
@@ -2185,6 +3378,70 @@ describe("syncEngine", () => {
     unregister()
   })
 
+  describe("after somebody has set the clock of the device back", () => {
+    const HOUR = 60 * 60_000
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() })
+      seedCursor(150)
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 150 }))
+      await syncEngine.pull("interval")
+      deltaMock.mockClear()
+      return () => {
+        vi.useRealTimers()
+      }
+    })
+    const setClock = (by: number) => vi.setSystemTime(Date.now() + by)
+
+    it.each([
+      { name: "on a return", ask: () => syncEngine.resume() },
+      { name: "for who needs them", ask: () => void syncEngine.ensureSynced() },
+    ])("asks for changes $name, although it was just done by the clock", async ({ ask }) => {
+      setClock(-24 * HOUR)
+      ask()
+      await vi.waitFor(() => expect(deltaMock).toHaveBeenCalledTimes(1))
+    })
+
+    it("counts what is unread once, instead of when the clock has caught up", async () => {
+      readsGetMock.mockClear()
+      setClock(-24 * HOUR)
+      await syncEngine.pull("interval")
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+      await syncEngine.pull("interval")
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("has the lists asked for that may lack entries which the server did not log", async () => {
+      setClock(-24 * HOUR)
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith({})
+      await syncEngine.pull("resume")
+      expect(refreshEntriesHeadMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("goes by that of the server, if its answers name the time", async () => {
+      let answer!: (ctx: { response: Response }) => Response
+      trackServerTime({ addResponseInterceptor: (interceptor) => (answer = interceptor) })
+      let serverTime = Date.now()
+      deltaMock.mockImplementation(async () => {
+        const date = new Date(serverTime).toUTCString()
+        answer({ response: new Response(null, { headers: { date } }) })
+        return deltaResponse([], { lastSyncId: 150 })
+      })
+      const comeBackAfter = async (time: number, clockMovesBy: number) => {
+        serverTime += time
+        setClock(clockMovesBy)
+        await syncEngine.pull("resume")
+      }
+      await syncEngine.pull("resume")
+      await comeBackAfter(HOUR / 2, -24 * HOUR)
+      await comeBackAfter(HOUR / 2, 24 * HOUR)
+      expect(refreshEntriesHeadMock).not.toHaveBeenCalled()
+
+      await comeBackAfter(1.5 * HOUR, HOUR / 2)
+      expect(refreshEntriesHeadMock).toHaveBeenCalledExactlyOnceWith({})
+    })
+  })
+
   describe("new entries for the lists on the screen", () => {
     const newEntries = (id: number, createdAt = "2026-09-18T09:00:00.000Z") =>
       createAction({
@@ -2421,5 +3678,220 @@ describe("syncEngine", () => {
     expect(syncEngine.isAvailable()).toBe(false)
     expect(isSyncEngineActive()).toBe(false)
     expect(subscriptionsGetMock).not.toHaveBeenCalled()
+  })
+
+  // The last of them, as the time of the server is known from here on
+  describe("everything that is marked as read without a connection", () => {
+    const HOUR = 60 * 60_000
+    const TAP = Date.parse("2026-12-28T10:00:00.000Z")
+    const mail = { ...createEntry("mail1", ""), feedId: null, inboxHandle: "inbox-1" }
+    const markAll = vi.fn()
+    let clock: typeof import("./server-clock")
+    /** An answer names what time it is at the server. The clock of the device is an hour ahead. */
+    const answer = (ahead = HOUR) => {
+      clock.trackServerTime({
+        addResponseInterceptor: (interceptor) => {
+          const date = new Date(Date.now() - ahead).toUTCString()
+          interceptor({ response: new Response(null, { headers: { date } }) })
+        },
+      })
+    }
+    const getCount = () => useUnreadStore.getState().data["feed-1"]
+    const arrive = (id: number) =>
+      createAction({
+        id,
+        modelId: "feed-1",
+        action: "N",
+        data: { feedId: "feed-1", count: 1, unread: 1, from: ["feed"] },
+      })
+    const marked = (id: number, count: number) =>
+      createAction({
+        id,
+        data: { entryIds: ["entry1"], read: true, isInbox: false, feeds: { "feed-1": count } },
+      })
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ now: TAP + HOUR })
+      clock = await import("./server-clock")
+      answer()
+      seedCursor(20)
+      useEntryStore.setState((state) => ({
+        ...state,
+        data: { entry1: createEntry("entry1", "feed-1"), mail1: mail },
+        entryIdSet: new Set(["entry1", "mail1"]),
+      }))
+      apiContext.provide({
+        subscriptions: { get: subscriptionsGetMock },
+        reads: { get: readsGetMock, markAllAsRead: markAll, markAsRead: markAll },
+      } as never)
+      markAll.mockReset().mockRejectedValue(new TypeError("Failed to fetch"))
+      deltaMock.mockResolvedValue(deltaResponse([], { lastSyncId: 20 }))
+      await syncEngine.pull("interval")
+      unreadActions.upsertManyInSession([{ id: "feed-1", count: 5 }])
+      return () => {
+        transactionQueue.clearInSession()
+        vi.useRealTimers()
+      }
+    })
+
+    it("is read up to the tap, however late the request comes, and with every try", async () => {
+      await unreadSyncService.markFeedAsRead("feed-1")
+      expect(getCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      answer()
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+
+      const bodies = markAll.mock.calls.map(([body]) => body)
+      expect(bodies.length).toBeGreaterThan(5)
+      for (const body of bodies) {
+        expect(body).toMatchObject({ feedIdList: ["feed-1"], insertedBefore: TAP })
+      }
+    })
+
+    it("is read up to the tap also if somebody sets the clock of the device since", async () => {
+      await unreadSyncService.markFeedAsRead("feed-1")
+      markAll.mockClear()
+      vi.setSystemTime(Date.now() - 24 * HOUR)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(markAll).toHaveBeenCalled()
+      for (const [body] of markAll.mock.calls) expect(body).toMatchObject({ insertedBefore: TAP })
+    })
+
+    it("is read up to the tap also if that clock was set forward right before it", async () => {
+      vi.setSystemTime(Date.now() + 2 * HOUR)
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      markAll.mockClear()
+      clock.trackServerTime({
+        addResponseInterceptor: (interceptor) => {
+          const date = new Date(TAP + 1000).toUTCString()
+          interceptor({ response: new Response(null, { headers: { date } }) })
+        },
+      })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(markAll).toHaveBeenCalled()
+      for (const [body] of markAll.mock.calls) expect(body).toMatchObject({ insertedBefore: TAP })
+    })
+
+    it("does not count what came after it as read, on the screen or in the database", async () => {
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      markAll.mockResolvedValue({ code: 0, data: { read: { "feed-1": 5 } }, lastSyncId: 22 })
+      readsGetMock.mockResolvedValue({ data: { "feed-1": 1 }, lastSyncId: 22 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(entryPatchManyMock).toHaveBeenLastCalledWith({
+        feedIds: ["feed-1"],
+        entry: { read: true },
+        time: { insertedBefore: TAP },
+      })
+
+      deltaMock.mockResolvedValueOnce(deltaResponse([arrive(21), marked(22, 5)]))
+      await syncEngine.pull("interval")
+      expect(getCount()).toBe(1)
+      // It is counted once more, as nobody can tell whether that is what came or was wrong before
+      expect(readsGetMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not cover what was marked as unread elsewhere since, when the log is faster", async () => {
+      let answerMark!: (value: object) => void
+      markAll.mockImplementationOnce(() => new Promise((resolve) => (answerMark = resolve)))
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      const unread = createAction({
+        id: 22,
+        data: { entryIds: ["entry9"], read: false, isInbox: false, feeds: { "feed-1": 1 } },
+      })
+      deltaMock.mockResolvedValueOnce(deltaResponse([marked(21, 5), unread]))
+      await syncEngine.pull("interval")
+      entryPatchManyMock.mockClear()
+      answerMark({ code: 0, data: { read: { "feed-1": 5 } }, lastSyncId: 21 })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+      expect(entryPatchManyMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ feedIds: ["feed-1"] }),
+      )
+    })
+
+    it("needs no recount if nothing is left", async () => {
+      markAll.mockResolvedValue({ code: 0, data: { read: { "feed-1": 5 } }, lastSyncId: 21 })
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      deltaMock.mockResolvedValueOnce(deltaResponse([marked(21, 5)]))
+      await syncEngine.pull("interval")
+      expect(getCount()).toBe(0)
+      expect(readsGetMock).not.toHaveBeenCalled()
+    })
+
+    it("has 0 even if the count was wrong before", async () => {
+      markAll.mockResolvedValue({ code: 0, data: { read: { "feed-1": 3 } }, lastSyncId: 21 })
+      readsGetMock.mockResolvedValue({ data: {}, lastSyncId: 21 })
+      await unreadSyncService.markFeedAsRead("feed-1")
+      await vi.advanceTimersByTimeAsync(1000)
+      deltaMock.mockResolvedValueOnce(deltaResponse([marked(21, 3)]))
+      await syncEngine.pull("interval")
+      await vi.advanceTimersByTimeAsync(0)
+      expect(getCount() ?? 0).toBe(0)
+    })
+
+    it("has the time of the tap also after a restart, even from a version that did not note it", async () => {
+      const row = {
+        id: "left",
+        kind: "reads.mark-all-read",
+        payload: {
+          ids: ["feed-1"],
+          entryIds: ["entry1"],
+          args: { feedIdList: ["feed-1"], excludePrivate: false },
+          unreadCountById: { "feed-1": 5 },
+          unreadBefore: { "feed-1": 5 },
+        },
+        createdAt: new Date(TAP + HOUR),
+        userId: "user-1",
+      }
+      vi.mocked(SyncTransactionService.getAll).mockResolvedValue([row])
+      await vi.advanceTimersByTimeAsync(3 * HOUR)
+      answer()
+      // What has come since, and is stored on the device
+      useEntryStore.setState(({ data }) => ({
+        data: { ...data, entry2: createEntry("entry2", "feed-1") },
+        entryIdSet: new Set([...Object.keys(data), "entry2"]),
+      }))
+      for (const _ of [1, 2]) {
+        transactionQueue.clearInSession()
+        await transactionQueue.restore()
+        await vi.advanceTimersByTimeAsync(3000)
+        await vi.advanceTimersByTimeAsync(HOUR)
+        // The time that was noted counts, and not another guess by this clock
+        vi.setSystemTime(Date.now() + 5 * HOUR)
+        answer(6 * HOUR)
+      }
+      vi.mocked(SyncTransactionService.getAll).mockResolvedValue([])
+
+      expect(markAll.mock.calls.length).toBeGreaterThan(4)
+      for (const [body] of markAll.mock.calls) expect(body).toMatchObject({ insertedBefore: TAP })
+      const { data } = useEntryStore.getState()
+      expect([data.entry1?.read, data.entry2?.read]).toEqual([true, false])
+    })
+
+    it("is the end of the range in an inbox, and a mail that is dated ahead is marked by itself", async () => {
+      useEntryStore.setState(({ data }) => ({
+        data: {
+          ...data,
+          mail2: { ...mail, id: "mail2", publishedAt: new Date(TAP + 24 * HOUR) },
+        },
+        entryIdSet: new Set([...Object.keys(data), "mail2"]),
+      }))
+      markAll.mockResolvedValue({ code: 0, data: { read: {} } })
+      await unreadSyncService.markBatchAsRead({
+        view: FeedViewType.Articles,
+        excludePrivate: false,
+        filter: { inboxId: "inbox-1" },
+      })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(markAll.mock.calls.map(([body]) => body)).toEqual([
+        { entryIds: ["mail2"], isInbox: true, readHistories: [] },
+        expect.objectContaining({ inboxId: "inbox-1", endTime: TAP }),
+      ])
+      expect(markAll.mock.calls[1]![0]).not.toHaveProperty("insertedBefore")
+    })
   })
 })

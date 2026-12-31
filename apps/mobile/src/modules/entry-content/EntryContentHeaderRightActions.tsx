@@ -84,6 +84,7 @@ const HeaderRightActionsImpl = ({
     (entry) =>
       entry && {
         feedId: entry.feedId,
+        isMail: !!entry.inboxHandle,
         title: entry.title,
         settings: entry.settings,
       },
@@ -180,8 +181,10 @@ const HeaderRightActionsImpl = ({
 
   // Define action items for reuse
   const actionItems = [
+    // The server takes no stars for mails
     isLoggedIn &&
-      !!entry && {
+      !!entry &&
+      !entry.isMail && {
         key: "Star",
         title: isStarred ? t("operation.unstar") : t("operation.star"),
         icon: isStarred ? <StarCuteFiIcon /> : <StarCuteReIcon />,

@@ -5,9 +5,14 @@ let cachedFonts: any[] | null = null
 let snProFonts: any[] | null = null
 let koseFont: any | null = null
 
+/** What is used of an R2 bucket. */
+export interface FontsBucket {
+  get: (key: string) => Promise<{ arrayBuffer: () => Promise<ArrayBuffer> } | null>
+}
+
 // Global reference to R2 bucket, set by worker-entry.ts
-let _fontsBucket: R2Bucket | null = null
-export function setFontsBucket(bucket: R2Bucket) {
+let _fontsBucket: FontsBucket | null = null
+export function setFontsBucket(bucket: FontsBucket) {
   _fontsBucket = bucket
 }
 

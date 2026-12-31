@@ -11,14 +11,20 @@ import { readNdjsonStream } from "../../lib/stream"
 import { apiMorph } from "../../morph/api"
 import { dbStoreMorph } from "../../morph/db-store"
 import { storeDbMorph } from "../../morph/store-db"
+import { getLocalDataOwner } from "../../sync/account"
+import type { ListUnderWay } from "../../sync/lists-under-way"
+import { noteReads, withListUnderWay } from "../../sync/lists-under-way"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
+import { rememberMoment } from "../../sync/server-clock"
 import { transactionQueue } from "../../sync/transaction-queue"
+import { getEntryCollections } from "../collection/getter"
 import { collectionActions } from "../collection/store"
 import { clearAllFeedUnreadDirty, clearFeedUnreadDirty } from "../feed/hooks"
 import { feedActions } from "../feed/store"
 import { getSubscriptionById } from "../subscription/getter"
 import { getDefaultCategory } from "../subscription/utils"
 import type { EntryTimeRange, FeedIdOrInboxHandle } from "../unread/types"
+import { whoami } from "../user/getters"
 import { userActions } from "../user/store"
 import { getEntry } from "./getter"
 import type { EntryModel, FetchEntriesProps, FetchEntriesPropsSettings } from "./types"
@@ -485,7 +491,11 @@ class EntryActions implements Hydratable, Resetable {
 }
 
 class EntrySyncServices {
-  async fetchEntries(props: FetchEntriesProps) {
+  fetchEntries(props: FetchEntriesProps) {
+    return withListUnderWay((list) => this.loadEntries(props, list))
+  }
+
+  private async loadEntries(props: FetchEntriesProps, list: ListUnderWay) {
     const {
       feedId,
       inboxId,
@@ -507,17 +517,18 @@ class EntrySyncServices {
       view,
       feedIdList,
     })
+    const isStarredPage = isCollection === true || params.isCollection === true
     const effectiveSortOrder = getEffectiveEntrySortOrder({
       sortOrder: aiSort ? "desc" : sortOrder,
       unreadOnly: read === false,
       isTimelineSource: isTimelineEntriesSource({
         feedId,
         inboxId: params.inboxId,
-        isCollection: isCollection === true || params.isCollection === true,
+        isCollection: isStarredPage,
       }),
     })
 
-    const requestedAt = Date.now()
+    const getRequestedAt = rememberMoment()
     const res = params.inboxId
       ? await api().entries.inbox.list({
           publishedAfter: pageParam,
@@ -547,6 +558,7 @@ class EntrySyncServices {
               }
             : undefined,
         )
+    const requestedAt = getRequestedAt()
 
     // Mark feed unread dirty, so re-fetch the unread data when view feed unread entries in the next time
     if (read === false) {
@@ -563,6 +575,9 @@ class EntrySyncServices {
       }
     }
 
+    // To a visitor every entry is read, and none has a star. That says nothing of the account whose
+    // data is here, and is there again once it signs in
+    const isAboutVisitor = !whoami() && getLocalDataOwner() !== null
     const entries = apiMorph.toEntryList(res.data)
     const entriesInDB = await EntryService.getEntryMany(entries.map((e) => e.id))
     for (const entry of entries) {
@@ -572,20 +587,35 @@ class EntrySyncServices {
         entry.readabilityContent = entryInDB.readabilityContent
         entry.readabilityUpdatedAt = entryInDB.readabilityUpdatedAt
       }
+      const readSince = list.reads.get(entry.id)
+      if (readSince !== undefined) entry.read = readSince
+      // The starred page has every entry as read, too, as the server does not look it up there
+      else if (isStarredPage || isAboutVisitor)
+        entry.read = entryInDB?.read ?? getEntry(entry.id)?.read ?? entry.read
+      else noteReads([entry.id], !!entry.read, list)
     }
 
     await entryActions.upsertMany(entries)
 
-    if (typeof view === "number") {
+    if (typeof view === "number" && !isAboutVisitor) {
       const { collections, entryIdsNotInCollections } = apiMorph.toCollections(res.data, view)
+      const isPageOfView = isStarredPage && view !== FeedViewType.All
+      const getStarView = ({ entryId, feedId }: (typeof collections)[number]) => {
+        if (isPageOfView) return view
+        // Any other page has the starred entries of several views, and does not say of which
+        const known = getEntryCollections(entryId)?.view ?? FeedViewType.All
+        if (known !== FeedViewType.All) return known
+        return getSubscriptionById(feedId ?? undefined)?.view ?? view
+      }
       const effectiveLimit = limit !== undefined ? Math.min(limit, 100) : 20
-      const shouldResetCollection =
-        params.isCollection && !pageParam && entries.length < effectiveLimit
+      const hasAllStars =
+        isStarredPage && !pageParam && !excludePrivate && entries.length < effectiveLimit
       await collectionActions.reconcileFromRemote({
-        collections,
+        collections: collections.map((one) => ({ ...one, view: getStarView(one) })),
         entryIdsNotInCollections,
-        // A full reset is only safe once the first page proves there are no more collection rows.
-        reset: shouldResetCollection,
+        // Only the first page can show that there are no more of them
+        ...(hasAllStars && { completeView: view }),
+        list,
       })
     }
 

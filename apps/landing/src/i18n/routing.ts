@@ -9,5 +9,8 @@ export const routing = defineRouting({
 
 export const { locales, defaultLocale } = routing
 
+/** `generateStaticParams` of every page: the site is exported as files, one per page and locale. */
+export const generateLocaleParams = () => locales.map((locale) => ({ locale }))
+
 export const { Link, redirect, usePathname, useRouter, getPathname } =
   createNavigation(routing)

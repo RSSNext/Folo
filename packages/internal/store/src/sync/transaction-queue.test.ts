@@ -1,6 +1,7 @@
 import { FollowAPIError } from "@follow-app/client-sdk"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { syncApiContext } from "../context"
 import {
   clearAccountInSession,
   getLocalDataOwner,
@@ -8,10 +9,12 @@ import {
   registerSessionVerifier,
   startSessionCheck,
 } from "./account"
+import { trackServerTime } from "./server-clock"
 import type { SyncEngineHandle } from "./sync-status"
 import { registerSyncEngine, setSyncEngineActive } from "./sync-status"
 import type { TransactionKind, TransactionPersistContext } from "./transaction-queue"
 import { classifyTransactionError, transactionQueue } from "./transaction-queue"
+import type { SyncAction, SyncAPI } from "./types"
 
 const {
   outboxRows,
@@ -19,6 +22,7 @@ const {
   outboxDeleteManyMock,
   outboxGetAllMock,
   outboxResetMock,
+  outboxSetPayloadMock,
   syncMeta,
 } = vi.hoisted(() => {
   const outboxRows: Array<{
@@ -43,6 +47,10 @@ const {
     outboxResetMock: vi.fn(async () => {
       outboxRows.length = 0
     }),
+    outboxSetPayloadMock: vi.fn(async (id: string, payload: unknown) => {
+      const row = outboxRows.find((row) => row.id === id)
+      if (row) row.payload = payload
+    }),
     syncMeta: new Map<string, string>(),
   }
 })
@@ -66,6 +74,7 @@ vi.mock("@follow/database/services/sync-transaction", () => ({
     deleteMany: outboxDeleteManyMock,
     getAll: outboxGetAllMock,
     reset: outboxResetMock,
+    setPayload: outboxSetPayloadMock,
   },
 }))
 
@@ -443,7 +452,7 @@ describe("transactionQueue", () => {
 
     await vi.advanceTimersByTimeAsync(100)
     await transactionQueue.whenIdle()
-    expect(kind.execute).toHaveBeenCalledWith([{ key: "a", delta: 2 }])
+    expect(kind.execute).toHaveBeenCalledWith([{ key: "a", delta: 2 }], expect.anything())
     expect(persisted.a).toBe(2)
   })
 
@@ -497,7 +506,7 @@ describe("transactionQueue", () => {
     await vi.advanceTimersByTimeAsync(100)
     await transactionQueue.whenIdle()
 
-    expect(persistContexts).toEqual([{ awaitsSync: true, isInLog: false }])
+    expect(persistContexts).toEqual([{ awaitsSync: true, isInLog: false, isLogged: true }])
     const beforeSync = { a: 5 }
     transactionQueue.rebaseUnreadCounts(beforeSync)
     expect(beforeSync).toEqual({ a: 4 })
@@ -671,7 +680,7 @@ describe("transactionQueue", () => {
 
       execute.mockReset().mockResolvedValue({})
       await vi.advanceTimersByTimeAsync(5000)
-      expect(execute.mock.calls).toEqual([[[{ key: "b", delta: 1 }]]])
+      expect(execute.mock.calls).toEqual([[[{ key: "b", delta: 1 }], expect.anything()]])
       // Nothing was refused
       expect(onFailure).not.toHaveBeenCalled()
     })
@@ -714,7 +723,7 @@ describe("transactionQueue", () => {
     await transactionQueue.whenIdle()
 
     // The engine is not running, so the kind commits its prediction itself.
-    expect(persistContexts).toEqual([{ awaitsSync: false, isInLog: false }])
+    expect(persistContexts).toEqual([{ awaitsSync: false, isInLog: false, isLogged: true }])
     const counts = { a: 5 }
     transactionQueue.rebaseUnreadCounts(counts)
     expect(counts).toEqual({ a: 5 })
@@ -746,7 +755,10 @@ describe("transactionQueue", () => {
     transactionQueue.markSynced(42)
     expect(transactionQueue.getOverlays().get("confirmed:a")).toBeUndefined()
     expect(settled).toHaveBeenCalledTimes(1)
-    expect(settled).toHaveBeenLastCalledWith({ records: [expect.anything()] })
+    expect(settled).toHaveBeenLastCalledWith({
+      records: [expect.anything()],
+      loggedRecords: [expect.anything()],
+    })
 
     // A change the engine already applied is settled at once.
     transactionQueue.trackAcknowledged(kind, { key: "b", delta: 1 }, 40)
@@ -757,6 +769,8 @@ describe("transactionQueue", () => {
     expect(transactionQueue.getOverlays().get("confirmed:c")).toBe("c")
     await vi.advanceTimersByTimeAsync(1001)
     expect(transactionQueue.getOverlays().get("confirmed:c")).toBeUndefined()
+    // Nobody knows what came of it then
+    expect(settled).toHaveBeenLastCalledWith({ records: [expect.anything()], loggedRecords: [] })
 
     stopAcknowledged()
     stopSettled()
@@ -908,11 +922,14 @@ describe("transactionQueue during outages", () => {
     await vi.advanceTimersByTimeAsync(200)
     await transactionQueue.whenIdle()
     expect(execute).toHaveBeenCalledTimes(2)
-    expect(execute).toHaveBeenLastCalledWith([
-      { key: "a", delta: 1 },
-      { key: "a", delta: 2 },
-      { key: "a", delta: 3 },
-    ])
+    expect(execute).toHaveBeenLastCalledWith(
+      [
+        { key: "a", delta: 1 },
+        { key: "a", delta: 2 },
+        { key: "a", delta: 3 },
+      ],
+      expect.anything(),
+    )
     expect(persisted.a).toBe(6)
   })
 
@@ -1040,7 +1057,7 @@ describe("transactionQueue and the account of the session", () => {
     await transactionQueue.whenIdle()
 
     expect(kind.execute).toHaveBeenCalledTimes(1)
-    expect(kind.execute).toHaveBeenCalledWith([{ key: "a", delta: 1 }])
+    expect(kind.execute).toHaveBeenCalledWith([{ key: "a", delta: 1 }], expect.anything())
     expect(outboxRows).toHaveLength(0)
   })
 
@@ -1116,6 +1133,457 @@ describe("transactionQueue and the account of the session", () => {
     signInAs("user-a")
     await transactionQueue.whenIdle()
     expect(kind.execute).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("transactionQueue and a change whose answer was lost", () => {
+  interface TagsPayload {
+    ids: string[]
+    tag: string
+  }
+  const execute = vi.fn<(payloads: TagsPayload[]) => Promise<{ lastSyncId?: number }>>()
+  const replay = vi.fn()
+  const persist = vi.fn()
+  /** Sets a tag. A row names what got it, and each of them counts by itself. */
+  const tags: TransactionKind<TagsPayload, { lastSyncId?: number }> = {
+    kind: "test.tags",
+    apply: vi.fn(),
+    rollback: vi.fn(),
+    execute,
+    persist,
+    replay,
+    batchKey: ({ tag }) => tag,
+    overlays: ({ ids, tag }) => ids.map((id) => ({ key: `tag:${id}`, value: tag })),
+    syncIdOf: ({ lastSyncId }) => lastSyncId,
+    findAnswer({ ids, tag }, { actions }) {
+      const rowOf = (id: string) =>
+        actions.find(({ modelId, data }) => modelId === id && data === tag)
+      const done = ids.filter((id) => rowOf(id))
+      if (done.length === 0) return null
+      const rest = ids.filter((id) => !rowOf(id))
+      return {
+        result: { lastSyncId: Math.max(...done.map((id) => rowOf(id)!.id)) },
+        done: { ids: done, tag },
+        rest: rest.length > 0 ? { ids: rest, tag } : null,
+      }
+    },
+  }
+  const FIRST_TRIES_KEY = "transactionFirstTries"
+
+  /** The change log of the server, and how far the engine is in it. */
+  let log: SyncAction[] = []
+  const delta = vi.fn<SyncAPI["delta"]>()
+  const row = (id: number, modelId: string, data: string, createdAt = new Date()): SyncAction => ({
+    id,
+    model: "test",
+    modelId,
+    action: "U",
+    data,
+    createdAt: createdAt.toISOString(),
+  })
+  const catchUp = vi.fn<(delayMs?: number) => Promise<boolean>>()
+  const answerLog: SyncAPI["delta"] = async ({ lastSyncId }) => {
+    const actions = log.filter(({ id }) => id > lastSyncId)
+    return {
+      code: 0,
+      data: {
+        actions,
+        lastSyncId: actions.at(-1)?.id ?? lastSyncId,
+        hasMore: false,
+        reset: false,
+      },
+    }
+  }
+
+  /** Every answer names the time of the server, which is an hour ahead of this device. */
+  let answered: ((time?: number) => void) | undefined
+  trackServerTime({
+    addResponseInterceptor: (interceptor) => {
+      answered = (time = Date.now() + 3_600_000) =>
+        void interceptor({
+          response: new Response(null, { headers: { date: new Date(time).toUTCString() } }),
+        })
+    },
+  })
+  const serverDate = (offset = 0) => new Date(Date.now() + 3_600_000 + offset)
+
+  const lose = () => execute.mockRejectedValueOnce(new TypeError("fetch failed"))
+  const sentIds = () => execute.mock.calls.map(([payloads]) => payloads.flatMap(({ ids }) => ids))
+  /** Ends the app and starts it again, with what is in the database. */
+  const restart = async () => {
+    transactionQueue.clearInSession()
+    vi.clearAllTimers()
+    signInAs("user-1")
+    transactionQueue.markSynced(Number(syncMeta.get("lastSyncId") ?? 0))
+    await transactionQueue.restore()
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-28T00:00:00.000Z") })
+    transactionQueue.clearInSession()
+    launch()
+    signInAs("user-1")
+    outboxRows.length = 0
+    syncMeta.clear()
+    syncMeta.set("lastSyncId", "100")
+    vi.clearAllMocks()
+    execute.mockReset().mockResolvedValue({ lastSyncId: 200 })
+    log = []
+    delta.mockReset().mockImplementation(answerLog)
+    syncApiContext.provide({ delta, state: vi.fn() })
+    catchUp.mockReset().mockImplementation(async () => {
+      const newest = log.at(-1)?.id ?? 0
+      syncMeta.set("lastSyncId", String(newest))
+      transactionQueue.markSynced(newest)
+      return true
+    })
+    registerSyncEngine({ catchUp, whenApplied: async () => {} } as unknown as SyncEngineHandle)
+    setSyncEngineActive(true)
+    transactionQueue.register(tags)
+    transactionQueue.markSynced(100)
+    answered!()
+  })
+
+  afterEach(() => {
+    transactionQueue.clearInSession()
+    registerSyncEngine(null)
+    setSyncEngineActive(false)
+    vi.useRealTimers()
+  })
+
+  it("is sent again within a minute without asking anybody", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(sentIds()).toEqual([["a"], ["a"]])
+    expect(delta).not.toHaveBeenCalled()
+  })
+
+  it("is not sent again later if the log has it, although it is different by now", async () => {
+    lose()
+    execute.mockRejectedValue(new TypeError("fetch failed"))
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate()), row(102, "a", "y", serverDate(20_000))]
+    await vi.advanceTimersByTimeAsync(59_000)
+    const tries = execute.mock.calls.length
+    expect(tries).toBeGreaterThan(3)
+    await vi.advanceTimersByTimeAsync(120_000)
+
+    expect(execute).toHaveBeenCalledTimes(tries)
+    expect(transactionQueue.getPendingCount()).toBe(0)
+    expect(outboxRows).toEqual([])
+    // As if the answer had come, and the log had brought all of this after it
+    expect(persist).toHaveBeenCalledWith(
+      [{ ids: ["a"], tag: "x" }],
+      { lastSyncId: 101 },
+      { awaitsSync: true, isInLog: true, isLogged: true },
+    )
+    expect(replay).toHaveBeenCalledWith({ ids: ["a"], tag: "x" }, log)
+    expect(transactionQueue.getOverlays().size).toBe(0)
+  })
+
+  it("is found also if the clock of the device was set shortly before", async () => {
+    const sentAt = serverDate(1000)
+    vi.setSystemTime(Date.now() + 24 * 3_600_000)
+    execute.mockRejectedValue(new TypeError("fetch failed"))
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(59_000)
+    log = [row(101, "a", "x", sentAt), row(102, "a", "y", sentAt)]
+    delta.mockImplementation((query) => {
+      answered!(sentAt.getTime() + performance.now() - startedAt)
+      return answerLog(query)
+    })
+    const startedAt = performance.now() - 59_000
+    const tries = execute.mock.calls.length
+    await vi.advanceTimersByTimeAsync(120_000)
+
+    expect(execute).toHaveBeenCalledTimes(tries)
+    expect(transactionQueue.getPendingCount()).toBe(0)
+  })
+
+  it("is looked up after a restart in any case", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate())]
+    await restart()
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(sentIds()).toEqual([["a"]])
+    expect(transactionQueue.getPendingCount()).toBe(0)
+  })
+
+  it("is sent if the log does not have it, and looked up again before the next try", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    await restart()
+    lose()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(sentIds()).toEqual([["a"], ["a"]])
+
+    // This time it has arrived
+    log = [row(101, "a", "x", serverDate())]
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sentIds()).toHaveLength(2)
+    expect(transactionQueue.getPendingCount()).toBe(0)
+  })
+
+  it("is not taken for what somebody did before it, be it by the id or by the time", async () => {
+    // The device does not know of the second one yet when it makes its first try
+    log = [row(100, "a", "x", serverDate()), row(101, "a", "x", serverDate(-3_600_000))]
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    await restart()
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(sentIds()).toEqual([["a"], ["a"]])
+  })
+
+  it("is not taken for an own change just before it that was answered", async () => {
+    execute.mockResolvedValueOnce({ lastSyncId: 101 })
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate())]
+    execute.mockRejectedValue(new TypeError("fetch failed"))
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(70_000)
+    execute.mockReset().mockResolvedValue({ lastSyncId: 102 })
+    await vi.advanceTimersByTimeAsync(70_000)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("is not taken for what the device knew of when it was made, unlike an earlier one", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "b", "x", serverDate())]
+    await catchUp()
+    execute.mockRejectedValue(new TypeError("fetch failed"))
+    await transactionQueue.enqueue(tags, { ids: ["b"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(3000)
+    execute.mockReset().mockResolvedValue({ lastSyncId: 200 })
+    await restart()
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(sentIds()).toEqual([["a", "b"]])
+  })
+
+  it("is sent in part if the log has the rest of it, with what waits behind it", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a", "b"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate())]
+    const { id } = outboxRows[0]!
+    await restart()
+    await transactionQueue.enqueue(tags, { ids: ["c"], tag: "x" })
+    lose()
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(sentIds()).toEqual([
+      ["a", "b"],
+      ["b", "c"],
+    ])
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(outboxRows[0]).toMatchObject({ id, payload: { ids: ["b"], tag: "x" } })
+    // What was not there yet is still looked up after another restart, and what is new is not
+    expect(Object.keys(JSON.parse(syncMeta.get(FIRST_TRIES_KEY)!))).toHaveLength(2)
+  })
+
+  it("waits as long as the log does not answer, as without a connection", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    await restart()
+    delta.mockRejectedValue(new FollowAPIError("Internal error", 500))
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(transactionQueue.getPendingCount()).toBe(1)
+    expect(tags.rollback).not.toHaveBeenCalled()
+
+    delta.mockReset().mockImplementation(answerLog)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sentIds()).toEqual([["a"], ["a"]])
+  })
+
+  it("does not wait for an engine that has given up, as after a 404", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate()), row(102, "a", "y", serverDate())]
+    await restart()
+    catchUp.mockResolvedValue(false)
+    setSyncEngineActive(false)
+    await transactionQueue.enqueue(tags, { ids: ["b"], tag: "z" })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sentIds()).toEqual([["a"], ["b"]])
+    expect(transactionQueue.getPendingCount()).toBe(0)
+  })
+
+  it("is not looked up from the beginning with every try", async () => {
+    execute.mockRejectedValue(new FollowAPIError("Internal error", 500))
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(61_000)
+    log = Array.from({ length: 50 }, (_, index) => row(101 + index, "b", "x", serverDate()))
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    const asked = delta.mock.calls.map(([{ lastSyncId }]) => lastSyncId)
+    expect(asked.length).toBeGreaterThan(8)
+    expect(asked.filter((id) => id < 150)).toHaveLength(1)
+
+    // What comes later is found all the same, with what was fetched before
+    log = [...log, row(151, "a", "x", serverDate())]
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(transactionQueue.getPendingCount()).toBe(0)
+    expect(replay).toHaveBeenLastCalledWith({ ids: ["a"], tag: "x" }, log)
+  })
+
+  it("is looked up in all of the log that it can be in, whatever was fetched before", async () => {
+    const ask = async (after: number) =>
+      (await transactionQueue.fetchChangeLog(after))?.map(({ id }) => id)
+    log = [101, 102, 103].map((id) => row(id, "a", "x", serverDate()))
+    expect(await ask(102)).toEqual([103])
+    expect(await ask(100)).toEqual([101, 102, 103])
+    expect(await ask(101)).toEqual([102, 103])
+
+    // It starts over: what is there by now may have the same ids
+    delta.mockResolvedValueOnce({
+      code: 0,
+      data: { actions: [], lastSyncId: 103, hasMore: false, reset: true },
+    })
+    expect(await ask(100)).toBeUndefined()
+    delta.mockClear()
+    await ask(100)
+    expect(delta.mock.calls[0]![0].lastSyncId).toBe(100)
+  })
+
+  it("keeps what another browser tab has noted, as long as that waits there", async () => {
+    const others = { waiting: { after: 90 }, sent: { after: 80 } }
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    outboxRows.push({ ...outboxRows[0]!, id: "waiting" })
+    syncMeta.set(FIRST_TRIES_KEY, JSON.stringify(others))
+    lose()
+    await vi.advanceTimersByTimeAsync(150)
+    const { id } = outboxRows[0]!
+    const stored = JSON.parse(syncMeta.get(FIRST_TRIES_KEY)!)
+    expect(Object.keys(stored).sort()).toEqual([id, "waiting"].sort())
+    expect(stored.waiting).toEqual(others.waiting)
+  })
+
+  it("waits until the stores have what it was looked up in", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate())]
+    await restart()
+    catchUp.mockResolvedValue(false)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(transactionQueue.getPendingCount()).toBe(1)
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("goes by what came while the log was asked as well", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate())]
+    await restart()
+    delta.mockImplementationOnce(async (query) => {
+      const answer = await answerLog(query)
+      log = [...log, row(102, "a", "y", serverDate())]
+      await catchUp()
+      return answer
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(replay).toHaveBeenCalledWith({ ids: ["a"], tag: "x" }, log)
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("goes by what came while another one was taken out as well", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await transactionQueue.enqueue(tags, { ids: ["b"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate()), row(102, "b", "x", serverDate())]
+    await restart()
+    persist.mockImplementationOnce(async () => {
+      log = [...log, row(103, "b", "y", serverDate())]
+      await catchUp()
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(replay).toHaveBeenLastCalledWith({ ids: ["b"], tag: "x" }, log)
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(transactionQueue.getPendingCount()).toBe(0)
+  })
+
+  it("is sent if a row cannot be read", async () => {
+    lose()
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(100)
+    log = [row(101, "a", "x", serverDate())]
+    await restart()
+    replay.mockImplementationOnce(() => {
+      throw new TypeError("Cannot read properties of null")
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(sentIds()).toEqual([["a"], ["a"]])
+    expect(transactionQueue.getPendingCount()).toBe(0)
+  })
+
+  it("is sent if the log starts over or is not there at all, as nobody can tell then", async () => {
+    for (const mock of [
+      () =>
+        delta.mockResolvedValueOnce({
+          code: 0,
+          data: { actions: [], lastSyncId: 100, hasMore: false, reset: true },
+        }),
+      () => delta.mockRejectedValueOnce(new FollowAPIError("Not found", 404)),
+    ]) {
+      execute.mockClear()
+      lose()
+      await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+      await vi.advanceTimersByTimeAsync(100)
+      await restart()
+      mock()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(execute).toHaveBeenCalledTimes(2)
+      expect(transactionQueue.getPendingCount()).toBe(0)
+    }
+    // The engine has to find out whether it has lost its place, too
+    expect(catchUp).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([[undefined], ["{"], ["[]"], ['{"other":{"after":1}}']])(
+    "is sent without asking if nothing says that it was tried, as after an update: %s",
+    async (stored) => {
+      if (stored) syncMeta.set(FIRST_TRIES_KEY, stored)
+      outboxRows.push({
+        id: "from-before",
+        kind: "test.tags",
+        payload: { ids: ["a"], tag: "x" },
+        createdAt: new Date(),
+        userId: "user-1",
+      })
+      await restart()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(delta).not.toHaveBeenCalled()
+      expect(sentIds()).toEqual([["a"]])
+    },
+  )
+
+  it("is sent all the same if that cannot be written down", async () => {
+    const { SyncMetaService } = await import("@follow/database/services/sync-meta")
+    vi.mocked(SyncMetaService.set).mockRejectedValueOnce(new Error("disk full"))
+    await transactionQueue.enqueue(tags, { ids: ["a"], tag: "x" })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(sentIds()).toEqual([["a"]])
+    expect(transactionQueue.getPendingCount()).toBe(0)
   })
 })
 

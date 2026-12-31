@@ -339,6 +339,8 @@ export const useEntryActions = ({ entryId, view }: { entryId: string; view: Feed
         onClick: runCmdFn(COMMAND_ID.entry.star, [{ entryId, view }]),
         active: isInCollection,
         shortcut: shortcuts[COMMAND_ID.entry.star],
+        // The server takes no stars for mails
+        hide: !!entry.inboxId,
         entryId,
       }),
       new EntryActionMenuItem({

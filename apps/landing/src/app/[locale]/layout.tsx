@@ -1,6 +1,10 @@
 import type { Metadata, Viewport } from 'next'
 import { NextIntlClientProvider } from 'next-intl'
-import { getMessages, getTranslations } from 'next-intl/server'
+import {
+  getMessages,
+  getTranslations,
+  setRequestLocale,
+} from 'next-intl/server'
 
 import { HydrationEndDetector } from '~/components/common/HydrationEndDetector'
 import { ScrollTop } from '~/components/common/ScrollTop'
@@ -8,7 +12,7 @@ import { Root } from '~/components/layout/root/Root'
 import { LightRays } from '~/components/ui/light-rays'
 import { LandingHeader } from '~/components/widgets/landing/Header'
 import { siteInfo } from '~/constants/site'
-import { defaultLocale, locales } from '~/i18n/routing'
+import { defaultLocale, generateLocaleParams, locales } from '~/i18n/routing'
 import { sansFont } from '~/lib/fonts'
 
 import { Providers } from '../../providers/root'
@@ -34,9 +38,7 @@ const resolveLocale = async (params: MaybeAsyncLocaleParams) => {
   return defaultLocale
 }
 
-export function generateStaticParams() {
-  return locales.map((locale) => ({ locale }))
-}
+export const generateStaticParams = generateLocaleParams
 
 export async function generateMetadata(props: {
   params: MaybeAsyncLocaleParams
@@ -120,6 +122,7 @@ export default async function LocaleLayout({
   params: MaybeAsyncLocaleParams
 }) {
   const locale = await resolveLocale(params)
+  setRequestLocale(locale)
   const messages = await getMessages({ locale })
 
   return (

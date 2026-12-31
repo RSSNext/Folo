@@ -1,0 +1,15 @@
+{
+  "name": "@follow/landing-worker",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "cf:build": "cf build --mode production && pnpm run move-output",
+    "cf:build:dev": "cf build --mode dev && pnpm run move-output",
+    "move-output": "rm -rf ../.cloudflare && mv .cloudflare .."
+  },
+  "devDependencies": {
+    "cf": "1.0.0-beta.20",
+    "wrangler": "4.136.1"
+  }
+}

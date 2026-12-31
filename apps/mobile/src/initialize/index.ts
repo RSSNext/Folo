@@ -8,6 +8,7 @@ import { nativeApplicationVersion } from "expo-application"
 
 import { migrateLegacyApiSession } from "../lib/auth-cookie-migration"
 import { applyStoredAppColorScheme } from "../lib/color-scheme"
+import { forgetSignedInAfterReset, getSignedInAfterReset } from "../lib/local-data-reset"
 import { pruneUnusedTtsFiles } from "../modules/player/entry-tts"
 import { settingSyncQueue } from "../modules/settings/sync-queue"
 import { initAnalytics } from "./analytics"
@@ -53,8 +54,9 @@ export const initializeApp = async () => {
 
   await apm("hydrateSettings", hydrateSettings)
   let dataHydratedTime = Date.now()
-  await apm("hydrateDatabaseToStore", () => {
-    return hydrateDatabaseToStore()
+  await apm("hydrateDatabaseToStore", async () => {
+    await hydrateDatabaseToStore({ signedInAs: getSignedInAfterReset() })
+    forgetSignedInAfterReset()
   })
 
   dataHydratedTime = Date.now() - dataHydratedTime

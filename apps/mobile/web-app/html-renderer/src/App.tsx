@@ -1,4 +1,5 @@
 import { parseMarkdown } from "@follow/components/utils/parse-markdown.js"
+import { readEntryMarkdown, toHtmlAsWritten } from "@follow/utils/entry-markdown"
 import { createStore, Provider, useAtomValue } from "jotai"
 import { useMemo } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
@@ -32,7 +33,11 @@ export const App = () => {
   // converted HTML through the usual sanitizer and native media/link renderers.
   const content = useMemo(() => {
     if (!entry?.content || !entry.url?.startsWith("folo://onboarding")) return entry?.content
-    return renderToStaticMarkup(parseMarkdown(entry.content).content)
+    return readEntryMarkdown(
+      entry.content,
+      (text) => renderToStaticMarkup(parseMarkdown(text).content),
+      toHtmlAsWritten,
+    )
   }, [entry?.content, entry?.url])
 
   return (

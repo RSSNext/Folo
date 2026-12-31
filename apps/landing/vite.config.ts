@@ -1,24 +1,28 @@
 import { fileURLToPath } from 'node:url'
 
-import { cloudflare } from '@cloudflare/vite-plugin'
 import vinext from 'vinext'
+import type { Plugin, RunnableDevEnvironment } from 'vite'
 import { defineConfig } from 'vite'
 
+/**
+ * For `vinext dev`: in this workspace the RSC plugin has a copy of Vite of its own, and takes the
+ * environments of another copy, such as this one, for ones that cannot run code.
+ */
+const environmentRunner: Plugin = {
+  name: 'landing:environment-runner',
+  configureServer({ environments }) {
+    Object.assign(globalThis, {
+      __VITE_ENVIRONMENT_RUNNER_IMPORT__: (name: string, id: string) =>
+        (environments[name] as RunnableDevEnvironment).runner.import(id),
+    })
+  },
+}
+
 export default defineConfig({
-  plugins: [
-    vinext(),
-    cloudflare({
-      viteEnvironment: {
-        name: 'rsc',
-        childEnvironments: ['ssr'],
-      },
-    }),
-  ],
-  // The Cloudflare Vite plugin emits Worker source maps by default and `cf deploy` uploads them.
-  // The Worker has never uploaded source maps, so keep them off for its environments.
+  plugins: [vinext(), environmentRunner],
   environments: {
-    rsc: { build: { sourcemap: false } },
-    ssr: { build: { sourcemap: false } },
+    // For `vinext dev`: a CommonJS package behind `ai` that only Node itself can load
+    ssr: { resolve: { external: ['@vercel/oidc'] } },
   },
   optimizeDeps: {
     exclude: [

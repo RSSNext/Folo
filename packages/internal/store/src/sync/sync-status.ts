@@ -23,6 +23,9 @@ export const setSyncEngineBootstrapping = (next: boolean) => {
   bootstrapping = next
 }
 
+/** The snapshots replace what the change log would have said up to the new cursor. */
+export const isSyncEngineBootstrapping = () => bootstrapping
+
 /**
  * Whether the change log will report what a batch the server numbered really changed: the
  * engine is running, or bootstrapping from a cursor taken before the batch was acknowledged.
@@ -38,9 +41,11 @@ export interface SyncEngineHandle {
   catchUp: (delayMs?: number) => Promise<boolean>
   /** The app has lost what it had of a registered model, so the next pull loads it in full. */
   reloadModel: (model: string) => Promise<void>
-  requestUnreadCalibration: () => Promise<void>
+  requestUnreadCalibration: (options?: { isByHand?: boolean }) => Promise<void>
   /** A full unread snapshot was taken; the counters logged up to this id are inside it. */
   recordUnreadSnapshot: (lastSyncId: number) => Promise<void>
+  /** Something that the server has said could not be stored. */
+  noteFailedWrite: (error: unknown) => void
   /** Resolves when no page of the change log is applied in part. */
   whenPageApplied: () => Promise<void>
   /** The same, also if everything is being loaded anew. */
@@ -66,12 +71,30 @@ export const catchUpThroughEngine = (delayMs?: number) =>
 export const reloadModelThroughEngine = (model: string) =>
   engine?.reloadModel(model) ?? Promise.resolve()
 
-export const requestUnreadCalibration = () =>
-  engine?.requestUnreadCalibration() ?? Promise.resolve()
+export const requestUnreadCalibration = (options?: { isByHand?: boolean }) =>
+  engine?.requestUnreadCalibration(options) ?? Promise.resolve()
 
 export const recordUnreadSnapshotThroughEngine = (lastSyncId: number) =>
   engine?.recordUnreadSnapshot(lastSyncId) ?? Promise.resolve()
 
+export const noteFailedWriteInEngine = (error: unknown) => engine?.noteFailedWrite(error)
+
 export const whenChangeLogPageApplied = () => engine?.whenPageApplied() ?? Promise.resolve()
 
 export const whenChangeLogApplied = () => engine?.whenApplied() ?? Promise.resolve()
+
+/** The change log hides what is younger than a second. */
+const FRESH_ROW_DELAY_MS = 1500
+
+/**
+ * Whether something is there that a form asked for and got no answer to. If the server has done
+ * it, the change log brings it. That is asked after each of the delays, but not again once it
+ * cannot be fetched.
+ */
+export const isInChangeLog = async (isThere: () => boolean, delays = [0, FRESH_ROW_DELAY_MS]) => {
+  for (const delay of delays) {
+    if (!(await catchUpThroughEngine(delay))) return false
+    if (isThere()) return true
+  }
+  return false
+}

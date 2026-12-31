@@ -21,6 +21,7 @@ import { clearAuthSessionToken, getAuthSessionToken } from "~/lib/client-session
 import { defineQuery } from "~/lib/defineQuery"
 import { reloadAtAppRoot } from "~/lib/reload-at-app-root"
 import { notionLocalClient } from "~/modules/integration/notion-local"
+import { settingSyncQueue } from "~/modules/settings/helper/sync-queue"
 import { clearLocalPersistStoreData } from "~/store/utils/clear"
 
 const sessionCookieRefreshInterval = 1000 * 60 * 60 * 12
@@ -213,7 +214,7 @@ export const signOut = async () => {
     // Clear local credentials and legacy main-process credentials before reload.
     if (IN_ELECTRON) await notionLocalClient.clearForAccountChange().catch(() => {})
     // Clear local storage
-    clearStorage()
+    settingSyncQueue.keepWhile(clearStorage)
     // Sign out
     await tracker.manager.clear()
   }
