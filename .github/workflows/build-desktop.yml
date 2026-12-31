@@ -49,16 +49,20 @@ jobs:
         )
       )
     runs-on: ${{ matrix.os }}
+    # A failed Windows Arm64 build does not hold back the release
+    continue-on-error: ${{ matrix.os == 'windows-11-arm' }}
     env:
+      WINDOWS_ARCH: ${{ matrix.os == 'windows-11-arm' && 'arm64' || 'x64' }}
       PROD: ${{ github.event.inputs.tag_version == 'true' || github.ref_type == 'tag' || github.event.inputs.store == 'true' }}
       RELEASE: ${{ github.event.inputs.tag_version == 'true' || github.ref_type == 'tag' }}
 
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest, windows-11-arm]
         exclude:
           - os: ${{ github.event.inputs.store == 'true' && 'ubuntu-latest' }}
+          - os: ${{ github.event.inputs.store == 'true' && 'windows-11-arm' }}
 
     permissions:
       # The SignPath Pipeline Connector (submit-signing-request v3) reads the job and downloads the
@@ -282,15 +286,15 @@ jobs:
 
           .github/scripts/upload-mas-pkg.sh "$pkg_path"
 
-      - name: Upload file (windows-x64-exe unsigned)
+      - name: Upload file (windows-exe unsigned)
         uses: actions/upload-artifact@v7
-        id: upload-unsigned-windows-x64-exe
+        id: upload-unsigned-windows-exe
         if: runner.os == 'windows' && github.event.inputs.store != 'true'
         with:
-          name: windows-x64-exe
+          name: windows-${{ env.WINDOWS_ARCH }}-exe
           path: |
-            apps/desktop/out/make/**/*x64.exe
-            apps/desktop/out/make/**/latest.yml
+            apps/desktop/out/make/**/*${{ env.WINDOWS_ARCH }}.exe
+            apps/desktop/out/make/**/latest*.yml
           retention-days: 90
 
       - uses: signpath/github-action-submit-signing-request@v3.0
@@ -302,21 +306,21 @@ jobs:
           project-slug: "Folo"
           signing-policy-slug: "release-signing"
           artifact-configuration-slug: "github"
-          github-artifact-id: "${{ steps.upload-unsigned-windows-x64-exe.outputs.artifact-id }}"
+          github-artifact-id: "${{ steps.upload-unsigned-windows-exe.outputs.artifact-id }}"
           output-artifact-directory: "apps/desktop/out/make/"
 
       - name: Update latest.yml
         if: runner.os == 'windows' && env.RELEASE == 'true' && github.event.inputs.store != 'true'
         run: npx tsx apps/desktop/scripts/update-windows-yml.ts
 
-      - name: Upload file (windows-x64-exe signed)
+      - name: Upload file (windows-exe signed)
         uses: actions/upload-artifact@v7
         if: runner.os == 'windows' && env.RELEASE == 'true' && github.event.inputs.store != 'true'
         with:
-          name: windows-x64-exe
+          name: windows-${{ env.WINDOWS_ARCH }}-exe
           path: |
-            apps/desktop/out/make/**/*x64.exe
-            apps/desktop/out/make/**/latest.yml
+            apps/desktop/out/make/**/*${{ env.WINDOWS_ARCH }}.exe
+            apps/desktop/out/make/**/latest*.yml
           retention-days: 90
           overwrite: true
 
@@ -385,7 +389,7 @@ jobs:
         if: env.RELEASE == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-release-assets-${{ runner.os }}
+          name: desktop-release-assets-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/desktop-release-assets
           if-no-files-found: error
           retention-days: 7

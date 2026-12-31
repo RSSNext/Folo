@@ -56,7 +56,11 @@ export class FollowUpdateProvider extends Provider<UpdateInfo> {
 
   private buildUpdateInfo(context: FollowProviderContext): UpdateInfo {
     const { app } = context
-    const files = this.mapFiles(app.files)
+    // A release can be without the Windows Arm64 installer. Never offer the x64 one instead.
+    const isWindowsArm64 = process.platform === "win32" && process.arch === "arm64"
+    const files = this.mapFiles(
+      isWindowsArm64 ? app.files.filter((file) => file.filename.includes("arm64")) : app.files,
+    )
 
     if (files.length === 0) {
       throw newError(
