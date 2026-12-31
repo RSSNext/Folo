@@ -3,7 +3,9 @@ import type { BaseAuthPlugins } from "@follow/shared/auth"
 import { baseAuthPlugins } from "@follow/shared/auth"
 import { invalidateSessionUser, onLocalDataOfAnotherAccount } from "@follow/store/sync/account"
 import { isNewUserQueryKey } from "@follow/store/user/constants"
+import { whoami } from "@follow/store/user/getters"
 import { whoamiQueryKey } from "@follow/store/user/hooks"
+import type { MeModel } from "@follow/store/user/store"
 import { userActions } from "@follow/store/user/store"
 import { APP_LANGUAGE_HEADER, createMobileAPIHeaders } from "@follow/utils/headers"
 import { useQuery } from "@tanstack/react-query"
@@ -323,8 +325,8 @@ const clearAuthStorage = async () => {
 }
 
 /** Reload with an empty local database; the app then starts over for the current session. */
-const resetLocalData = async (reason: string) => {
-  scheduleLocalDataReset()
+const resetLocalData = async (reason: string, signedInAs?: MeModel | null) => {
+  scheduleLocalDataReset(signedInAs)
   await reloadApp(reason)
 }
 
@@ -362,7 +364,8 @@ onLocalDataOfAnotherAccount(() => {
   if (resettingForAnotherAccount) return
   resettingForAnotherAccount = true
   Navigation.rootNavigation.popToRoot()
-  void resetLocalData("Signed in to another account")
+  // Known from the answer that said so
+  void resetLocalData("Signed in to another account", whoami())
 })
 
 /**

@@ -3,20 +3,25 @@ import type { UnreadSchema } from "@follow/database/schemas/types"
 import { EntryService } from "@follow/database/services/entry"
 import { UnreadService } from "@follow/database/services/unread"
 import type { MarkAllAsReadRequest } from "@follow-app/client-sdk"
-import { isEqual } from "es-toolkit"
+import { isEqual, mapValues } from "es-toolkit"
 
 import { api } from "../../context"
 import type { Hydratable, Resetable } from "../../lib/base"
 import { createTransaction, createZustandStore } from "../../lib/helper"
+import { findEach } from "../../sync/find-each"
 import { createHeldRows } from "../../sync/held-rows"
+import { noteReads } from "../../sync/lists-under-way"
 import { entryReadOverlayKey } from "../../sync/overlay-keys"
+import { getServerNow } from "../../sync/server-clock"
 import {
   ensureSyncedThroughEngine,
   recordUnreadSnapshotThroughEngine,
   requestUnreadCalibration,
   whenChangeLogPageApplied,
+  willSyncEngineDeliver,
 } from "../../sync/sync-status"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
+import type { SyncAction, TimelineReadActionData } from "../../sync/types"
 import { getEntry } from "../entry/getter"
 import { entryActions } from "../entry/store"
 import type { EntrySortOrder } from "../entry/types"
@@ -71,6 +76,9 @@ const getSeenTimeRange = (
   isInbox
     ? { ...range, endTime: Math.min(range.endTime ?? insertedBefore, insertedBefore) }
     : { ...range, insertedBefore }
+
+/** An answer names the time of the server to the second. */
+const UNCERTAIN_TIME_MS = 2000
 
 /** The newest time at which the server got an entry that is stored on the device. */
 const getNewestInsertedAt = (entryIds: string[]) =>
@@ -143,26 +151,83 @@ interface SyncedResult {
   lastSyncId?: number
 }
 
+const getMarkedIds = (
+  payload: MarkEntriesReadPayload | MarkAllReadPayload | MarkEntryUnreadPayload,
+) => ("entryId" in payload ? [payload.entryId] : payload.entryIds)
+
+const getMark = ({ model, action, data }: SyncAction, entryId: string) => {
+  if (model !== "timeline" || action !== "U") return null
+  const { entryIds, read } = data as TimelineReadActionData
+  return entryIds.includes(entryId) ? { read } : null
+}
+
+/** Whatever the change log said last of these is what is shown once the own mark is over. */
+const replayMarks = (entryIds: string[], actions: SyncAction[]) => {
+  for (const entryId of entryIds) {
+    const marks = actions.flatMap((action) => getMark(action, entryId) ?? [])
+    if (marks.length > 0) heldReads.hold(entryId, marks.at(-1)!.read)
+  }
+}
+
+/** What the change log has brought after an own mark is in the database already. */
+const storeMarks = async (entryIds: string[], read: boolean, isInLog: boolean) => {
+  const ids = entryIds.filter((entryId) => !isInLog || heldReads.get(entryId) === undefined)
+  if (ids.length > 0) await EntryService.patchMany({ entry: { read }, entryIds: ids })
+}
+
+/** A part of a mark, with as many of its unread entries as can be in there. */
+const getPartOfMark = (
+  payload: MarkEntriesReadPayload,
+  entryIds: string[],
+): MarkEntriesReadPayload => {
+  const counts = countEntriesById(entryIds)
+  return {
+    ...payload,
+    entryIds,
+    unreadCountById: mapValues(payload.unreadCountById, (count, id) =>
+      Math.min(count, counts[id] ?? 0),
+    ),
+  }
+}
+
+/** What an own mark changes on the screen. */
+const showMark = (payload: MarkEntriesReadPayload | MarkEntryUnreadPayload, read: boolean) => {
+  heldReads.notePrevious(payload, (entryId) => getEntry(entryId)?.read ?? undefined)
+  const affected = entryActions.markEntryReadStatusInSession({
+    entryIds: getMarkedIds(payload),
+    read,
+  })
+  unreadActions.changeBatchInSession(countEntriesById(affected), read ? "decrement" : "increment")
+}
+
+/**
+ * Takes a refused mark back. Another own one may be on top of it. Otherwise the entries are as they
+ * were before: not always the opposite, as another device can have done the same meanwhile.
+ *
+ * The mark only changed the displayed counts, and the queue no longer holds it, so deriving them again
+ * from the confirmed ones undoes it. How many entries change here does not tell: those that a waiting
+ * mark is about do not, though it is counted on top.
+ */
+const takeMarkBack = (entryIds: string[], read: boolean, ids: FeedIdOrInboxHandle[]) => {
+  const overlays = transactionQueue.getOverlays()
+  const getRead = (entryId: string) =>
+    overlays.get(entryReadOverlayKey(entryId)) ?? heldReads.getPrevious(entryId) ?? !read
+  entryActions.markEntryReadStatusInSession({
+    entryIds: entryIds.filter((entryId) => getRead(entryId) !== read),
+    read: !read,
+  })
+  unreadActions.syncDisplayedCounts(ids)
+}
+
 export const markEntriesReadTransaction = defineTransactionKind<
   MarkEntriesReadPayload,
   SyncedResult
 >({
   kind: "reads.mark-entries-read",
   batchKey: (payload) => (payload.isInbox ? "inbox" : "feed"),
-  apply(payload) {
-    const affected = entryActions.markEntryReadStatusInSession({
-      entryIds: payload.entryIds,
-      read: true,
-    })
-    unreadActions.changeBatchInSession(countEntriesById(affected), "decrement")
-  },
-  rollback(payload) {
-    const affected = entryActions.markEntryReadStatusInSession({
-      entryIds: payload.entryIds,
-      read: false,
-    })
-    unreadActions.changeBatchInSession(countEntriesById(affected), "increment")
-  },
+  apply: (payload) => showMark(payload, true),
+  rollback: ({ entryIds, unreadCountById }) =>
+    takeMarkBack(entryIds, true, Object.keys(unreadCountById)),
   async execute(payloads) {
     const res = await api().reads.markAsRead({
       entryIds: mergeEntryIds(payloads),
@@ -175,11 +240,8 @@ export const markEntriesReadTransaction = defineTransactionKind<
     return { lastSyncId: res.lastSyncId }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads, _result, { awaitsSync }) {
-    await EntryService.patchMany({
-      entry: { read: true },
-      entryIds: mergeEntryIds(payloads),
-    })
+  async persist(payloads, _result, { awaitsSync, isInLog }) {
+    await storeMarks(mergeEntryIds(payloads), true, isInLog)
     // With a change log the server reports how many rows really flipped; guessing here as
     // well would count entries twice that another device had already marked.
     if (!awaitsSync) {
@@ -195,6 +257,18 @@ export const markEntriesReadTransaction = defineTransactionKind<
   rebaseUnread: (payload, counts) => {
     applyCountDelta(counts, payload.unreadCountById, "decrement")
   },
+  findAnswer(payload, { actions }) {
+    const found = findEach(payload.entryIds, actions, (action, id) => !!getMark(action, id)?.read)
+    if (!found) return null
+    const { doneIds, restIds, result } = found
+    if (restIds.length === 0) return { result, done: payload, rest: null }
+    return {
+      result,
+      done: getPartOfMark(payload, doneIds),
+      rest: getPartOfMark(payload, restIds),
+    }
+  },
+  replay: ({ entryIds }, actions) => replayMarks(entryIds, actions),
 })
 
 export const markEntryUnreadTransaction = defineTransactionKind<
@@ -202,24 +276,8 @@ export const markEntryUnreadTransaction = defineTransactionKind<
   SyncedResult
 >({
   kind: "reads.mark-entry-unread",
-  apply(payload) {
-    const affected = entryActions.markEntryReadStatusInSession({
-      entryIds: [payload.entryId],
-      read: false,
-    })
-    if (affected.length > 0) {
-      unreadActions.changeBatchInSession({ [payload.id]: 1 }, "increment")
-    }
-  },
-  rollback(payload) {
-    const affected = entryActions.markEntryReadStatusInSession({
-      entryIds: [payload.entryId],
-      read: true,
-    })
-    if (affected.length > 0) {
-      unreadActions.changeBatchInSession({ [payload.id]: 1 }, "decrement")
-    }
-  },
+  apply: (payload) => showMark(payload, false),
+  rollback: ({ entryId, id }) => takeMarkBack([entryId], false, [id]),
   async execute(payloads) {
     const payload = payloads[0]!
     const res = await api().reads.markAsUnread({
@@ -229,12 +287,9 @@ export const markEntryUnreadTransaction = defineTransactionKind<
     return { lastSyncId: res.lastSyncId }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads, _result, { awaitsSync }) {
+  async persist(payloads, _result, { awaitsSync, isInLog }) {
     const payload = payloads[0]!
-    await EntryService.patchMany({
-      entry: { read: false },
-      entryIds: [payload.entryId],
-    })
+    await storeMarks([payload.entryId], false, isInLog)
     if (!awaitsSync) {
       await unreadActions.commitLocalEffect([payload.id], (counts) => {
         applyCountDelta(counts, { [payload.id]: 1 }, "increment")
@@ -245,22 +300,39 @@ export const markEntryUnreadTransaction = defineTransactionKind<
   rebaseUnread: (payload, counts) => {
     applyCountDelta(counts, { [payload.id]: 1 }, "increment")
   },
+  findAnswer(payload, { actions }) {
+    const found = findEach(
+      [payload.entryId],
+      actions,
+      (action, id) => getMark(action, id)?.read === false,
+    )
+    return found && { result: found.result, done: payload, rest: null }
+  },
+  replay: ({ entryId }, actions) => replayMarks([entryId], actions),
 })
 
+/**
+ * Without a `time` everything is marked that the server has when this is made. The request may get
+ * there hours later, from a device without a connection, so it says until when. What comes after
+ * that has not been seen by anybody.
+ */
 export const markAllReadTransaction = defineTransactionKind<
   MarkAllReadPayload,
-  SyncedResult & { read: Record<string, number> }
+  SyncedResult & { read: Record<string, number>; time?: EntryTimeRange }
 >({
   kind: "reads.mark-all-read",
   apply(payload) {
-    entryActions.markEntryReadStatusInSession({
-      ids: payload.ids,
-      read: true,
-      time: payload.time,
-    })
+    heldReads.notePrevious(payload, (entryId) => getEntry(entryId)?.read ?? undefined)
     if (payload.time) {
+      entryActions.markEntryReadStatusInSession({
+        ids: payload.ids,
+        read: true,
+        time: payload.time,
+      })
       unreadActions.changeBatchInSession(payload.unreadCountById, "decrement")
     } else {
+      // Not all that is there: after a restart that can be more than there was
+      entryActions.markEntryReadStatusInSession({ entryIds: payload.entryIds, read: true })
       unreadActions.upsertManyInSession(
         payload.ids.map((id) => ({ id, count: 0 })),
         { optimistic: true },
@@ -268,29 +340,27 @@ export const markAllReadTransaction = defineTransactionKind<
     }
   },
   async rollback(payload) {
-    entryActions.markEntryReadStatusInSession({
-      entryIds: payload.entryIds,
-      read: false,
-    })
-    // `apply` only changed the displayed counts, and the queue no longer holds this
-    // transaction, so deriving them again from the confirmed ones undoes it. The recount
-    // after it may find the confirmed counts unchanged, or not get an answer at all.
-    unreadActions.syncDisplayedCounts(payload.ids)
+    takeMarkBack(payload.entryIds, true, payload.ids)
+    // The count may have been wrong before. That this fails, or finds nothing new, does not matter
     await unreadSyncService.resetFromRemote().catch((error) => {
       console.error(error)
     })
   },
-  async execute(payloads) {
-    const res = await api().reads.markAllAsRead(payloads[0]!.args)
-    return { read: res.data.read, lastSyncId: res.lastSyncId }
+  noteFirstTry: ({ time }, madeAt) => (time || madeAt === undefined ? {} : { madeAt }),
+  async execute(payloads, { madeAt }) {
+    const { args, time } = payloads[0]!
+    const until = madeAt === undefined ? time : getSeenTimeRange({}, madeAt, !!args.inboxId)
+    const res = await api().reads.markAllAsRead({ ...args, ...until })
+    return { read: res.data.read, lastSyncId: res.lastSyncId, time: until }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads, { read }, { awaitsSync }) {
+  async persist(payloads, { read, time }, { awaitsSync, isInLog, isLogged }) {
     const payload = payloads[0]!
     if (!payload.time) {
-      // The server just marked everything in these feeds as read, so zero is confirmed
-      // state. The flips the change log reports afterwards are clamped at zero.
-      await unreadActions.upsertMany(payload.ids.map((id) => ({ id, count: 0 })))
+      // The change log takes off what was marked, and adds what has come since
+      if (!willSyncEngineDeliver()) {
+        await unreadActions.upsertMany(payload.ids.map((id) => ({ id, count: 0 })))
+      }
     } else if (!awaitsSync) {
       const finalUnreadList = Array.from(new Set([...payload.ids, ...Object.keys(read)])).map(
         (id) => ({
@@ -301,11 +371,9 @@ export const markAllReadTransaction = defineTransactionKind<
       await unreadActions.upsertMany(finalUnreadList)
     }
 
-    await EntryService.patchMany({
-      feedIds: payload.ids,
-      entry: { read: true },
-      time: payload.time,
-    })
+    // The log names each entry that was marked, and what came after it may be newer
+    if (isInLog && isLogged) return
+    await EntryService.patchMany({ feedIds: payload.ids, entry: { read: true }, time })
   },
   overlays: (payload) =>
     payload.entryIds.map((entryId) => ({ key: entryReadOverlayKey(entryId), value: true })),
@@ -322,14 +390,15 @@ export const markAllReadTransaction = defineTransactionKind<
 
 /** Whether the change log says that entries are read which are marked here at the moment. */
 const heldReads = createHeldRows<boolean>({
-  getIds: ({ kind, payload }) => {
-    if (kind === markEntryUnreadTransaction.kind) {
-      return [(payload as MarkEntryUnreadPayload).entryId]
-    }
-    const isMark = kind === markEntriesReadTransaction.kind || kind === markAllReadTransaction.kind
-    return isMark ? (payload as MarkEntriesReadPayload | MarkAllReadPayload).entryIds : []
-  },
+  getIds: ({ kind, payload }) =>
+    kind.startsWith("reads.")
+      ? getMarkedIds(
+          payload as MarkEntriesReadPayload | MarkAllReadPayload | MarkEntryUnreadPayload,
+        )
+      : [],
   overlayKey: entryReadOverlayKey,
+  // An entry that is not in the timeline, or not any more, is read for good at the server
+  isUndoneBySilence: ({ kind }) => kind === markEntryUnreadTransaction.kind,
   release(rows) {
     for (const read of [true, false]) {
       const entryIds = Array.from(rows.keys()).filter((entryId) => rows.get(entryId) === read)
@@ -355,7 +424,7 @@ class UnreadSyncService {
    */
   async refresh({ calibrate = false }: { calibrate?: boolean } = {}) {
     if (await ensureSyncedThroughEngine()) {
-      if (calibrate) await requestUnreadCalibration()
+      if (calibrate) await requestUnreadCalibration({ isByHand: true })
       return
     }
     await this.resetFromRemote()
@@ -415,6 +484,17 @@ class UnreadSyncService {
     args: MarkAllAsReadRequest
   }) {
     if (!ids || ids.length === 0) return
+
+    if (!time) {
+      // A mail can be dated ahead, and the last entry may have come within the same second
+      const until = getServerNow() - UNCERTAIN_TIME_MS
+      const entryIds = entryActions.collectEntryIdsToMarkInSession({ ids, read: true })
+      const uncoveredIds = entryIds.filter((entryId) => {
+        const { inboxHandle, publishedAt, insertedAt } = getEntry(entryId)!
+        return +new Date(inboxHandle ? publishedAt : insertedAt) >= until
+      })
+      await this.markEntriesAsRead(uncoveredIds, { isPassedBy: true })
+    }
 
     const entryIds = entryActions.collectEntryIdsToMarkInSession({ ids, read: true, time })
     const unreadBefore = Object.fromEntries(ids.map((id) => [id, get().data[id] ?? 0]))
@@ -736,11 +816,16 @@ class UnreadActions implements Hydratable, Resetable {
    * server. On the screen a mark of this device wins until the log has reached it.
    */
   async applyConfirmedReads(entryIds: string[], read: boolean) {
+    noteReads(entryIds, read)
     const shownIds = entryIds.filter((entryId) => !heldReads.hold(entryId, read))
     if (shownIds.length > 0) {
       entryActions.markEntryReadStatusInSession({ entryIds: shownIds, read })
     }
     await EntryService.patchMany({ entry: { read }, entryIds })
+  }
+
+  hasConfirmedUnread(ids: FeedIdOrInboxHandle[]) {
+    return ids.some((id) => (this.confirmed[id] ?? 0) > 0)
   }
 
   isConfirmedEqual(counts: UnreadStoreModel) {
@@ -879,4 +964,16 @@ transactionQueue.onSettled(({ records }) => {
   if (records.some((record) => record.kind.startsWith("reads."))) {
     unreadActions.syncDisplayedCounts()
   }
+
+  // What is left after everything was marked has come since, or the count was wrong before
+  const markedIds = records
+    .filter(({ kind }) => kind === markAllReadTransaction.kind)
+    .flatMap(({ payload }) => {
+      const { ids, time } = payload as MarkAllReadPayload
+      return time ? [] : ids
+    })
+  if (!willSyncEngineDeliver() || !unreadActions.hasConfirmedUnread(markedIds)) return
+  void unreadSyncService.resetFromRemote().catch((error) => {
+    console.error("[unread] failed to count what is left", error)
+  })
 })

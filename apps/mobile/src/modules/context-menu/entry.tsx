@@ -46,6 +46,7 @@ export const EntryItemContextMenu = ({
   const entry = useEntry(id, (state) => ({
     read: state.read,
     feedId: state.feedId,
+    isMail: !!state.inboxHandle,
     title: state.title,
   }))
   // Onboarding entries have no link outside the app, and relative links resolve first
@@ -148,7 +149,8 @@ export const EntryItemContextMenu = ({
           </>
         )}
 
-        {isLoggedIn && feedId && view !== undefined && (
+        {/* The server takes no stars for mails */}
+        {isLoggedIn && feedId && !entry.isMail && view !== undefined && (
           <ContextMenu.Item
             key="Star"
             onSelect={() => {

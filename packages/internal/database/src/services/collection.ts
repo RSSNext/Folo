@@ -1,3 +1,4 @@
+import type { FeedViewType } from "@follow/constants"
 import { eq, inArray } from "drizzle-orm"
 
 import { db } from "../db"
@@ -11,12 +12,8 @@ class CollectionServiceStatic implements Resetable {
     await db.delete(collectionsTable).execute()
   }
 
-  async upsertMany(collections: CollectionSchema[], options?: { reset?: boolean }) {
+  async upsertMany(collections: CollectionSchema[]) {
     if (collections.length === 0) return
-
-    if (options?.reset) {
-      await db.delete(collectionsTable).execute()
-    }
 
     await db
       .insert(collectionsTable)
@@ -25,6 +22,10 @@ class CollectionServiceStatic implements Resetable {
         target: [collectionsTable.entryId],
         set: conflictUpdateAllExcept(collectionsTable, ["entryId"]),
       })
+  }
+
+  async moveFeed(feedId: string, view: FeedViewType) {
+    await db.update(collectionsTable).set({ view }).where(eq(collectionsTable.feedId, feedId))
   }
 
   async delete(entryId: string) {

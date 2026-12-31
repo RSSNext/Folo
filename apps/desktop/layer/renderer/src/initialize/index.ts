@@ -16,6 +16,8 @@ import { settingSyncQueue } from "~/modules/settings/helper/sync-queue"
 import { ElectronCloseEvent, ElectronShowEvent } from "~/providers/invalidate-query-provider"
 import {
   clearLocalDataOfAnotherAccount,
+  forgetSignedInAfterClear,
+  getSignedInAfterClear,
   reloadWhenAnotherTabClearsLocalData,
 } from "~/store/utils/clear"
 
@@ -47,10 +49,12 @@ export const initializeApp = async () => {
   // Before the database opens: from then on this tab holds back a deletion by another one
   reloadWhenAnotherTabClearsLocalData()
 
-  const dataHydratedTime = await apm("hydrateDatabaseToStore", () => {
-    return hydrateDatabaseToStore({
+  const dataHydratedTime = await apm("hydrateDatabaseToStore", async () => {
+    await hydrateDatabaseToStore({
       migrateDatabase: true,
+      signedInAs: getSignedInAfterClear(),
     })
+    forgetSignedInAfterClear()
   })
   initSyncTriggers()
 

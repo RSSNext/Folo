@@ -11,7 +11,6 @@ import { useAuthQuery } from "~/hooks/common"
 import { settings } from "~/queries/settings"
 
 import { useSettingContextSelector } from "../modal/hooks"
-import type { RemoteSettingsResponse } from "./sync-queue"
 import { settingSyncQueue } from "./sync-queue"
 
 export const SettingSyncIndicator = () => {
@@ -20,6 +19,11 @@ export const SettingSyncIndicator = () => {
   const canSync = useSettingContextSelector((s) => s.canSync)
 
   const isOnline = useIsOnline()
+  // What the query has may be from before a change that was made here since
+  useEffect(() => {
+    void settingSyncQueue.syncLocal()
+  }, [])
+
   const seedEmptyRemoteOnceRef = useRef(false)
   useEffect(() => {
     if (isLoading || !remoteSettings) {
@@ -27,10 +31,7 @@ export const SettingSyncIndicator = () => {
     }
 
     const hasSetting = JSON.stringify(remoteSettings.settings) !== "{}"
-    if (hasSetting) {
-      settingSyncQueue.applyRemoteSettings(remoteSettings as RemoteSettingsResponse)
-      return
-    }
+    if (hasSetting) return
 
     if (!seedEmptyRemoteOnceRef.current) {
       seedEmptyRemoteOnceRef.current = true

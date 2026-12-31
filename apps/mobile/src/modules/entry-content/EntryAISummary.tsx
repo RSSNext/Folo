@@ -1,6 +1,7 @@
 import { useEntry } from "@follow/store/entry/hooks"
 import { SummaryGeneratingStatus } from "@follow/store/summary/enum"
 import { usePrefetchSummary, useSummary, useSummaryStatus } from "@follow/store/summary/hooks"
+import { readEntryMarkdown } from "@follow/utils/entry-markdown"
 import { useAtomValue } from "jotai"
 import type { FC } from "react"
 import { useCallback, useMemo } from "react"
@@ -92,7 +93,7 @@ export const EntryAISummary: FC<{
   const summaryToShow = useMemo(() => {
     if (!normalizedSummary) return null
     if (!looksLikeMarkdown(normalizedSummary)) return normalizedSummary
-    return renderMarkdown(normalizedSummary)
+    return readEntryMarkdown(normalizedSummary, renderMarkdown, (text) => text)
   }, [normalizedSummary])
   const status = useSummaryStatus({
     entryId,

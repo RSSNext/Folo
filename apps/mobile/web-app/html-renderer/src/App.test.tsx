@@ -43,6 +43,19 @@ describe("onboarding Markdown", () => {
     expect(article?.innerHTML).not.toContain("javascript:")
   })
 
+  test.each([
+    { name: "long", more: "One line\n".repeat(600) },
+    { name: "deep", more: `${"> ".repeat(12)}A quote` },
+  ])("shows a text as it is written that is too $name", ({ more }) => {
+    const article = renderEntry({
+      url: "folo://onboarding/1",
+      content: `### One <b>line</b>\nand **another**\n\n${more}`,
+    })
+
+    expect(article?.querySelector("p")?.textContent).toBe("### One <b>line</b>and **another**")
+    expect(article?.querySelector("h3, b, strong, blockquote")).toBeNull()
+  })
+
   test("leaves ordinary HTML article text unchanged", () => {
     const article = renderEntry({
       url: "https://example.com/article",

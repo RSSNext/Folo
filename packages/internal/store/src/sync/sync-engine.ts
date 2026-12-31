@@ -29,8 +29,9 @@ import { whoami } from "../modules/user/getters"
 import { useUserStore } from "../modules/user/store"
 import { apiMorph } from "../morph/api"
 import { getSyncModelHandler, getSyncModelHandlers } from "./model-registry"
+import { getServerNow } from "./server-clock"
 import { registerSyncEngine, setSyncEngineActive, setSyncEngineBootstrapping } from "./sync-status"
-import { isNavigatorOnline, transactionQueue } from "./transaction-queue"
+import { isNavigatorOnline, LAST_SYNC_ID_KEY, transactionQueue } from "./transaction-queue"
 import type {
   CollectionActionData,
   InboxEntryActionData,
@@ -55,18 +56,19 @@ import type {
  * the retention window, and feed metadata, which is not owned by the user.
  */
 
-const LAST_SYNC_ID_KEY = "lastSyncId"
 const UNREAD_CALIBRATED_AT_KEY = "unreadCalibratedAt"
 /** The sync id the last unread snapshot reflects; counters logged up to it are not applied again. */
 const UNREAD_SNAPSHOT_SYNC_ID_KEY = "unreadSnapshotSyncId"
 const SUBSCRIPTIONS_CALIBRATED_AT_KEY = "subscriptionsCalibratedAt"
+/** How often a recount has failed in a row, and when it did last. Not there once one was made. */
+const UNREAD_RECOUNT_FAILURES_KEY = "unreadRecountFailures"
 type CalibrationKey = typeof UNREAD_CALIBRATED_AT_KEY | typeof SUBSCRIPTIONS_CALIBRATED_AT_KEY
 /** Set once a registered model was loaded in full, so later launches rely on the change log. */
 const modelBootstrappedKey = (model: string) => `bootstrapped:${model}`
 const PULL_INTERVAL_MS = 60_000
 const UNREAD_CALIBRATION_INTERVAL_MS = 60 * 60_000
 const SUBSCRIPTIONS_CALIBRATION_INTERVAL_MS = 24 * 60 * 60_000
-/** A recount asked for by the UI is not repeated more often than this. */
+/** A recount asked for by the UI is not repeated more often than this, nor one that failed. */
 const REQUESTED_CALIBRATION_MIN_INTERVAL_MS = 60_000
 /** `ensureSynced` callers arriving within this window share the previous pull. */
 const FRESH_PULL_WINDOW_MS = 5000
@@ -78,6 +80,8 @@ const MAX_PAGES_PER_PULL = 20
  * half to two hours. After this time the log does not tell whether something came meanwhile.
  */
 const UNLOGGED_ENTRIES_AFTER_MS = 60 * 60_000
+/** Times of the server are named to the second, and by more than one machine. */
+const CLOCK_TOLERANCE_MS = 2000
 
 export type SyncPullReason = "launch" | "resume" | "interval" | "ack" | "manual"
 
@@ -113,6 +117,30 @@ const createPullSummary = (): PullSummary => ({
   pendingDirtyFeedIds: new Set(),
 })
 
+/**
+ * Whether what was noted at a time is less than so long ago. A time in the future counts as long
+ * ago: somebody has set the clock back since, and it can take days until it has caught up.
+ */
+const isRecent = (time: number, durationMs: number, now = Date.now()) => {
+  const passed = now - time
+  return passed > -CLOCK_TOLERANCE_MS && passed < durationMs
+}
+
+interface RecountFailures {
+  count: number
+  /** By the clock of the device */
+  at: number
+}
+
+const NO_RECOUNT_FAILURES: RecountFailures = { count: 0, at: 0 }
+
+/**
+ * Twice as long after each failure, an hour at most. When the server cannot count any more, all
+ * devices ask again, and that must not be what keeps it from recovering.
+ */
+const getRecountDelay = ({ count }: RecountFailures) =>
+  Math.min(UNREAD_CALIBRATION_INTERVAL_MS, REQUESTED_CALIBRATION_MIN_INTERVAL_MS * 2 ** (count - 1))
+
 const isNewEntriesAction = (action: SyncAction) =>
   action.model === "timeline" && action.action === "N"
 
@@ -128,16 +156,31 @@ const addView = (views: Set<FeedViewType>, view: FeedViewType | undefined) => {
 const isCountRecord = (value: unknown): value is Record<string, number> =>
   isRecord(value) && Object.values(value).every((count) => typeof count === "number")
 
+/**
+ * What SQLite says on a phone that is full, which drizzle wraps. Everything is loaded again for
+ * this, so no other error may count: a phone that is locked has some with every device.
+ */
+const isStorageFull = (error: unknown): boolean =>
+  error instanceof Error &&
+  (error.message.includes("database or disk is full") || isStorageFull(error.cause))
+
 class SyncEngine implements Resetable {
   private lastSyncId: number | null = null
   private loaded = false
   private unavailable = false
+  /** 0 as long as the counts are not what they should be */
   private unreadCalibratedAt = 0
+  private isRecounting = false
+  private recountFailures = NO_RECOUNT_FAILURES
   private unreadSnapshotSyncId = 0
   private subscriptionsCalibratedAt = 0
   private lastPullFinishedAt = 0
   /** The last pull fetched the change log, and did not fail or have a reason not to try. */
   private hasPulled = false
+  /** Something that the change log brought could not be stored, and does not come again. */
+  private areChangesMissing = false
+  /** What is left to do for the pages that were applied. */
+  private summary: PullSummary | null = null
   /** The app was started or came back, and has not got the changes since. */
   private isReturning = false
   /** Models whose actions were skipped this session because nobody handled them yet. */
@@ -150,7 +193,7 @@ class SyncEngine implements Resetable {
   private pendingNewestEntryAt = 0
   /** Any list can have new entries that were not logged, as nobody asked for changes for long. */
   private hasUnloggedEntries = false
-  /** When the change log was fetched last in this session */
+  /** When the change log was fetched last in this session, by the clock of the server */
   private lastFetchedAt = 0
   private pulling: Promise<void> | null = null
   private applyingPage: Promise<void> | null = null
@@ -179,13 +222,19 @@ class SyncEngine implements Resetable {
   private async loadCursor() {
     if (this.loaded) return
     try {
-      const [stored, unreadCalibratedAt, unreadSnapshotSyncId, subscriptionsCalibratedAt] =
-        await Promise.all([
-          SyncMetaService.get(LAST_SYNC_ID_KEY),
-          SyncMetaService.get(UNREAD_CALIBRATED_AT_KEY),
-          SyncMetaService.get(UNREAD_SNAPSHOT_SYNC_ID_KEY),
-          SyncMetaService.get(SUBSCRIPTIONS_CALIBRATED_AT_KEY),
-        ])
+      const [
+        stored,
+        unreadCalibratedAt,
+        unreadSnapshotSyncId,
+        subscriptionsCalibratedAt,
+        recountFailures,
+      ] = await Promise.all([
+        SyncMetaService.get(LAST_SYNC_ID_KEY),
+        SyncMetaService.get(UNREAD_CALIBRATED_AT_KEY),
+        SyncMetaService.get(UNREAD_SNAPSHOT_SYNC_ID_KEY),
+        SyncMetaService.get(SUBSCRIPTIONS_CALIBRATED_AT_KEY),
+        SyncMetaService.get(UNREAD_RECOUNT_FAILURES_KEY),
+      ])
       const parsed = stored === null ? Number.NaN : Number(stored)
       this.lastSyncId = Number.isFinite(parsed) ? parsed : null
       this.unreadCalibratedAt = Number(unreadCalibratedAt) || 0
@@ -193,6 +242,8 @@ class SyncEngine implements Resetable {
       this.subscriptionsCalibratedAt = Number(subscriptionsCalibratedAt) || 0
       setSyncEngineActive(this.lastSyncId !== null)
       if (this.lastSyncId !== null) transactionQueue.markSynced(this.lastSyncId)
+      // Last, as nothing else may depend on whether it can be read
+      if (recountFailures) this.recountFailures = JSON.parse(recountFailures)
     } catch (error) {
       console.error("[sync-engine] failed to load the sync cursor", error)
     }
@@ -202,7 +253,7 @@ class SyncEngine implements Resetable {
   /** The network or the app came back: pull as soon as possible, unless that was just done. */
   resume() {
     // Coming back fires more than one event (focus, visibility); one pull covers them.
-    const isFresh = Date.now() - this.lastPullFinishedAt < FRESH_PULL_WINDOW_MS
+    const isFresh = isRecent(this.lastPullFinishedAt, FRESH_PULL_WINDOW_MS)
     if (this.pulling) {
       void this.pull("resume")
     } else if (this.hasPulled && isFresh) {
@@ -275,7 +326,7 @@ class SyncEngine implements Resetable {
    */
   async ensureSynced(): Promise<boolean> {
     if (this.unavailable || !whoami()) return false
-    if (this.pulling || Date.now() - this.lastPullFinishedAt > FRESH_PULL_WINDOW_MS) {
+    if (this.pulling || !isRecent(this.lastPullFinishedAt, FRESH_PULL_WINDOW_MS)) {
       await this.pull("manual")
     }
     return !this.unavailable && this.lastSyncId !== null
@@ -295,10 +346,13 @@ class SyncEngine implements Resetable {
 
   /**
    * The UI noticed counters that cannot be right. Recount, but not more often than once a
-   * minute: the usual cause is a list that is simply ahead of the next pull.
+   * minute: the usual cause is a list that is simply ahead of the next pull. Whoever asks for it
+   * `isByHand` need not wait any longer than that, also if it has failed several times.
    */
-  async requestUnreadCalibration() {
-    if (Date.now() - this.unreadCalibratedAt < REQUESTED_CALIBRATION_MIN_INTERVAL_MS) return
+  async requestUnreadCalibration({ isByHand = false }: { isByHand?: boolean } = {}) {
+    if (isRecent(this.unreadCalibratedAt, REQUESTED_CALIBRATION_MIN_INTERVAL_MS)) return
+    const hasJustFailed = isRecent(this.recountFailures.at, REQUESTED_CALIBRATION_MIN_INTERVAL_MS)
+    if (this.isRecounting || (isByHand ? hasJustFailed : this.isRecountHeldOff())) return
     await this.calibrateUnread()
   }
 
@@ -309,6 +363,7 @@ class SyncEngine implements Resetable {
   }
 
   private async loadSnapshots() {
+    this.areChangesMissing = false
     let lastSyncId: number
     try {
       const response = await syncApi().state()
@@ -357,11 +412,41 @@ class SyncEngine implements Resetable {
     )
   }
 
+  /** Not with every change, return and start while the server cannot answer. */
+  private isRecountHeldOff() {
+    return isRecent(this.recountFailures.at, getRecountDelay(this.recountFailures))
+  }
+
+  /** It is due until it is done, also after the next start: a later pull tries again. */
   private async calibrateUnread() {
-    // Claim the slot first so concurrent triggers do not recount twice.
-    await this.markCalibrated(UNREAD_CALIBRATED_AT_KEY)
-    await this.takeUnreadSnapshot().catch((error) => {
+    this.isRecounting = true
+    this.unreadCalibratedAt = 0
+    await this.storeCalibrationTime(UNREAD_CALIBRATED_AT_KEY, 0)
+    try {
+      await this.takeUnreadSnapshot()
+    } catch (error) {
       console.error("[sync-engine] failed to recount unread entries", error)
+      await this.noteRecountFailure()
+      return
+    } finally {
+      this.isRecounting = false
+    }
+    await this.markCalibrated(UNREAD_CALIBRATED_AT_KEY)
+  }
+
+  private async noteRecountFailure() {
+    this.recountFailures = { count: this.recountFailures.count + 1, at: Date.now() }
+    const stored = JSON.stringify(this.recountFailures)
+    await SyncMetaService.set(UNREAD_RECOUNT_FAILURES_KEY, stored).catch((error) => {
+      console.error("[sync-engine] failed to persist that a recount failed", error)
+    })
+  }
+
+  private async forgetRecountFailures() {
+    if (this.recountFailures.count === 0) return
+    this.recountFailures = NO_RECOUNT_FAILURES
+    await SyncMetaService.delete(UNREAD_RECOUNT_FAILURES_KEY).catch((error) => {
+      console.error("[sync-engine] failed to forget that a recount failed", error)
     })
   }
 
@@ -391,17 +476,23 @@ class SyncEngine implements Resetable {
     })
   }
 
+  /** If it fails, the next start tries again, or this one a day later. */
   private async calibrateSubscriptions() {
-    await this.markCalibrated(SUBSCRIPTIONS_CALIBRATED_AT_KEY)
-    await subscriptionSyncService.fetch().catch((error) => {
+    this.subscriptionsCalibratedAt = Date.now()
+    try {
+      await subscriptionSyncService.fetch()
+    } catch (error) {
       console.error("[sync-engine] failed to refresh subscriptions", error)
-    })
+      return
+    }
+    await this.markCalibrated(SUBSCRIPTIONS_CALIBRATED_AT_KEY)
   }
 
   private async markCalibrated(key: CalibrationKey) {
     const now = Date.now()
     if (key === UNREAD_CALIBRATED_AT_KEY) {
       this.unreadCalibratedAt = now
+      await this.forgetRecountFailures()
     } else {
       this.subscriptionsCalibratedAt = now
     }
@@ -433,10 +524,14 @@ class SyncEngine implements Resetable {
     this.loaded = false
     this.unavailable = false
     this.unreadCalibratedAt = 0
+    this.isRecounting = false
+    this.recountFailures = NO_RECOUNT_FAILURES
     this.unreadSnapshotSyncId = 0
     this.subscriptionsCalibratedAt = 0
     this.lastPullFinishedAt = 0
     this.hasPulled = false
+    this.areChangesMissing = false
+    this.summary = null
     this.isReturning = false
     this.unhandledModels.clear()
     this.pendingNewEntryViews.clear()
@@ -445,6 +540,11 @@ class SyncEngine implements Resetable {
     this.lastFetchedAt = 0
     setSyncEngineActive(false)
     setSyncEngineBootstrapping(false)
+  }
+
+  /** Something that the server has said could not be stored. The next start asks again if so. */
+  noteFailedWrite(error: unknown) {
+    if (isStorageFull(error)) this.areChangesMissing = true
   }
 
   /** Returns whether the change log was fetched. */
@@ -458,7 +558,8 @@ class SyncEngine implements Resetable {
       return true
     }
 
-    const summary = createPullSummary()
+    // What an earlier page asked for is still to be done if a later one could not be fetched
+    const summary = (this.summary ??= createPullSummary())
     let cursor = this.lastSyncId
 
     for (let page = 0; page < MAX_PAGES_PER_PULL; page++) {
@@ -474,6 +575,7 @@ class SyncEngine implements Resetable {
       const { data } = response
       if (data.reset) {
         await this.bootstrap()
+        this.summary = null
         return true
       }
 
@@ -486,14 +588,15 @@ class SyncEngine implements Resetable {
 
     // After the delta, so a snapshot taken now is never overwritten by an older action.
     await this.bootstrapRegisteredModels()
+    this.summary = null
     await this.finishPull(summary)
     return true
   }
 
   private noteFetch() {
-    const now = Date.now()
+    const now = getServerNow()
     this.hasUnloggedEntries ||=
-      this.lastFetchedAt > 0 && now - this.lastFetchedAt > UNLOGGED_ENTRIES_AFTER_MS
+      this.lastFetchedAt > 0 && !isRecent(this.lastFetchedAt, UNLOGGED_ENTRIES_AFTER_MS, now)
     this.lastFetchedAt = now
   }
 
@@ -511,6 +614,7 @@ class SyncEngine implements Resetable {
    * What a page changes and the cursor are not stored in one transaction. If the app is ended in
    * between, the page comes again after the start, and moves the counts a second time. Until all
    * is stored, the database says that they were never calibrated, so they are counted anew then.
+   * It goes on to say so if the page asks for that, until it is done.
    */
   private async applyPage(data: SyncDeltaResponse["data"], summary: PullSummary) {
     const hasActions = data.actions.length > 0
@@ -521,17 +625,19 @@ class SyncEngine implements Resetable {
     if (this.lastSyncId !== null && data.lastSyncId > this.lastSyncId) {
       await this.setLastSyncId(data.lastSyncId)
     }
-    if (hasActions) {
+    if (hasActions && !summary.refreshUnread) {
       await this.storeCalibrationTime(UNREAD_CALIBRATED_AT_KEY, this.unreadCalibratedAt)
     }
   }
 
   private async finishPull(summary: PullSummary) {
-    const now = Date.now()
-    if (summary.refreshUnread || now - this.unreadCalibratedAt > UNREAD_CALIBRATION_INTERVAL_MS) {
+    // One that is under way has begun before the change
+    if (summary.refreshUnread) this.unreadCalibratedAt = 0
+    const isDue = !isRecent(this.unreadCalibratedAt, UNREAD_CALIBRATION_INTERVAL_MS)
+    if (isDue && (summary.refreshUnread || !this.isRecounting) && !this.isRecountHeldOff()) {
       await this.calibrateUnread()
     }
-    if (now - this.subscriptionsCalibratedAt > SUBSCRIPTIONS_CALIBRATION_INTERVAL_MS) {
+    if (!isRecent(this.subscriptionsCalibratedAt, SUBSCRIPTIONS_CALIBRATION_INTERVAL_MS)) {
       await this.calibrateSubscriptions()
     }
 
@@ -583,12 +689,16 @@ class SyncEngine implements Resetable {
         await this.applyAction(action, summary)
       } catch (error) {
         console.error(`[sync-engine] failed to apply ${action.model}/${action.action}`, error)
+        this.noteFailedWrite(error)
+        // It has not come as far as the counts
+        if (isStorageFull(error)) summary.refreshUnread = true
       }
     }
     try {
       await this.flushNewEntryCounters(summary)
     } catch (error) {
       console.error("[sync-engine] failed to apply new entry counters", error)
+      summary.refreshUnread = true
     }
   }
 
@@ -863,13 +973,15 @@ class SyncEngine implements Resetable {
     }
   }
 
+  /** With changes missing in the database, it is not there either: the next start loads all then. */
   private async setLastSyncId(lastSyncId: number) {
     this.lastSyncId = lastSyncId
     setSyncEngineActive(true)
     // Everything up to this id is reflected in what the server returns from now on.
     transactionQueue.markSynced(lastSyncId)
     try {
-      await SyncMetaService.set(LAST_SYNC_ID_KEY, String(lastSyncId))
+      if (this.areChangesMissing) await SyncMetaService.delete(LAST_SYNC_ID_KEY)
+      else await SyncMetaService.set(LAST_SYNC_ID_KEY, String(lastSyncId))
     } catch (error) {
       console.error("[sync-engine] failed to persist the sync cursor", error)
     }

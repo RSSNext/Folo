@@ -135,7 +135,7 @@ describe("entry content spotlight plumbing", () => {
     )
   })
 
-  test("EntryContentMarkdownRenderer passes spotlight rules to Markdown", async () => {
+  test("EntryContentMarkdownRenderer has it read as one of an entry, with spotlight rules", async () => {
     initializeDefaultSpotlightSettings()
     setSpotlightSetting("spotlights", [rule])
     ;({ container, root } = await renderComponent(
@@ -146,6 +146,7 @@ describe("entry content spotlight plumbing", () => {
 
     expect(markdownMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        isFromEntry: true,
         spotlightRules: [rule],
       }),
       undefined,

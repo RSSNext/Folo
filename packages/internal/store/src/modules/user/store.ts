@@ -343,6 +343,17 @@ class UserActions implements Hydratable, Resetable {
     await tx.run()
   }
 
+  /**
+   * The data of another account was deleted, as somebody else has signed in. The server has said
+   * who before that. The app does not have to ask again: without an answer, somebody would be
+   * signed in whom it does not know.
+   */
+  async claimEmptyDatabase(user: MeModel) {
+    const users = await UserService.getUserAll()
+    if (users.length > 0) return
+    await UserService.upsertMany([{ ...(user as unknown as UserModel), isMe: true }])
+  }
+
   async removeCurrentUser() {
     const tx = createTransaction()
     tx.store(() => {
@@ -360,12 +371,13 @@ class UserActions implements Hydratable, Resetable {
 export const userSyncService = new UserSyncService()
 export const userActions = new UserActions()
 
-// The transaction queue asks for the session when it does not know whose credentials it would
-// send changes with. Through the query cache it shares the request the launch makes anyway.
-registerSessionVerifier(() =>
+/** Ask whose session it is. Through the query cache it shares a request that is made anyway. */
+export const askForSession = () =>
   queryClient().fetchQuery({
     queryKey: whoamiQueryKey,
     queryFn: () => userSyncService.whoami(),
     staleTime: 0,
-  }),
-)
+  })
+
+// The transaction queue asks when it does not know whose credentials it would send changes with
+registerSessionVerifier(askForSession)

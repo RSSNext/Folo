@@ -121,7 +121,7 @@ export const fallbackReturn: UseEntriesReturn = {
 
 interface EntriesPageLike {
   data?: Array<{ entries: { id: string } }> | null
-  /** When the page was asked for */
+  /** When the page was asked for, by the clock of the server */
   requestedAt?: number
 }
 

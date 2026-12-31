@@ -90,11 +90,12 @@ describe("AISummaryCardBase spotlight", () => {
     vi.clearAllMocks()
   })
 
-  test("passes spotlight rules to the summary markdown renderer", async () => {
+  test("has the summary read as one of an entry, with spotlight rules", async () => {
     ;({ container, root } = await renderSummary(<AISummaryCardBase content="alpha beta" />))
 
     expect(markdownMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        isFromEntry: true,
         spotlightRules: [
           expect.objectContaining({
             id: "rule-1",

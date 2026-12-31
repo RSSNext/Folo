@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { apiContext, authClientContext } from "../../context"
 import type { FollowAPI } from "../../types"
 import type { MeModel } from "./store"
-import { userSyncService, UserUpdateError, useUserStore } from "./store"
+import { userActions, userSyncService, UserUpdateError, useUserStore } from "./store"
 
 vi.mock("@follow/database/services/user", () => ({
   UserService: {
@@ -57,6 +57,23 @@ describe("userSyncService.whoami", () => {
 
     await expect(userSyncService.whoami()).resolves.toBeNull()
     expect(useUserStore.getState().whoami).toBeNull()
+  })
+})
+
+describe("userActions.claimEmptyDatabase", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it("writes down who has signed in", async () => {
+    await userActions.claimEmptyDatabase(me)
+    expect(UserService.upsertMany).toHaveBeenCalledExactlyOnceWith([{ ...me, isMe: true }])
+  })
+
+  it("leaves it to those who are there if it is not empty", async () => {
+    vi.mocked(UserService.getUserAll).mockResolvedValueOnce([{ id: "user2", isMe: true } as never])
+    await userActions.claimEmptyDatabase(me)
+    expect(UserService.upsertMany).not.toHaveBeenCalled()
   })
 })
 

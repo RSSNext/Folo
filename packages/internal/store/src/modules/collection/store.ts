@@ -1,13 +1,18 @@
-import type { FeedViewType } from "@follow/constants"
+import { FeedViewType } from "@follow/constants"
 import type { CollectionSchema } from "@follow/database/schemas/types"
 import { CollectionService } from "@follow/database/services/collection"
 
 import { api } from "../../context"
 import type { Hydratable, Resetable } from "../../lib/base"
 import { createTransaction, createZustandStore } from "../../lib/helper"
+import { findEach } from "../../sync/find-each"
 import { createHeldRows } from "../../sync/held-rows"
+import type { ListUnderWay } from "../../sync/lists-under-way"
+import { noteStars } from "../../sync/lists-under-way"
 import { collectionOverlayKey, isCollectionOverlayKey } from "../../sync/overlay-keys"
+import type { TransactionPersistContext } from "../../sync/transaction-queue"
 import { defineTransactionKind, transactionQueue } from "../../sync/transaction-queue"
+import type { CollectionActionData, SyncAction } from "../../sync/types"
 import { getEntry } from "../entry/getter"
 import { invalidateEntriesQuery } from "../entry/hooks"
 
@@ -40,6 +45,38 @@ interface SyncedResult {
   lastSyncId?: number
 }
 
+const findStar = (entryId: string, actions: SyncAction[], change: "I" | "D") =>
+  findEach(
+    [entryId],
+    actions,
+    ({ model, modelId, action }, id) =>
+      model === "collection" && modelId === id && action === change,
+  )
+
+/** The star as a row of the change log has it. Null: it was taken away. */
+const toLoggedStar = (
+  entryId: string,
+  { action, data }: Pick<SyncAction, "action" | "data">,
+): CollectionSchema | null => {
+  if (action !== "I") return null
+  const { feedId, view, createdAt } = data as CollectionActionData
+  return { entryId, feedId, view: view as FeedViewType, createdAt }
+}
+
+/** Whatever the change log said last of the star is what is shown once the own change is over. */
+const replayStar = ({ entryId }: { entryId: string }, actions: SyncAction[]) => {
+  const last = actions.findLast(
+    ({ model, modelId }) => model === "collection" && modelId === entryId,
+  )
+  if (last) heldStars.hold(entryId, toLoggedStar(entryId, last))
+}
+
+/** What the change log has brought after an own change is in the database already. */
+const withoutNewer = <P extends { entryId: string }>(
+  payloads: P[],
+  { isInLog }: TransactionPersistContext,
+) => payloads.filter(({ entryId }) => !isInLog || heldStars.get(entryId) === undefined)
+
 export const starEntryTransaction = defineTransactionKind<CollectionSchema, SyncedResult>({
   kind: "collections.star",
   apply(payload) {
@@ -54,10 +91,15 @@ export const starEntryTransaction = defineTransactionKind<CollectionSchema, Sync
     return { lastSyncId: res.lastSyncId }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads) {
-    await CollectionService.upsertMany(payloads)
+  async persist(payloads, _result, context) {
+    await CollectionService.upsertMany(withoutNewer(payloads, context))
   },
   overlays: (payload) => [{ key: collectionOverlayKey(payload.entryId), value: payload }],
+  findAnswer(payload, { actions }) {
+    const found = findStar(payload.entryId, actions, "I")
+    return found && { result: found.result, done: payload, rest: null }
+  },
+  replay: replayStar,
 })
 
 export const unstarEntryTransaction = defineTransactionKind<UnstarPayload, SyncedResult>({
@@ -75,10 +117,17 @@ export const unstarEntryTransaction = defineTransactionKind<UnstarPayload, Synce
     return { lastSyncId: res.lastSyncId }
   },
   syncIdOf: (result) => result.lastSyncId,
-  async persist(payloads) {
-    await CollectionService.deleteMany(payloads.map((payload) => payload.entryId))
+  async persist(payloads, _result, context) {
+    await CollectionService.deleteMany(
+      withoutNewer(payloads, context).map((payload) => payload.entryId),
+    )
   },
   overlays: (payload) => [{ key: collectionOverlayKey(payload.entryId), value: null }],
+  findAnswer(payload, { actions }) {
+    const found = findStar(payload.entryId, actions, "D")
+    return found && { result: found.result, done: payload, rest: null }
+  },
+  replay: replayStar,
 })
 
 /** What the change log says about stars that are changed here at the moment. Null: no star. */
@@ -142,19 +191,16 @@ class CollectionSyncService {
 // ---------------------------------------------------------------------------
 
 const getPendingCollectionChanges = () => {
-  const pendingStars: CollectionSchema[] = []
+  const pendingStarIds = new Set<string>()
   const pendingUnstars = new Set<string>()
 
   for (const [key, value] of transactionQueue.getOverlays()) {
     if (!isCollectionOverlayKey(key)) continue
-    if (value) {
-      pendingStars.push(value as CollectionSchema)
-    } else {
-      pendingUnstars.add(key.slice(key.indexOf(":") + 1))
-    }
+    const entryIds = value ? pendingStarIds : pendingUnstars
+    entryIds.add(key.slice(key.indexOf(":") + 1))
   }
 
-  return { pendingStars, pendingUnstars }
+  return { pendingStarIds, pendingUnstars }
 }
 
 class CollectionActions implements Hydratable, Resetable {
@@ -163,13 +209,9 @@ class CollectionActions implements Hydratable, Resetable {
     collectionActions.upsertManyInSession(collections)
   }
 
-  upsertManyInSession(collections: CollectionSchema[], options?: { reset?: boolean }) {
+  upsertManyInSession(collections: CollectionSchema[]) {
     const state = get()
-    const nextCollections: CollectionState["collections"] = options?.reset
-      ? {}
-      : {
-          ...state.collections,
-        }
+    const nextCollections: CollectionState["collections"] = { ...state.collections }
     collections.forEach((collection) => {
       if (!collection.entryId) return
       nextCollections[collection.entryId] = collection
@@ -180,41 +222,60 @@ class CollectionActions implements Hydratable, Resetable {
     })
   }
 
-  async upsertMany(collections: CollectionSchema[], options?: { reset?: boolean }) {
+  async upsertMany(collections: CollectionSchema[]) {
     const tx = createTransaction()
     tx.store(() => {
-      this.upsertManyInSession(collections, options)
+      this.upsertManyInSession(collections)
     })
     tx.persist(() => {
-      return CollectionService.upsertMany(collections, options)
+      return CollectionService.upsertMany(collections)
     })
     await tx.run()
   }
 
   /**
    * Apply a server snapshot of collections while keeping local stars and unstars that the
-   * server has not acknowledged yet.
+   * server has not acknowledged yet, and what the device has learned since it was asked for.
    */
   async reconcileFromRemote({
     collections,
     entryIdsNotInCollections,
-    reset,
+    completeView,
+    list,
   }: {
     collections: CollectionSchema[]
     entryIdsNotInCollections: string[]
-    reset?: boolean
+    /** These are all stars of this view. What else has one there has lost it */
+    completeView?: FeedViewType
+    list?: ListUnderWay
   }) {
-    const { pendingStars, pendingUnstars } = getPendingCollectionChanges()
-    const pendingStarIds = new Set(pendingStars.map((collection) => collection.entryId))
+    const { pendingStarIds, pendingUnstars } = getPendingCollectionChanges()
+    const starredIds = new Set(collections.map(({ entryId }) => entryId))
+    const lostIds =
+      completeView === undefined
+        ? []
+        : Object.values(get().collections)
+            .filter(({ view }) => completeView === FeedViewType.All || view === completeView)
+            .map(({ entryId }) => entryId)
+            .filter((entryId) => !starredIds.has(entryId))
+
+    const unstarredIds = [...entryIdsNotInCollections, ...lostIds]
+    const isAsListed = (entryId: string) => !list?.stars.has(entryId)
+    if (list) noteStars([...starredIds, ...unstarredIds].filter(isAsListed), list)
 
     await this.upsertMany(
-      collections.filter((collection) => !pendingUnstars.has(collection.entryId)),
-      { reset },
+      collections.filter(({ entryId }) => isAsListed(entryId) && !pendingUnstars.has(entryId)),
     )
-    if (reset && pendingStars.length > 0) {
-      this.upsertManyInSession(pendingStars)
-    }
-    await this.delete(entryIdsNotInCollections.filter((entryId) => !pendingStarIds.has(entryId)))
+    await this.delete(
+      unstarredIds.filter((entryId) => isAsListed(entryId) && !pendingStarIds.has(entryId)),
+    )
+  }
+
+  /** The server moves the stars of a feed to another view along with it. No row of the log says so. */
+  async moveWithFeed(feedId: string, view: FeedViewType) {
+    const moved = Object.values(get().collections).filter((one) => one.feedId === feedId)
+    this.upsertManyInSession(moved.map((collection) => ({ ...collection, view })))
+    await CollectionService.moveFeed(feedId, view)
   }
 
   /**
@@ -222,6 +283,7 @@ class CollectionActions implements Hydratable, Resetable {
    * is on the server. On the screen a change of this device wins until the log has reached it.
    */
   async applyConfirmedStar(entryId: string, collection: CollectionSchema | null) {
+    noteStars([entryId])
     if (!heldStars.hold(entryId, collection)) {
       if (collection) this.upsertManyInSession([collection])
       else this.deleteInSession(entryId)
