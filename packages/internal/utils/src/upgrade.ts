@@ -77,6 +77,94 @@ export const parsePlanSelection = (search: string | URLSearchParams): PlanSelect
   }
 }
 
+// Ways to the plan page that people take by themselves, with no pitch in between
+const OWN_WAY_SOURCES = new Set(["plan_page", "profile_badge", "profile_menu"])
+
+/**
+ * The interval the plan page starts with, unless the link that led there picks one. Who comes by
+ * themselves sees yearly first, the better value. Who was sent by a refused request, a notice or
+ * an email, or has just left a yearly checkout, sees monthly first: a year at once is a lot to ask
+ * of somebody who did not come to buy.
+ */
+export const getInitialInterval = (
+  selection: PlanSelection | null | undefined,
+  hasLeftYearlyCheckout = false,
+): BillingInterval => {
+  if (selection?.interval) return selection.interval
+  if (hasLeftYearlyCheckout) return "month"
+  return !selection?.source || OWN_WAY_SOURCES.has(selection.source) ? "year" : "month"
+}
+
+/** The last checkout an account opened on this device */
+export interface LastCheckout {
+  plan: string
+  interval: BillingInterval
+  source: string
+  /** When it opened, in milliseconds */
+  at: number
+}
+
+interface CheckoutStorage {
+  get: (key: string) => string | null
+  set: (key: string, value: string) => void
+  remove: (key: string) => void
+}
+
+// A checkout older than this says nothing about a purchase made or a plan page opened today
+const LAST_CHECKOUT_MAX_AGE = 14 * 24 * 60 * 60 * 1000
+
+/**
+ * Remembers the last checkout of each account on this device: a plan shows up only after the
+ * store has told the server, by when nothing else says what led to it, and a yearly checkout that
+ * was left is why the plan page starts with monthly the next time.
+ */
+export const createCheckoutMemory = (storage: CheckoutStorage) => {
+  const keyOf = (userId: string) => `folo:last-checkout:${userId}`
+
+  const last = (userId: string | null | undefined, now = Date.now()): LastCheckout | null => {
+    if (!userId) return null
+    try {
+      const value = parseBody(storage.get(keyOf(userId)) ?? undefined)
+      if (!value) return null
+      const { plan, interval, source, at } = value
+      if (typeof plan !== "string" || typeof source !== "string" || typeof at !== "number") {
+        return null
+      }
+      if (interval !== "month" && interval !== "year") return null
+      return now - at < LAST_CHECKOUT_MAX_AGE ? { plan, interval, source, at } : null
+    } catch {
+      return null
+    }
+  }
+
+  return {
+    last,
+    /** Only for an account without a paid plan: with one, the yearly checkout was paid */
+    hasLeftYearly: (userId: string | null | undefined, now = Date.now()) =>
+      last(userId, now)?.interval === "year",
+    remember: (
+      userId: string | null | undefined,
+      checkout: Omit<LastCheckout, "at">,
+      now = Date.now(),
+    ) => {
+      if (!userId) return
+      try {
+        storage.set(keyOf(userId), JSON.stringify({ ...checkout, at: now }))
+      } catch {
+        // Without storage the next plan page starts as usual
+      }
+    },
+    forget: (userId: string | null | undefined) => {
+      if (!userId) return
+      try {
+        storage.remove(keyOf(userId))
+      } catch {
+        // Nothing kept
+      }
+    },
+  }
+}
+
 // Hosts of the web app whose plan page the apps open as their own
 const WEB_APP_HOSTS = new Set(["app.folo.is", "app.follow.is", "dev.folo.is"])
 

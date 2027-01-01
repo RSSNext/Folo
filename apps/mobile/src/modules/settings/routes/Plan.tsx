@@ -1,4 +1,4 @@
-import { UserRole, UserRoleName } from "@follow/constants"
+import { isFreeRole, UserRole, UserRoleName } from "@follow/constants"
 import { useRoleEndAt, useUserRole, useWhoami } from "@follow/store/user/hooks"
 import { tracker } from "@follow/tracker"
 import { cn } from "@follow/utils"
@@ -8,6 +8,7 @@ import type {
   FreeTierPolicy,
   PlanSelection,
 } from "@follow/utils/upgrade"
+import { getInitialInterval } from "@follow/utils/upgrade"
 import type { StatusConfigs } from "@follow-app/client-sdk"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import dayjs from "dayjs"
@@ -44,6 +45,7 @@ import { useGooglePlayBilling } from "@/src/providers/GooglePlayBillingProvider"
 import { useColor } from "@/src/theme/colors"
 
 import { useBillingStatus } from "./billing-status"
+import { checkoutMemory } from "./checkout-memory"
 import type { SubscriptionManagement, SubscriptionSource } from "./plan-billing"
 import { canChangeSubscriptionHere, getSubscriptionManagement } from "./plan-billing"
 
@@ -404,8 +406,14 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
   const googlePlayProductIds = useMemo(() => getGooglePlayProductIds(plans), [plans])
 
   // A paywall, a plan link or a notification may have picked a plan and an interval
+  const [initialInterval] = useState(() =>
+    getInitialInterval(
+      selection,
+      (!role || isFreeRole(role)) && checkoutMemory.hasLeftYearly(whoami?.id),
+    ),
+  )
   const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>(
-    selection?.interval === "month" ? "monthly" : "yearly",
+    initialInterval === "month" ? "monthly" : "yearly",
   )
   const source = selection?.source ?? "plan_page"
   const { data: billingStatus } = useBillingStatus()
@@ -565,6 +573,7 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
             : "stripe"
       tracker.upgradeClick({ source: checkoutSource, plan: planId, interval, trial })
       tracker.checkoutStart({ source: checkoutSource, plan: planId, interval, store })
+      checkoutMemory.remember(whoami?.id, { plan: planId, interval, source: checkoutSource })
 
       // Google Play installs must never reach Stripe
       if (billingProvider === "google-play") {
@@ -605,7 +614,8 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
         successUrl: "folo://refresh",
         cancelUrl: proxyEnv.WEB_URL,
         disableRedirect: true,
-        metadata: { source: checkoutSource },
+        // The interval the screen started with tells a choice from a default
+        metadata: { source: checkoutSource, initial_interval: initialInterval },
       })
       if (response.error?.code === ACTIVE_STRIPE_SUBSCRIPTION_EXISTS_ERROR_CODE) {
         await openStripeBillingPortal()
@@ -1122,9 +1132,12 @@ const PlanCard = ({
     ? ""
     : storeProduct?.displayPrice && billingPeriod === "yearly"
       ? t("subscription.price.per_year")
-      : billingPeriod === "yearly"
-        ? t("subscription.price.per_month_billed_yearly")
-        : t("subscription.price.per_month")
+      : t("subscription.price.per_month")
+  // A store's yearly price is the year's total already; Stripe's shows as its month
+  const yearlyTotal =
+    isPaidPlan && billingPeriod === "yearly" && !storeProduct?.displayPrice
+      ? formatCurrency(plan.priceInDollarsInDiscountAnnual || (plan.priceInDollarsAnnual ?? 0))
+      : undefined
 
   const planDescription = t(`plan.descriptions.${plan.role}` as const, { defaultValue: "" })
 
@@ -1186,6 +1199,11 @@ const PlanCard = ({
           </Animated.View>
           {periodLabel ? <Text className="text-xs text-secondary-label">{periodLabel}</Text> : null}
         </View>
+        {yearlyTotal ? (
+          <Text className="mt-1 text-xs text-secondary-label">
+            {t("subscription.price.billed_yearly", { total: yearlyTotal })}
+          </Text>
+        ) : null}
         {formattedRegularPrice ? (
           <Text className="mt-1 text-xs text-secondary-label line-through">
             {formattedRegularPrice}

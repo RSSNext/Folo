@@ -1,8 +1,10 @@
 import { FollowClient } from "@follow-app/client-sdk"
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it } from "vitest"
 
 import {
+  createCheckoutMemory,
   describeUpgrade,
+  getInitialInterval,
   getUpgradeRequirement,
   isPaidRSSHubRoute,
   parsePlanLink,
@@ -275,5 +277,100 @@ describe("isPaidRSSHubRoute", () => {
     expect(isPaidRSSHubRoute("rsshub://github/issue/DIYgod/RSSHub")).toBe(false)
     expect(isPaidRSSHubRoute("https://twitter.com/DIYgod")).toBe(false)
     expect(isPaidRSSHubRoute(undefined)).toBe(false)
+  })
+})
+
+describe("the interval the plan page starts with", () => {
+  it("is yearly for who comes by themselves", () => {
+    expect(getInitialInterval(null)).toBe("year")
+    expect(getInitialInterval({ plan: "plus" })).toBe("year")
+    expect(getInitialInterval({ source: "profile_menu" })).toBe("year")
+  })
+
+  it("is monthly for who was sent by a limit, a notice or an email", () => {
+    expect(getInitialInterval({ source: "MAX_RSSHUB_SUBSCRIPTIONS" })).toBe("month")
+    expect(getInitialInterval({ plan: "plus", source: "grace_ended" })).toBe("month")
+    expect(getInitialInterval({ plan: "plus", source: "plan_link" })).toBe("month")
+  })
+
+  it("is the one a link picks", () => {
+    expect(getInitialInterval({ interval: "year", source: "landing_pricing" })).toBe("year")
+    expect(getInitialInterval({ interval: "year", source: "email_upgrade_offer" }, true)).toBe(
+      "year",
+    )
+    expect(getInitialInterval({ interval: "month" })).toBe("month")
+  })
+
+  it("is monthly after a yearly checkout was left", () => {
+    expect(getInitialInterval(null, true)).toBe("month")
+    expect(getInitialInterval({ source: "profile_menu" }, true)).toBe("month")
+  })
+})
+
+describe("the last checkout on this device", () => {
+  const stored = new Map<string, string>()
+  const memory = createCheckoutMemory({
+    get: (key) => stored.get(key) ?? null,
+    set: (key, value) => stored.set(key, value),
+    remove: (key) => stored.delete(key),
+  })
+  const opened = Date.parse("2026-12-20T00:00:00.000Z")
+  const day = 24 * 60 * 60 * 1000
+
+  beforeEach(() => stored.clear())
+
+  it("is kept for each account until its plan goes up", () => {
+    memory.remember("a", { plan: "plus", interval: "year", source: "timeline_end" }, opened)
+
+    expect(memory.last("a", opened + day)).toEqual({
+      plan: "plus",
+      interval: "year",
+      source: "timeline_end",
+      at: opened,
+    })
+    expect(memory.hasLeftYearly("a", opened + day)).toBe(true)
+    expect(memory.last("b", opened + day)).toBeNull()
+    expect(memory.last(null, opened)).toBeNull()
+
+    memory.forget("a")
+    expect(memory.last("a", opened + day)).toBeNull()
+    expect(memory.hasLeftYearly("a", opened + day)).toBe(false)
+  })
+
+  it("is the monthly one once that was opened too", () => {
+    memory.remember("a", { plan: "plus", interval: "year", source: "plan_page" }, opened)
+    memory.remember("a", { plan: "plus", interval: "month", source: "plan_page" }, opened + 1)
+
+    expect(memory.hasLeftYearly("a", opened + day)).toBe(false)
+  })
+
+  it("says nothing two weeks later, or when what is stored cannot be read", () => {
+    memory.remember("a", { plan: "plus", interval: "year", source: "plan_page" }, opened)
+    expect(memory.last("a", opened + 14 * day)).toBeNull()
+
+    stored.set("folo:last-checkout:a", "{")
+    expect(memory.last("a", opened)).toBeNull()
+    stored.set("folo:last-checkout:a", JSON.stringify({ plan: "plus", interval: "week", at: 1 }))
+    expect(memory.last("a", opened)).toBeNull()
+  })
+
+  it("does without storage that throws", () => {
+    const broken = createCheckoutMemory({
+      get: () => {
+        throw new Error("no storage")
+      },
+      set: () => {
+        throw new Error("no storage")
+      },
+      remove: () => {
+        throw new Error("no storage")
+      },
+    })
+
+    expect(() =>
+      broken.remember("a", { plan: "plus", interval: "year", source: "x" }),
+    ).not.toThrow()
+    expect(broken.last("a")).toBeNull()
+    expect(() => broken.forget("a")).not.toThrow()
   })
 })

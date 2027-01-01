@@ -27,6 +27,7 @@ import { showUpgradeRequiredDialog } from "@/src/modules/dialogs/UpgradeRequired
 
 import { carryOverTranslationTrial } from "../translation-trial"
 import { billingStatusQueryKey, useBillingStatus } from "./billing-status"
+import { checkoutMemory } from "./checkout-memory"
 import { navigateToPlanScreen } from "./navigateToPlanScreen"
 
 type PaymentPlan = NonNullable<StatusConfigs["PAYMENT_PLAN_LIST"]>[number]
@@ -211,7 +212,14 @@ export const usePlanWatcher = () => {
 
     const plan = getServerConfigs()?.PAYMENT_PLAN_LIST?.find((item) => item.role === role)
     if (!plan) return
-    tracker.purchaseSuccess({ plan: plan.planID ?? role, previousRole: previous })
+    const checkout = checkoutMemory.last(userId)
+    checkoutMemory.forget(userId)
+    tracker.purchaseSuccess({
+      plan: plan.planID ?? role,
+      previousRole: previous,
+      source: checkout?.source,
+      interval: checkout?.interval,
+    })
     void queryClient.invalidateQueries({ queryKey: billingStatusQueryKey })
     showPlanMessage(
       {

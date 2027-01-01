@@ -18,6 +18,7 @@ import type { PaymentPlan } from "~/atoms/server-configs"
 import { getServerConfigs, useIsPaymentEnabled } from "~/atoms/server-configs"
 import { billingStatusQueryKey, useBillingStatus } from "~/queries/billing"
 
+import { checkoutMemory } from "./checkout-memory"
 import { presentUpgradeRequired } from "./present-upgrade"
 import { carryOverTranslationTrial } from "./translation-trial"
 
@@ -196,7 +197,14 @@ export const PlanEffects = () => {
 
     const plan = getServerConfigs()?.PAYMENT_PLAN_LIST.find((item) => item.role === role)
     if (!plan) return
-    tracker.purchaseSuccess({ plan: plan.planID ?? role, previousRole: previous })
+    const checkout = checkoutMemory.last(userId)
+    checkoutMemory.forget(userId)
+    tracker.purchaseSuccess({
+      plan: plan.planID ?? role,
+      previousRole: previous,
+      source: checkout?.source,
+      interval: checkout?.interval,
+    })
     void queryClient.invalidateQueries({ queryKey: billingStatusQueryKey })
     window.presentModal({
       title: "",

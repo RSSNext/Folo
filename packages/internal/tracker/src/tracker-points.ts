@@ -210,8 +210,17 @@ export class TrackerPoints {
     this.track(TrackerMapper.CheckoutStart, props)
   }
 
-  /** The account's plan went up, however it was bought */
-  purchaseSuccess(props: { plan: string; previousRole?: string; trial?: boolean }) {
+  /**
+   * The account's plan went up, however it was bought. `source` and `interval` are those of the
+   * last checkout on this device, and missing when it was bought on another one.
+   */
+  purchaseSuccess(props: {
+    plan: string
+    previousRole?: string
+    trial?: boolean
+    source?: string
+    interval?: "month" | "year"
+  }) {
     this.track(TrackerMapper.PurchaseSuccess, props)
   }
 

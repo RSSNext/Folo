@@ -1,6 +1,6 @@
 import { Button } from "@follow/components/ui/button/index.js"
 import { SegmentGroup, SegmentItem } from "@follow/components/ui/segment/index.jsx"
-import { UserRole } from "@follow/constants"
+import { isFreeRole, UserRole } from "@follow/constants"
 import { DEEPLINK_SCHEME, IN_ELECTRON } from "@follow/shared"
 import { env } from "@follow/shared/env.desktop"
 import {
@@ -10,7 +10,13 @@ import {
   useWhoami,
 } from "@follow/store/user/hooks"
 import { tracker } from "@follow/tracker"
-import type { BillingStatus, FreeTierPolicy, PlanSelection } from "@follow/utils/upgrade"
+import type {
+  BillingInterval,
+  BillingStatus,
+  FreeTierPolicy,
+  PlanSelection,
+} from "@follow/utils/upgrade"
+import { getInitialInterval } from "@follow/utils/upgrade"
 import { cn } from "@follow/utils/utils"
 import NumberFlow from "@number-flow/react"
 import { useMutation, useQuery } from "@tanstack/react-query"
@@ -24,6 +30,7 @@ import { useIsPaymentEnabled, useServerConfigs } from "~/atoms/server-configs"
 import { getI18n } from "~/i18n"
 import { followClient } from "~/lib/api-client"
 import { subscription } from "~/lib/auth"
+import { checkoutMemory } from "~/modules/plan-upgrade/checkout-memory"
 import { takePendingPlanSelection } from "~/modules/plan-upgrade/plan-selection"
 import { useBillingStatus } from "~/queries/billing"
 
@@ -125,18 +132,33 @@ const openStripeBillingPortal = async () => {
   window.location.assign(data.data.url)
 }
 
+/**
+ * Where Stripe's page leads back to. From a yearly checkout that is the plan page with the same
+ * plan by the month, for whom a year at once was too much. Who pays by the month already and only
+ * looked at the yearly price goes back to reading.
+ */
+const getCancelUrl = (plan: string, interval: BillingInterval, source: string) => {
+  if (interval === "month" || source === "yearly_switch") return env.VITE_WEB_URL
+  const params = new URLSearchParams({ plan, interval: "month", source: "left_yearly" })
+  return `${env.VITE_WEB_URL}/settings/plan?${params}`
+}
+
 const useUpgradePlan = ({
   plan,
   annual,
   source,
   trial,
+  initialInterval,
 }: {
   plan: string | undefined
   annual: boolean
   /** What led to the plan page, kept with the checkout for attribution */
   source: string
   trial?: boolean
+  /** The interval the plan page started with, which tells a choice from a default */
+  initialInterval?: BillingInterval
 }) => {
+  const userId = useWhoami()?.id
   return useMutation({
     mutationFn: async () => {
       if (!plan) {
@@ -146,13 +168,14 @@ const useUpgradePlan = ({
       const interval = annual ? "year" : "month"
       tracker.upgradeClick({ source, plan, interval, trial })
       tracker.checkoutStart({ source, plan, interval, store: "stripe" })
+      checkoutMemory.remember(userId, { plan, interval, source })
       const res = await subscription.upgrade({
         plan,
         annual,
         successUrl: IN_ELECTRON ? `${DEEPLINK_SCHEME}refresh` : env.VITE_WEB_URL,
-        cancelUrl: env.VITE_WEB_URL,
+        cancelUrl: getCancelUrl(plan, interval, source),
         disableRedirect: IN_ELECTRON,
-        metadata: { source },
+        metadata: { source, ...(initialInterval && { initial_interval: initialInterval }) },
       })
       if (res.error?.code === ACTIVE_STRIPE_SUBSCRIPTION_EXISTS_ERROR_CODE) {
         await openStripeBillingPortal()
@@ -201,8 +224,15 @@ export function SettingPlan() {
   const role = useUserRole()
   // A paywall, a plan link or the landing page may have picked a plan and an interval
   const [selection] = useState<PlanSelection | null>(() => takePendingPlanSelection())
+  const userId = useWhoami()?.id
+  const [initialInterval] = useState(() =>
+    getInitialInterval(
+      selection,
+      (!role || isFreeRole(role)) && checkoutMemory.hasLeftYearly(userId),
+    ),
+  )
   const [billingPeriod, setBillingPeriod] = useState<"monthly" | "yearly">(
-    selection?.interval === "month" ? "monthly" : "yearly",
+    initialInterval === "month" ? "monthly" : "yearly",
   )
   const source = selection?.source ?? "plan_page"
   const { data: billingStatus } = useBillingStatus()
@@ -282,6 +312,7 @@ export function SettingPlan() {
                 billingStatus={billingStatus}
                 isPicked={!!selection?.plan && selection.plan === plan.planID}
                 source={source}
+                initialInterval={initialInterval}
               />
             ))}
         </div>
@@ -292,6 +323,16 @@ export function SettingPlan() {
     </section>
   )
 }
+
+// Plans are priced in US dollars, written the same way in every language
+const PLAN_PRICE_FORMAT = {
+  style: "currency",
+  currency: "USD",
+  trailingZeroDisplay: "stripIfInteger",
+} as const
+
+const formatPlanPrice = (dollars: number) =>
+  new Intl.NumberFormat("en-US", PLAN_PRICE_FORMAT).format(dollars)
 
 const formatMoney = (amount: number, currency: string) => {
   try {
@@ -402,6 +443,7 @@ interface PlanCardProps {
   /** The plan a paywall or a plan link picked */
   isPicked: boolean
   source: string
+  initialInterval: BillingInterval
 }
 
 const PlanCard = ({
@@ -412,6 +454,7 @@ const PlanCard = ({
   billingStatus,
   isPicked,
   source,
+  initialInterval,
 }: PlanCardProps) => {
   const { t } = useTranslation("settings")
   const cardRef = useRef<HTMLDivElement>(null)
@@ -452,6 +495,7 @@ const PlanCard = ({
     annual: billingPeriod === "yearly",
     source,
     trial: !!trialDays,
+    initialInterval,
   })
 
   // Calculate price and period based on billing period
@@ -499,6 +543,15 @@ const PlanCard = ({
           price={finalPrice}
           regularPrice={regularPriceForStrike}
           period={period}
+          billing={
+            billingPeriod === "yearly"
+              ? t("subscription.price.billed_yearly", {
+                  total: formatPlanPrice(
+                    plan.priceInDollarsInDiscountAnnual || plan.priceInDollarsAnnual,
+                  ),
+                })
+              : t("subscription.price.billed_monthly")
+          }
           description={planDescription}
           discountDescription={plan.discountDescription}
         />
@@ -553,6 +606,7 @@ const PlanHeader = ({
   price,
   regularPrice,
   period,
+  billing,
   description,
   discountDescription,
 }: {
@@ -560,6 +614,8 @@ const PlanHeader = ({
   price: number
   regularPrice?: number
   period: string
+  /** What is charged and when: a yearly price shows as its month, so the year's total goes here */
+  billing: string
   description?: string
   discountDescription?: string
 }) => (
@@ -571,20 +627,17 @@ const PlanHeader = ({
           className="text-2xl font-bold"
           value={price}
           locales="en-US"
-          format={{ style: "currency", currency: "USD", trailingZeroDisplay: "stripIfInteger" }}
+          format={PLAN_PRICE_FORMAT}
         />
         {period && <span className="text-xs text-text-secondary @md:text-sm">/{period}</span>}
 
         {typeof regularPrice === "number" && regularPrice > 0 && (
           <span className="relative inline-block text-sm text-text-tertiary after:absolute after:inset-x-0 after:top-1/2 after:h-px after:w-full after:translate-y-1/2 after:bg-text-tertiary after:content-['']">
-            <NumberFlow
-              value={regularPrice}
-              locales="en-US"
-              format={{ style: "currency", currency: "USD", trailingZeroDisplay: "stripIfInteger" }}
-            />
+            <NumberFlow value={regularPrice} locales="en-US" format={PLAN_PRICE_FORMAT} />
           </span>
         )}
       </div>
+      <p className="text-xs text-text-secondary">{billing}</p>
       {typeof regularPrice === "number" && regularPrice > 0 && !!discountDescription && (
         <span className="inline-flex items-center gap-1 rounded-md bg-green/10 px-1.5 py-0.5 text-xs font-medium text-green">
           {discountDescription}
