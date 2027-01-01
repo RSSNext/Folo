@@ -19,11 +19,12 @@ const ConfirmDeletion = () => {
     mutationFn: () => deleteUser(),
     onError: (error) => {
       const reason = getFetchErrorInfo(error).message || t("error_screen.unknown", { ns: "common" })
-      if (error instanceof FollowAPIError) {
+      if (error instanceof FollowAPIError && error.status < 500) {
         toast.error(t("profile.delete_account.failed"), { description: reason })
         return
       }
-      // No answer came back, or signing out failed afterwards: the account may be gone
+      // No answer came back, or only one from in between, such as a 504, or signing out failed
+      // afterwards: the account may be gone
       toast.error(reason)
     },
   })

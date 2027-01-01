@@ -106,6 +106,15 @@ describe("deleting an account", () => {
     expect(mocks.reload).not.toHaveBeenCalled()
   })
 
+  test("does not claim that it is still there when something in between answers", async () => {
+    mocks.fetch.mockImplementation(
+      async () => new Response(null, { status: 504, statusText: "Gateway Timeout" }),
+    )
+    await confirmDeletion()
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith("Gateway Timeout")
+    expect(mocks.reload).not.toHaveBeenCalled()
+  })
+
   test("does not claim that it is still there when no answer came back", async () => {
     mocks.fetch.mockRejectedValue(new TypeError("Failed to fetch"))
     await confirmDeletion()
