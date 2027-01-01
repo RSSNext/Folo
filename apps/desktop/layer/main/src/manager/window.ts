@@ -193,8 +193,39 @@ class WindowManagerStatic {
       void handleMainFrameNavigation(e, url)
     })
 
-    // Handle webview external links
+    // Frames and webviews show web pages. The app's own pages are for the window.
+    const keepFromLocalPages = (
+      e: Event<{ isMainFrame: boolean; url: string }>,
+      { mainFrame }: { mainFrame: boolean },
+    ) => {
+      if (e.isMainFrame && !mainFrame) return
+      const protocol = parseProtocol(e.url)
+      if (protocol === "app" || protocol === "file") {
+        logger.warn("Blocked a local page in a frame", { url: e.url })
+        e.preventDefault()
+      }
+    }
+    // The window itself is handled above
+    window.webContents.on("will-frame-navigate", (e) => keepFromLocalPages(e, { mainFrame: false }))
+    window.webContents.on("will-redirect", (e) => keepFromLocalPages(e, { mainFrame: false }))
+
+    window.webContents.on("will-attach-webview", (e, webPreferences, params) => {
+      delete webPreferences.preload
+      webPreferences.nodeIntegration = false
+      webPreferences.nodeIntegrationInSubFrames = false
+      webPreferences.contextIsolation = true
+
+      const protocol = parseProtocol(params.src ?? "")
+      if (protocol !== "http" && protocol !== "https") {
+        logger.warn("Blocked a webview without a web page", { url: params.src })
+        e.preventDefault()
+      }
+    })
+
     window.webContents.on("did-attach-webview", (_, webContents) => {
+      webContents.on("will-frame-navigate", (e) => keepFromLocalPages(e, { mainFrame: true }))
+      webContents.on("will-redirect", (e) => keepFromLocalPages(e, { mainFrame: true }))
+      // Handle webview external links
       webContents.on("will-navigate", (e, url) => {
         void handleExternalProtocol(e, url)
       })
