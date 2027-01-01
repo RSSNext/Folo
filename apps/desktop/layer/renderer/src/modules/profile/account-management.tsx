@@ -1,18 +1,20 @@
 import { styledButtonVariant } from "@follow/components/ui/button/variants.js"
 import { authProvidersConfig } from "@follow/constants"
 import { IN_ELECTRON } from "@follow/shared/constants"
+import { useSocialSignInProvider } from "@follow/shared/social-sign-in"
 import { cn } from "@follow/utils/utils"
 import { useMutation } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
-import { linkSocial, unlinkAccount } from "~/lib/auth"
+import { linkProvider, unlinkAccount } from "~/lib/auth"
 import { auth, useSocialAccounts } from "~/queries/auth"
 import { useAuthProviders } from "~/queries/users"
 
 function AuthProviderButton({ provider, name }: { provider: string; name: string }) {
   const { t } = useTranslation("settings")
   const { data: accounts } = useSocialAccounts()
+  const signInProvider = useSocialSignInProvider()
   const unlinkAccountMutation = useMutation({
     mutationFn: async () => {
       const account = accounts?.find((account) => account.provider === provider)
@@ -40,14 +42,12 @@ function AuthProviderButton({ provider, name }: { provider: string; name: string
       })}
       onClick={() => {
         if (!account) {
-          linkSocial({
-            provider: provider as any,
-          })
+          void linkProvider(provider)
           return
         }
         unlinkAccountMutation.mutate()
       }}
-      disabled={unlinkAccountMutation.isPending}
+      disabled={account ? unlinkAccountMutation.isPending : !!signInProvider}
       // The icon alone tells the providers apart, so name the provider and the action
       aria-label={
         account
