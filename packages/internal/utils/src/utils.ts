@@ -1,7 +1,6 @@
 import { WEB_BUILD } from "@follow/shared/constants"
 import type { ClassValue } from "clsx"
 import { clsx } from "clsx"
-import dayjs from "dayjs"
 import { extendTailwindMerge } from "tailwind-merge"
 import { parse } from "tldts"
 
@@ -418,15 +417,16 @@ export const formatTimeToSeconds = (time?: string | number) => {
     return Number(time)
   }
 
-  const formats = ["h:mm:ss", "mm:ss", "m:ss"]
-
-  for (const format of formats) {
-    const date = dayjs(time, format)
-    if (date.isValid()) {
-      const totalSeconds = date.hour() * 3600 + date.minute() * 60 + date.second()
-      return totalSeconds
-    }
+  // "h:mm:ss" or "mm:ss"; hours and minutes are not capped ("25:00:00", "123:45")
+  const parts = time.trim().split(":")
+  if (parts.length < 2 || parts.length > 3) {
+    return
   }
+  const seconds = parts.pop()!
+  if (!parts.every((part) => /^\d+$/.test(part)) || !/^\d+(?:\.\d+)?$/.test(seconds)) {
+    return
+  }
+  return parts.reduce((total, part) => (total + Number(part)) * 60, 0) + Math.floor(Number(seconds))
 }
 
 /**
