@@ -1,7 +1,7 @@
 {
   "name": "Folo",
   "type": "module",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "private": true,
   "description": "Follow everything in one place",
   "author": "Folo Team",
@@ -104,7 +104,7 @@
     "workbox-window": "7.4.1",
     "wrangler": "4.136.1"
   },
-  "runtimeVersion": "1.19.0",
+  "runtimeVersion": "1.21.0",
   "productName": "Folo",
-  "mainHash": "7b00b3cf3ba8c1d3c771eb0cc44cb7620549d4513ef7360a6a948d9c61528f35"
+  "mainHash": "5cbac79af2402d5b80f5847a555f644385267d07a6bd9425b57db52c33a9a669"
 }
