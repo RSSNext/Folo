@@ -311,7 +311,7 @@ const PlanCard = ({
           rel="noreferrer noopener"
         >
           <Button className="box-border w-full max-w-full px-4 text-sm">
-            {plan.upgradeButtonText || pricingT('getStarted')}
+            {pricingT(plan.upgradeButtonText ? 'startTrial' : 'getStarted')}
           </Button>
         </Link>
       </div>

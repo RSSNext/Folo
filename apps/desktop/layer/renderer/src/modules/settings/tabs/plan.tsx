@@ -560,7 +560,7 @@ const PlanCard = ({
           actionType={actionType}
           upgradeButtonText={
             trialDays === undefined
-              ? plan.upgradeButtonText
+              ? plan.upgradeButtonText && t("upgrade.cta.trial")
               : trialDays
                 ? t("plan.trial_cta", { days: trialDays })
                 : t("subscription.actions.upgrade")

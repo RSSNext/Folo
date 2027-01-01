@@ -839,8 +839,15 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
                 isProcessing={isProcessing || isPurchasing || isProcessingPurchase}
                 isManaging={billingPortalMutation.isPending}
                 activeSubscription={billingSubscriptionQuery.data}
-                // The free trial only for accounts that can still start one
-                upgradeButtonText={offersTrial ? plan.upgradeButtonText : undefined}
+                // The free trial only for accounts that can still start one. A store's card says
+                // how long it lasts next to the price
+                upgradeButtonText={
+                  !offersTrial
+                    ? undefined
+                    : billingProvider === "stripe" && billingStatus?.trialDays
+                      ? t("plan.trial_cta", { days: billingStatus.trialDays })
+                      : t("upgrade.cta.trial")
+                }
               />
             )
           })}
