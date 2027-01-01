@@ -765,6 +765,7 @@
   "profile.current_password.placeholder": "Enter your current password",
   "profile.delete_account.confirm_description": "Are you sure you want to delete your account?\nThis action is irreversible and may take up to two days to take effect.",
   "profile.delete_account.confirm_title": "Delete account",
+  "profile.delete_account.failed": "Your account was not deleted",
   "profile.delete_account.label": "Delete Account",
   "profile.edit_email": "Edit Email",
   "profile.edit_profile": "Edit Profile",

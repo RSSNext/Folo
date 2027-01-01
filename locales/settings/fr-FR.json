@@ -700,6 +700,7 @@
   "profile.current_password.placeholder": "Saisissez votre mot de passe actuel",
   "profile.delete_account.confirm_description": "Voulez-vous vraiment supprimer votre compte ?\nCette action est irréversible et peut prendre jusqu'à deux jours pour être effective.",
   "profile.delete_account.confirm_title": "Supprimer le compte",
+  "profile.delete_account.failed": "Votre compte n'a pas été supprimé",
   "profile.delete_account.label": "Supprimer le compte",
   "profile.edit_email": "Modifier l'email",
   "profile.edit_profile": "Modifier le profil",
