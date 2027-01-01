@@ -9,6 +9,7 @@ import { BrowserWindow, screen, shell } from "electron"
 import type { Event } from "electron/main"
 import path from "pathe"
 
+import { BUILT_IN_RENDER_ENTRY_DIR } from "~/constants/app"
 import { isMacOS, isWindows } from "~/env"
 import { filePathToAppUrl, getIconPath } from "~/helper"
 import { setRendererReady } from "~/lib/deep-link"
@@ -407,7 +408,7 @@ class WindowManagerStatic {
       const dynamicRenderEntry = loadDynamicRenderEntry()
       if (dynamicRenderEntry) logger.info("load dynamic render entry", dynamicRenderEntry)
       const appLoadFileEntry =
-        dynamicRenderEntry || path.resolve(__dirname, "../renderer/index.html")
+        dynamicRenderEntry || path.resolve(BUILT_IN_RENDER_ENTRY_DIR, "index.html")
 
       const appLoadEntry = `${filePathToAppUrl(appLoadFileEntry)}${options?.extraPath || ""}`
 

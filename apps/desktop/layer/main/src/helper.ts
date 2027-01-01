@@ -4,6 +4,7 @@ import { MODE, ModeEnum } from "@follow/shared/constants"
 import path from "pathe"
 
 import { isMacOS, isWindows } from "./env"
+import { APP_PAGE_HOST } from "./lib/app-protocol"
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url))
 const iconMap = {
@@ -26,5 +27,5 @@ export const getTrayIconPath = () => {
 }
 
 export const filePathToAppUrl = (filePath: string) => {
-  return `app://folo.is${pathToFileURL(filePath).pathname}`
+  return `app://${APP_PAGE_HOST}${pathToFileURL(filePath).pathname}`
 }

@@ -26,6 +26,7 @@ vi.mock("electron", () => ({
   screen: {},
   shell: { openExternal: mocks.openExternal },
 }))
+vi.mock("~/constants/app", () => ({ BUILT_IN_RENDER_ENTRY_DIR: "/app/dist/renderer" }))
 vi.mock("~/env", () => ({ isMacOS: true, isWindows: false }))
 vi.mock("~/helper", () => ({
   filePathToAppUrl: (filePath: string) => `app://folo.is${filePath}`,

@@ -1,4 +1,5 @@
 import { rmSync } from "node:fs"
+import { pathToFileURL } from "node:url"
 
 import { electronApp, optimizer } from "@electron-toolkit/utils"
 import { callWindowExpose } from "@follow/shared/bridge"
@@ -10,9 +11,11 @@ import { parse } from "cookie-es"
 import { app, BrowserWindow, net, protocol, session } from "electron"
 import { join } from "pathe"
 
+import { BUILT_IN_RENDER_ENTRY_DIR, HOTUPDATE_RENDER_ENTRY_DIR } from "~/constants/app"
 import { WindowManager } from "~/manager/window"
 
 import { isMacOS } from "../env"
+import { resolveAppFile } from "../lib/app-protocol"
 import { migrateAuthCookiesToNewApiDomain } from "../lib/auth-cookie-migration"
 import { dedupeManagedAuthCookies } from "../lib/auth-cookies"
 import { isDeepLink, openDeepLink, setDeepLinkHandler } from "../lib/deep-link"
@@ -74,13 +77,14 @@ export class BootstrapManager {
 
     app.whenReady().then(async () => {
       protocol.handle("app", (request) => {
-        try {
-          const urlObj = new URL(request.url)
-          return net.fetch(`file://${urlObj.pathname}`)
-        } catch {
-          logger.error("app protocol error", request.url)
+        const file = resolveAppFile(request.url, {
+          directories: [BUILT_IN_RENDER_ENTRY_DIR, HOTUPDATE_RENDER_ENTRY_DIR],
+        })
+        if (!file) {
+          logger.warn("Not one of the app's own files", { url: request.url })
           return new Response("Not found", { status: 404 })
         }
+        return net.fetch(pathToFileURL(file).href)
       })
 
       app.on("browser-window-created", (_, window) => {
