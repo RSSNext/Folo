@@ -7,7 +7,6 @@ import { DEV, LEGACY_APP_PROTOCOL } from "@follow/shared/constants"
 import { env } from "@follow/shared/env.desktop"
 import { createBuildSafeHeaders } from "@follow/utils/headers"
 import { IMAGE_PROXY_URL } from "@follow/utils/img-proxy"
-import { parse } from "cookie-es"
 import { app, BrowserWindow, net, protocol, session } from "electron"
 import { join } from "pathe"
 
@@ -20,12 +19,10 @@ import { migrateAuthCookiesToNewApiDomain } from "../lib/auth-cookie-migration"
 import { dedupeManagedAuthCookies } from "../lib/auth-cookies"
 import { isDeepLink, openDeepLink, setDeepLinkHandler } from "../lib/deep-link"
 import { handleUrlRouting } from "../lib/router"
-import { updateNotificationsToken } from "../lib/user"
 import { logger } from "../logger"
 import { cleanupOldRender } from "../updater/hot-updater"
 import { AppManager } from "./app"
 
-const apiURL = process.env["VITE_API_URL"] || import.meta.env.VITE_API_URL
 const buildSafeHeaders = createBuildSafeHeaders(env.VITE_WEB_URL, [
   IMAGE_PROXY_URL,
   env.VITE_API_URL,
@@ -224,41 +221,8 @@ export class BootstrapManager {
     if (urlObj.hostname === "auth" || urlObj.pathname === "//auth") {
       const token = urlObj.searchParams.get("token")
 
-      if (token) {
-        await callWindowExpose(mainWindow).applyOneTimeToken(token)
-      } else {
-        const ck = urlObj.searchParams.get("ck")
-        const userId = urlObj.searchParams.get("userId")
-
-        if (ck && apiURL) {
-          const cookie = parse(atob(ck), { decode: (value) => value })
-          await Promise.all(
-            Object.keys(cookie).map(async (name) => {
-              const value = cookie[name]!
-              await mainWindow.webContents.session.cookies.set({
-                url: apiURL,
-                name,
-                value,
-                secure: true,
-                httpOnly: true,
-                sameSite: "no_restriction",
-                expirationDate: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30,
-              })
-            }),
-          )
-          await dedupeManagedAuthCookies({
-            apiURL,
-            session: mainWindow.webContents.session,
-          })
-
-          if (userId) {
-            await callWindowExpose(mainWindow).clearIfLoginOtherAccount(userId)
-          }
-          mainWindow.reload()
-
-          updateNotificationsToken()
-        }
-      }
+      // The renderer asks first when somebody is signed in
+      if (token) await callWindowExpose(mainWindow).applyOneTimeToken(token)
     } else {
       handleUrlRouting(url)
     }

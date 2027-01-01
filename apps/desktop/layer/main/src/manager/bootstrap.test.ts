@@ -63,7 +63,6 @@ vi.mock("../lib/deep-link", () => ({
   openDeepLink: vi.fn(),
   setDeepLinkHandler: vi.fn(),
 }))
-vi.mock("../lib/user", () => ({ updateNotificationsToken: vi.fn() }))
 vi.mock("../lib/router", () => ({ handleUrlRouting: mocks.handleUrlRouting }))
 vi.mock("../logger", () => ({ logger: { error: vi.fn(), warn: vi.fn() } }))
 vi.mock("../updater/hot-updater", () => ({ cleanupOldRender: () => Promise.resolve() }))
@@ -75,6 +74,7 @@ const { setDeepLinkHandler } = await import("../lib/deep-link")
 BootstrapManager.start()
 await vi.waitFor(() => expect(setDeepLinkHandler).toHaveBeenCalled())
 const serve = mocks.handle.mock.calls[0]![1] as (request: { url: string }) => Promise<Response>
+const openLink = vi.mocked(setDeepLinkHandler).mock.calls[0]![0]
 
 describe("app protocol", () => {
   beforeEach(() => {
@@ -99,5 +99,29 @@ describe("app protocol", () => {
       expect((await serve({ url })).status).toBe(404)
     }
     expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe("sign-in links", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it("hands the token to the renderer", async () => {
+    openLink("folo://auth?token=link-token")
+
+    await vi.waitFor(() => {
+      expect(mocks.applyOneTimeToken).toHaveBeenCalledExactlyOnceWith("link-token")
+    })
+  })
+
+  it("takes nothing but a token", async () => {
+    openLink(`folo://auth?ck=${btoa("name=value")}&userId=1`)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(mocks.applyOneTimeToken).not.toHaveBeenCalled()
+    expect(mocks.cookiesSet).not.toHaveBeenCalled()
+    expect(mocks.reload).not.toHaveBeenCalled()
+    expect(mocks.handleUrlRouting).not.toHaveBeenCalled()
   })
 })
