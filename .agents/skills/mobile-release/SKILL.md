@@ -265,7 +265,7 @@ gh release view "mobile/v$VERSION" --json isDraft,isPrerelease                 #
 gh api repos/RSSNext/Folo/releases/latest --jq .tag_name                       # still a desktop/v… tag
 ```
 
-`gh release view` has no `isLatest` field; the `releases/latest` endpoint is the check. In OTA mode `publish-ota.yml` creates the release without `--latest=false`, so a mobile tag may already hold "latest" before you start. If `LATEST_BEFORE` or the final check shows a `mobile/v…` tag, give it back to the newest desktop release with `gh release edit desktop/v<newest> --latest` and mention it in the report.
+`gh release view` has no `isLatest` field; the `releases/latest` endpoint is the check. `publish-ota.yml` creates the release with `--latest=false`, as the Linux download in the README, the web app's download link and the API's `/updates` routes for older desktop apps all follow "latest". If `LATEST_BEFORE` or the final check shows a `mobile/v…` tag, give it back to the newest desktop release with `gh release edit desktop/v<newest> --latest` and mention it in the report.
 
 ### C4. Check OTA delivery and download links
 
