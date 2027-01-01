@@ -765,6 +765,7 @@
   "profile.current_password.placeholder": "输入当前密码",
   "profile.delete_account.confirm_description": "确定要删除你的账户吗？\n此操作不可逆，且可能需要最多两天生效。",
   "profile.delete_account.confirm_title": "删除账户",
+  "profile.delete_account.failed": "账户没有被删除",
   "profile.delete_account.label": "注销账户",
   "profile.edit_email": "编辑邮件地址",
   "profile.edit_profile": "编辑个人资料",
