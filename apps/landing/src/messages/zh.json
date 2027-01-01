@@ -180,5 +180,14 @@
       "MAX_AI_TASKS": "AI 任务"
     },
     "freeTierNote": "免费方案下，只有免费账号订阅的源每 12 小时更新一次，时间线保留 7 天；订阅 X（Twitter）需要付费方案。Basic 下所有源每 2–6 小时更新一次，Plus 和 Pro 下每 1–2 小时，付费方案的时间线保留 28 天。新账号注册后的前 7 天，更新频率和时间线都和 Basic 一样。"
+  },
+  "open": {
+    "title": "打开 Folo",
+    "body": "在手机上，请使用 Folo App。",
+    "planTitle": "在 Folo App 里继续",
+    "planBody": "在 App 里订阅，打开就是你选的方案。",
+    "open": "打开 Folo",
+    "install": "还没有安装？<link>下载 Folo</link>",
+    "opening": "正在打开 Folo…没有反应？<link>点这里打开</link>"
   }
 }

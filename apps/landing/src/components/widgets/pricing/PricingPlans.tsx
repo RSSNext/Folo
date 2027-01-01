@@ -1,12 +1,13 @@
 'use client'
 
-import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import * as React from 'react'
 
+import { WebAppLink } from '~/components/common/WebAppLink'
 import { Button } from '~/components/ui/button/Button'
 import { useCurrentPricingPlans } from '~/hooks/biz/use-current-pricing-plans'
 import { cx } from '~/lib/cn'
+import { getOpenPlanHref } from '~/lib/open-in-app'
 import type { PricingPlan, PricingPlanLimit } from '~/lib/pricing-data'
 import { FEATURE_ORDER } from '~/lib/pricing-data'
 
@@ -223,17 +224,20 @@ const BillingTab = ({
  * The app's plan page with this plan and interval picked, so the choice made here survives the
  * sign-up; the free plan just opens the app.
  */
-const getPlanPageHref = (
+const getPlanPageLink = (
   plan: { name: string; priceInDollars: number },
   billingPeriod: BillingPeriod,
 ) => {
-  if (!plan.priceInDollars) return 'https://app.folo.is'
-  const params = new URLSearchParams({
+  if (!plan.priceInDollars) return {}
+  const params = {
     plan: plan.name.toLowerCase(),
     interval: billingPeriod === 'yearly' ? 'year' : 'month',
     source: 'landing_pricing',
-  })
-  return `https://app.folo.is/settings/plan?${params.toString()}`
+  }
+  return {
+    path: `/settings/plan?${new URLSearchParams(params)}`,
+    onPhone: getOpenPlanHref(params),
+  }
 }
 
 const PlanCard = ({
@@ -305,15 +309,11 @@ const PlanCard = ({
       </div>
 
       <div className="mt-8">
-        <Link
-          href={getPlanPageHref(plan, billingPeriod)}
-          target="_blank"
-          rel="noreferrer noopener"
-        >
+        <WebAppLink {...getPlanPageLink(plan, billingPeriod)}>
           <Button className="box-border w-full max-w-full px-4 text-sm">
             {pricingT(plan.upgradeButtonText ? 'startTrial' : 'getStarted')}
           </Button>
-        </Link>
+        </WebAppLink>
       </div>
     </div>
   )

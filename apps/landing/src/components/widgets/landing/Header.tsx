@@ -1,12 +1,12 @@
 'use client'
 
-import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { LinearBlur } from 'progressive-blur'
 
 import { useIsMobile } from '~/atoms'
 import { Folo } from '~/components/brand/Folo'
 import { Logo } from '~/components/brand/Logo'
+import { WebAppLink } from '~/components/common/WebAppLink'
 import { Button } from '~/components/ui/button/Button'
 import { GlassSurface } from '~/components/ui/glass'
 import { Link as LocalizedLink } from '~/i18n/routing'
@@ -102,15 +102,11 @@ export const LandingHeader: Component = () => {
               <span className="tabular-nums">{formatStars(githubStars)}</span>
             </Link> */}
 
-            <Link
-              href="https://app.folo.is"
-              target="_blank"
-              rel="noreferrer noopener"
-            >
+            <WebAppLink>
               <Button size="md" className="px-4 py-2">
                 {actionsT('getStarted')}
               </Button>
-            </Link>
+            </WebAppLink>
 
             {/* Mobile hamburger */}
             {/* <PresentSheet

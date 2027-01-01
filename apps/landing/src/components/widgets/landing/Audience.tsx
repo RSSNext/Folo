@@ -2,6 +2,7 @@
 import { AnimatePresence, m } from 'motion/react'
 import * as React from 'react'
 
+import { WebAppLink } from '~/components/common/WebAppLink'
 import { cx, focusRing } from '~/lib/cn'
 import { Spring } from '~/lib/spring'
 
@@ -194,14 +195,9 @@ export const Audience: Component = () => {
           Folo is shaped by practices that keep you focused: clean timelines,
           contextual AI, and performance built in. Switch from scattered tabs to
           signal-first reading.{' '}
-          <a
-            className="text-accent underline underline-offset-4"
-            href="https://app.folo.is"
-            target="_blank"
-            rel="noreferrer"
-          >
+          <WebAppLink className="text-accent underline underline-offset-4">
             Make the switch
-          </a>
+          </WebAppLink>
         </p>
       </div>
 

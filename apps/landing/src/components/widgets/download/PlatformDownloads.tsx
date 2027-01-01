@@ -11,21 +11,10 @@ import type {
   PlatformDownloadGroup,
 } from '~/constants/download'
 import { PlatformDownloadGroups } from '~/constants/download'
+import { useDetectedOS, useIsPhone } from '~/hooks/common/use-detected-os'
 import { Link as LocalizedLink } from '~/i18n/routing'
 import { cx, focusRing } from '~/lib/cn'
-import { detectPlatform } from '~/lib/platform'
 import { Spring } from '~/lib/spring'
-
-const subscribeToNothing = () => () => {}
-const detectOwnOS = () => detectPlatform(navigator.userAgent.toLowerCase())
-const noOS = () => null
-
-/**
- * The page is one file for everybody, so it lists every platform, and the browser picks its own
- * before it first draws the list.
- */
-const useDetectedOS = () =>
-  React.useSyncExternalStore<OS | null>(subscribeToNothing, detectOwnOS, noOS)
 
 const getPlatformGroups = (
   groups: PlatformDownloadGroup[],
@@ -49,7 +38,9 @@ const getPlatformGroups = (
 }
 
 export const PlatformDownloads: Component = () => {
+  // The file lists every platform, and the browser picks its own
   const detectedOS = useDetectedOS()
+  const isPhone = useIsPhone()
   const platformT = useTranslations('download.platforms')
   const [showAllPlatforms, setShowAllPlatforms] = React.useState(false)
 
@@ -155,46 +146,49 @@ export const PlatformDownloads: Component = () => {
           </div>
         )}
 
-        <m.div
-          className="mt-8"
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ ...Spring.presets.smooth, delay: 0.25 }}
-        >
-          <Link
-            href="https://app.folo.is"
-            target="_blank"
-            rel="noreferrer noopener"
-            className={cx(
-              'group block rounded-xl border border-border bg-material-medium/40 backdrop-blur p-6 transition-all duration-200',
-              'hover:bg-material-medium/60 hover:shadow-md',
-              focusRing,
-            )}
+        {/* A phone is not shown the web version */}
+        {!isPhone && (
+          <m.div
+            className="mt-8"
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ ...Spring.presets.smooth, delay: 0.25 }}
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-4">
-                <m.i
-                  className="i-mingcute-globe-2-line size-8 text-text-secondary group-hover:text-accent transition-colors"
-                  aria-hidden
-                  whileHover={{ rotate: 360 }}
-                  transition={{ duration: 0.5 }}
-                />
-                <div>
-                  <h3 className="text-lg font-semibold text-text">
-                    {webTitle}
-                  </h3>
-                  <p className="text-sm text-text-secondary">{webSubtitle}</p>
+            <Link
+              href="https://app.folo.is"
+              target="_blank"
+              rel="noreferrer noopener"
+              className={cx(
+                'group block rounded-xl border border-border bg-material-medium/40 backdrop-blur p-6 transition-all duration-200',
+                'hover:bg-material-medium/60 hover:shadow-md',
+                focusRing,
+              )}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-4">
+                  <m.i
+                    className="i-mingcute-globe-2-line size-8 text-text-secondary group-hover:text-accent transition-colors"
+                    aria-hidden
+                    whileHover={{ rotate: 360 }}
+                    transition={{ duration: 0.5 }}
+                  />
+                  <div>
+                    <h3 className="text-lg font-semibold text-text">
+                      {webTitle}
+                    </h3>
+                    <p className="text-sm text-text-secondary">{webSubtitle}</p>
+                  </div>
                 </div>
+                <m.i
+                  className="i-mingcute-arrow-right-line size-6 text-text-secondary group-hover:text-accent transition-colors"
+                  aria-hidden
+                  whileHover={{ x: 4 }}
+                  transition={{ duration: 0.2 }}
+                />
               </div>
-              <m.i
-                className="i-mingcute-arrow-right-line size-6 text-text-secondary group-hover:text-accent transition-colors"
-                aria-hidden
-                whileHover={{ x: 4 }}
-                transition={{ duration: 0.2 }}
-              />
-            </div>
-          </Link>
-        </m.div>
+            </Link>
+          </m.div>
+        )}
 
         <m.p
           className="mt-12 text-center text-sm text-text-tertiary"

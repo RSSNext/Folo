@@ -180,5 +180,14 @@
       "MAX_AI_TASKS": "AI tasks"
     },
     "freeTierNote": "On the free plan, feeds that only free accounts follow update every 12 hours and the timeline keeps 7 days; X (Twitter) feeds need a paid plan. Basic updates every feed every 2–6 hours, Plus and Pro every 1–2 hours, and paid timelines keep 28 days. For their first 7 days, new accounts get Basic's update pace and timeline."
+  },
+  "open": {
+    "title": "Open Folo",
+    "body": "On a phone, Folo is an app.",
+    "planTitle": "Continue in the Folo app",
+    "planBody": "On a phone, plans are bought in the app. It opens with the plan you picked.",
+    "open": "Open Folo",
+    "install": "Don't have the app yet? <link>Download it</link>",
+    "opening": "Opening Folo… Nothing happening? <link>Open it here</link>"
   }
 }

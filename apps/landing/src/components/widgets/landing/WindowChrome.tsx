@@ -3,6 +3,7 @@ import { useTranslations } from 'next-intl'
 import type * as React from 'react'
 
 import { Folo } from '~/components/brand/Folo'
+import { WebAppLink } from '~/components/common/WebAppLink'
 
 export function WindowChrome({
   children,
@@ -25,14 +26,9 @@ export function WindowChrome({
         </div>
 
         {showTryOnWeb ? (
-          <a
-            href="https://app.folo.is"
-            target="_blank"
-            rel="noreferrer"
-            className="ml-auto text-xs  pointer-events-auto text-text-secondary cursor-pointer hover:text-text transition-colors"
-          >
+          <WebAppLink className="ml-auto text-xs  pointer-events-auto text-text-secondary cursor-pointer hover:text-text transition-colors">
             {actionsT('tryOnWeb')}
-          </a>
+          </WebAppLink>
         ) : null}
       </div>
       {children}

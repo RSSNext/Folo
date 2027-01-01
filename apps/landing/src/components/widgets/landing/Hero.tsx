@@ -2,13 +2,13 @@
 
 import clsx from 'clsx'
 import { m, useScroll, useTransform } from 'motion/react'
-import NextLink from 'next/link'
 import { useTranslations } from 'next-intl'
 import * as React from 'react'
 import { useRef } from 'react'
 import { useResizable } from 'react-resizable-layout'
 
 import { useIsMobile } from '~/atoms'
+import { WebAppLink } from '~/components/common/WebAppLink'
 import { BorderBeam } from '~/components/ui/border-beam'
 import { Button } from '~/components/ui/button'
 import { ParticlesAura } from '~/components/ui/effects/ParticlesAura'
@@ -68,7 +68,7 @@ export const LandingHero: Component<LandingHeroProps> = ({ items }) => {
         className="pointer-events-none absolute inset-x-0 -inset-y-8 -z-10"
         style={{ y: bgY }}
       >
-        <div className="mx-auto h-[420px] w-[900px] rounded-full bg-accent/10 blur-[140px]" />
+        <div className="mx-auto h-[420px] w-[900px] max-w-full rounded-full bg-accent/10 blur-[140px]" />
         <div
           className={clsx(
             'pointer-events-none absolute inset-0 hidden md:block',
@@ -116,11 +116,7 @@ export const LandingHero: Component<LandingHeroProps> = ({ items }) => {
 
             {audience === 'human' ? (
               <div className="mt-4 flex flex-wrap items-center gap-3">
-                <NextLink
-                  href="https://app.folo.is"
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
+                <WebAppLink>
                   <span className="relative inline-flex">
                     <Button className="group relative overflow-hidden rounded-xl bg-accent px-5 py-2.5 text-base text-accent-foreground shadow-[0_0_0_1px_var(--color-accent-40)] ![filter:drop-shadow(0_0_24px_color-mix(in_oklab,var(--color-accent)_35%,transparent))]">
                       <span
@@ -139,7 +135,7 @@ export const LandingHero: Component<LandingHeroProps> = ({ items }) => {
 
                     <ParticlesAura className="-inset-2" />
                   </span>
-                </NextLink>
+                </WebAppLink>
                 <LocalizedLink href="/download">
                   <Button variant="ghost">
                     <span className="relative z-10 inline-flex items-center text-base">

@@ -23,7 +23,7 @@ export const DownloadHero: Component = () => {
         className="pointer-events-none absolute inset-x-0 -inset-y-8 -z-10"
         style={{ y: bgY }}
       >
-        <div className="mx-auto h-[380px] w-[800px] rounded-full bg-accent/10 blur-[130px]" />
+        <div className="mx-auto h-[380px] w-[800px] max-w-full rounded-full bg-accent/10 blur-[130px]" />
         <div
           className={clsx(
             'pointer-events-none absolute inset-0 hidden md:block',
