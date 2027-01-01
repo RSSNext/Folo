@@ -471,6 +471,14 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
     return [...plans].sort((a, b) => (a.tier ?? 0) - (b.tier ?? 0))
   }, [plans])
 
+  // The plan a link picked comes first. The free plan comes last: what the account has is named
+  // above, and its card would leave no room on a phone's screen for a plan to buy
+  const plansToShow = useMemo(() => {
+    const rank = (plan: PaymentPlan) =>
+      plan.role === UserRole.Free ? 2 : selection?.plan && selection.plan === plan.planID ? 0 : 1
+    return [...sortedPlans].sort((a, b) => rank(a) - rank(b))
+  }, [selection?.plan, sortedPlans])
+
   const currentPlan = useMemo(() => {
     return sortedPlans.find((plan) => plan.role === role) ?? null
   }, [sortedPlans, role])
@@ -767,7 +775,7 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
         ) : null}
 
         <View className="gap-4">
-          {sortedPlans.map((plan) => {
+          {plansToShow.map((plan) => {
             const isCurrentPlan =
               matchesPlanIdentifier(plan, activeSubscription?.plan) || plan.role === role
             const isProcessing =
@@ -1140,11 +1148,19 @@ const PlanCard = ({
     : storeProduct?.displayPrice && billingPeriod === "yearly"
       ? t("subscription.price.per_year")
       : t("subscription.price.per_month")
-  // A store's yearly price is the year's total already; Stripe's shows as its month
-  const yearlyTotal =
-    isPaidPlan && billingPeriod === "yearly" && !storeProduct?.displayPrice
-      ? formatCurrency(plan.priceInDollarsInDiscountAnnual || (plan.priceInDollarsAnnual ?? 0))
-      : undefined
+  // What is charged and when. A store's yearly price is the year's total already; Stripe's shows as
+  // its month
+  const billingLabel = !isPaidPlan
+    ? undefined
+    : billingPeriod === "monthly"
+      ? t("subscription.price.billed_monthly")
+      : storeProduct?.displayPrice
+        ? undefined
+        : t("subscription.price.billed_yearly", {
+            total: formatCurrency(
+              plan.priceInDollarsInDiscountAnnual || (plan.priceInDollarsAnnual ?? 0),
+            ),
+          })
 
   const planDescription = t(`plan.descriptions.${plan.role}` as const, { defaultValue: "" })
 
@@ -1206,10 +1222,8 @@ const PlanCard = ({
           </Animated.View>
           {periodLabel ? <Text className="text-xs text-secondary-label">{periodLabel}</Text> : null}
         </View>
-        {yearlyTotal ? (
-          <Text className="mt-1 text-xs text-secondary-label">
-            {t("subscription.price.billed_yearly", { total: yearlyTotal })}
-          </Text>
+        {billingLabel ? (
+          <Text className="mt-1 text-xs text-secondary-label">{billingLabel}</Text>
         ) : null}
         {formattedRegularPrice ? (
           <Text className="mt-1 text-xs text-secondary-label line-through">
