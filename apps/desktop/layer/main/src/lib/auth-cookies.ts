@@ -212,6 +212,18 @@ const removeStoredCookie = async ({
   await session.cookies.remove(buildCookieRemovalURL(apiURL, cookie), cookie.name)
 }
 
+/** Whether the stored cookie is the one that the new cookie overwrites */
+const isOverwrittenBy = (stored: ManagedAuthCookie, cookie: ParsedSetCookie, apiURL: string) => {
+  const { hostname } = new URL(apiURL)
+  const withoutDot = (domain: string | undefined) => (domain || hostname).replace(/^\./, "")
+  return (
+    stored.name === cookie.name &&
+    (stored.path ?? "/") === cookie.path &&
+    Boolean(stored.hostOnly) === !cookie.domain &&
+    withoutDot(stored.domain) === withoutDot(cookie.domain)
+  )
+}
+
 const shouldRemoveCookie = (cookie: ParsedSetCookie) => {
   if (cookie.maxAge !== undefined) {
     return cookie.maxAge <= 0
@@ -374,10 +386,20 @@ export const persistManagedAuthCookiesFromSetCookieHeader = async ({
   )
 
   for (const cookie of cookies) {
-    await removeManagedAuthCookies({ apiURL, session, names: [cookie.name] })
-
     if (shouldRemoveCookie(cookie)) {
+      await removeManagedAuthCookies({ apiURL, session, names: [cookie.name] })
       continue
+    }
+
+    // The old cookie stays until the new one overwrites it. If it were removed first, a request
+    // sent in between would go out without a session, and the API answers some of those with what
+    // a visitor sees. Only a cookie the new one leaves in place has to go: that comes first, as
+    // removing one for this host alone takes one for the domain along.
+    const leftovers = (await getManagedAuthCookies({ apiURL, session })).filter(
+      (stored) => stored.name === cookie.name && !isOverwrittenBy(stored, cookie, apiURL),
+    )
+    for (const leftover of leftovers) {
+      await removeStoredCookie({ apiURL, cookie: leftover, session })
     }
 
     const expirationDate = getCookieExpirationDate(cookie)
