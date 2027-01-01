@@ -10,6 +10,7 @@ import {
   useAITaskPlanLimit,
   useCanCreateNewAITask,
 } from "~/modules/ai-task"
+import { setPendingPlanSelection } from "~/modules/plan-upgrade/plan-selection"
 import { useSetSettingTab } from "~/modules/settings/modal/context"
 
 export const TaskSchedulingSection = () => {
@@ -40,7 +41,10 @@ export const TaskSchedulingSection = () => {
                   <button
                     type="button"
                     className="ml-1 text-accent hover:underline"
-                    onClick={() => setTab("plan")}
+                    onClick={() => {
+                      setPendingPlanSelection({ source: "MAX_AI_TASKS" })
+                      setTab("plan")
+                    }}
                   >
                     {t("subscription.actions.upgrade", { ns: "settings" })}
                   </button>

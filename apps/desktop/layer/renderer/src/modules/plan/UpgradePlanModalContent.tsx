@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 import type { ModalActionsInternal } from "~/components/ui/modal"
 import { useCurrentModal } from "~/components/ui/modal/stacked/hooks"
 
-import { useSettingModal } from "../settings/modal/useSettingModal"
+import { openPlanPage } from "../plan-upgrade/plan-selection"
 
 export const UpgradePlanModalContent = ({
   className,
@@ -13,7 +13,6 @@ export const UpgradePlanModalContent = ({
   className?: string
 } & Partial<ModalActionsInternal>) => {
   const { t } = useTranslation()
-  const settingModalPresent = useSettingModal()
   const { dismiss } = useCurrentModal()
 
   return (
@@ -24,7 +23,7 @@ export const UpgradePlanModalContent = ({
       <Button
         buttonClassName="w-fit self-end"
         onClick={() => {
-          settingModalPresent("plan")
+          openPlanPage({ source: "locked_tab" })
           dismiss()
         }}
       >

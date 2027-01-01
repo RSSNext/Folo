@@ -3,7 +3,7 @@ import { m } from "motion/react"
 
 import { useIsInMASReview } from "~/atoms/server-configs"
 import { useI18n } from "~/hooks/common/useI18n"
-import { useSettingModal } from "~/modules/settings/modal/useSettingModal"
+import { openPlanPage } from "~/modules/plan-upgrade/plan-selection"
 
 interface RateLimitNoticeProps {
   className?: string
@@ -16,7 +16,6 @@ interface RateLimitNoticeProps {
  */
 export const RateLimitNotice = ({ className, message }: RateLimitNoticeProps) => {
   const t = useI18n()
-  const settingModalPresent = useSettingModal()
   const isInMASReview = useIsInMASReview()
 
   if (!message || isInMASReview) {
@@ -31,7 +30,7 @@ export const RateLimitNotice = ({ className, message }: RateLimitNoticeProps) =>
       exit={{ opacity: 0, y: -10 }}
       transition={{ duration: 0.2 }}
       className={cn("group mb-3 block w-full text-left", className)}
-      onClick={() => settingModalPresent("plan")}
+      onClick={() => openPlanPage({ source: "ai_rate_limit" })}
     >
       <div className="flex items-center gap-2 rounded-lg border border-border bg-material-ultra-thick px-3 py-2 backdrop-blur-background">
         <i className="i-mgc-power size-4 flex-shrink-0 text-text" />

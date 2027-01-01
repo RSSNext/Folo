@@ -266,7 +266,9 @@ const NavigationLinkGroup: FC<{
                 // Free plans include lists and actions up to a limit, which the server enforces
                 // with an upgrade prompt; only the legacy trial role has none of them
                 if (link.trialNotAllowed && role === UserRole.Trial && getIsPaymentEnabled()) {
-                  navigation.presentControllerView(PlanScreen)
+                  navigation.presentControllerView(PlanScreen, {
+                    selection: { source: "locked_setting" },
+                  })
                 } else {
                   link.onPress({ navigation })
                 }

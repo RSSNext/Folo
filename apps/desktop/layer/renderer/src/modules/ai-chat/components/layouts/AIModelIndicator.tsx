@@ -13,7 +13,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu/dropdown-menu"
-import { useSettingModal } from "~/modules/settings/modal/use-setting-modal-hack"
+import { openPlanPage } from "~/modules/plan-upgrade/plan-selection"
 
 import { useAIModel } from "../../hooks/useAIModel"
 
@@ -83,7 +83,6 @@ export const AIModelIndicator = memo(({ className, onModelChange }: AIModelIndic
   const { data, changeModel } = useAIModel()
   const { defaultModel, availableModels = [], currentModel, availableModelsMenu = [] } = data || {}
   const role = useUserRole()
-  const settingModalPresent = useSettingModal()
 
   const { provider, modelName } = useMemo(() => {
     return parseModelString(currentModel || defaultModel || "")
@@ -146,7 +145,7 @@ export const AIModelIndicator = memo(({ className, onModelChange }: AIModelIndic
 
             const handleModelSelect = () => {
               if (requiresUpgrade) {
-                settingModalPresent("plan")
+                openPlanPage({ source: "ai_model" })
                 return
               }
               changeModel(value)

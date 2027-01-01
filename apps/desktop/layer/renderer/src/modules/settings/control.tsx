@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next"
 
 import { useIsPaymentEnabled } from "~/atoms/server-configs"
 import { useTitleCaseIfEnglish } from "~/hooks/common/useTitleCaseIfEnglish"
+import { setPendingPlanSelection } from "~/modules/plan-upgrade/plan-selection"
 
 import { SettingPaidLevels } from "./helper/setting-builder"
 import { useSetSettingTab } from "./modal/context"
@@ -31,6 +32,7 @@ export const PaidBadge: Component<{
   const handleClick = useCallback(
     (e) => {
       e.preventDefault()
+      setPendingPlanSelection({ source: "setting_badge" })
       setTab("plan")
     },
     [setTab],

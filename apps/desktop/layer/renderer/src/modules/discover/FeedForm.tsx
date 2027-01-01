@@ -48,7 +48,7 @@ import { getRouteParams } from "~/hooks/biz/useRouteParams"
 import { useI18n } from "~/hooks/common"
 import { useFormHasChanges } from "~/hooks/common/useFormHasChanges"
 import { getFetchErrorMessage, isPaidRSSHubRouteError, toastFetchError } from "~/lib/error-parser"
-import { useSettingModal } from "~/modules/settings/modal/useSettingModal"
+import { openPlanPage } from "~/modules/plan-upgrade/plan-selection"
 import { feed as feedQuery, useFeedQuery } from "~/queries/feed"
 
 import { ViewSelectorRadioGroup } from "../shared/ViewSelectorRadioGroup"
@@ -65,16 +65,7 @@ export type FeedFormDataValuesType = z.infer<typeof formSchema>
 
 export const PaidBadge = () => {
   const { t } = useTranslation("settings")
-  const settingModalPresent = useSettingModal()
   const isPaymentEnabled = useIsPaymentEnabled()
-
-  const handleClick = useCallback(
-    (e) => {
-      e.preventDefault()
-      settingModalPresent("plan")
-    },
-    [settingModalPresent],
-  )
 
   if (!isPaymentEnabled) {
     return null
@@ -83,7 +74,13 @@ export const PaidBadge = () => {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <i className="i-mgc-power block text-accent" onClick={handleClick} />
+        <i
+          className="i-mgc-power block text-accent"
+          onClick={(e) => {
+            e.preventDefault()
+            openPlanPage({ source: "form_badge" })
+          }}
+        />
       </TooltipTrigger>
       <TooltipPortal>
         <TooltipContent>{t("control.paid_badge.basic_or_higher")}</TooltipContent>
@@ -95,7 +92,6 @@ export const PaidBadge = () => {
 /** The preview of a feed whose route is for paid plans only, such as Twitter */
 const PaidRouteRequired = ({ error }: { error: Error }) => {
   const { t } = useTranslation("settings")
-  const settingModalPresent = useSettingModal()
   const isPaymentEnabled = useIsPaymentEnabled()
 
   return (
@@ -105,7 +101,7 @@ const PaidRouteRequired = ({ error }: { error: Error }) => {
       {isPaymentEnabled && (
         <>
           <p className="text-sm text-text-secondary">{t("control.paid_badge.basic_or_higher")}</p>
-          <Button onClick={() => settingModalPresent("plan")}>
+          <Button onClick={() => openPlanPage({ plan: "basic", source: "paid_route_preview" })}>
             {t("subscription.actions.upgrade")}
           </Button>
         </>

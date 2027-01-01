@@ -22,6 +22,7 @@ import {
 } from "~/components/ui/dropdown-menu/dropdown-menu"
 import { useFeature } from "~/hooks/biz/useFeature"
 import { UrlBuilder } from "~/lib/url-builder"
+import { openPlanPage } from "~/modules/plan-upgrade/plan-selection"
 import { usePresentUserProfileModal } from "~/modules/profile/hooks"
 import { useSettingModal } from "~/modules/settings/modal/use-setting-modal-hack"
 import { signOut, useSession } from "~/queries/auth"
@@ -121,7 +122,7 @@ export const ProfileButton: FC<ProfileButtonProps> = memo((props) => {
                 withText
                 className="mt-0.5 w-full justify-center"
                 onClick={() => {
-                  settingModalPresent("plan")
+                  openPlanPage({ source: "profile_badge" })
                 }}
               />
             ) : (
@@ -144,7 +145,7 @@ export const ProfileButton: FC<ProfileButtonProps> = memo((props) => {
           <DropdownMenuItem
             className="pl-3"
             onClick={() => {
-              settingModalPresent("plan")
+              openPlanPage({ source: "profile_menu" })
             }}
             icon={<i className="i-mgc-power-outline" />}
           >

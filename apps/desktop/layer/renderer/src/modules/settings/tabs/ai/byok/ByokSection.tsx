@@ -10,6 +10,7 @@ import { toast } from "sonner"
 import { useIsPaymentEnabled, useServerConfigs } from "~/atoms/server-configs"
 import { getAISettings, setAISetting, useAISettingValue } from "~/atoms/settings/ai"
 import { useDialog, useModalStack } from "~/components/ui/modal/stacked/hooks"
+import { setPendingPlanSelection } from "~/modules/plan-upgrade/plan-selection"
 import { useSetSettingTab } from "~/modules/settings/modal/context"
 
 import { ByokProviderItem } from "./ByokProviderItem"
@@ -136,7 +137,10 @@ export const ByokSection = () => {
                     <button
                       type="button"
                       className="ml-1 text-accent hover:underline"
-                      onClick={() => setTab("plan")}
+                      onClick={() => {
+                        setPendingPlanSelection({ source: "AI_BRING_YOUR_OWN_KEY" })
+                        setTab("plan")
+                      }}
                     >
                       {t("subscription.actions.upgrade", { ns: "settings" })}
                     </button>

@@ -38,8 +38,11 @@ export const takePendingPlanSelection = (): PlanSelection | null => {
   return selection
 }
 
-/** Opens the plan page, with a plan picked when one is given */
-export const openPlanPage = (selection: PlanSelection = {}) => {
+/**
+ * Opens the plan page, with a plan picked when one is given. `source` names what led there: it
+ * stays with the checkout, and decides which interval the page starts with.
+ */
+export const openPlanPage = (selection: PlanSelection & { source: string }) => {
   setPendingPlanSelection(selection)
   showSettings({ tab: "plan" })
 }

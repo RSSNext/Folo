@@ -94,7 +94,9 @@ const PaidRouteRequired = ({ error }: { error: Error }) => {
             </Text>
             <Pressable
               className="w-full rounded-xl bg-accent px-6 py-3"
-              onPress={() => void navigateToPlanScreen()}
+              onPress={() =>
+                void navigateToPlanScreen({ plan: "basic", source: "paid_route_preview" })
+              }
             >
               <Text className="text-center text-base font-semibold text-white">
                 {t("subscription.actions.upgrade")}

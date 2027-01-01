@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => {
     onSuccess: vi.fn(),
     feedError: null as Error | null,
     isPaymentEnabled: false,
-    presentSettings: vi.fn(),
+    openPlanPage: vi.fn(),
   }
 })
 
@@ -71,8 +71,8 @@ vi.mock("~/lib/error-parser", () => ({
     error instanceof Error && error.message === "paid route",
   toastFetchError: vi.fn(),
 }))
-vi.mock("~/modules/settings/modal/useSettingModal", () => ({
-  useSettingModal: () => mocks.presentSettings,
+vi.mock("~/modules/plan-upgrade/plan-selection", () => ({
+  openPlanPage: mocks.openPlanPage,
 }))
 vi.mock("~/queries/feed", () => ({
   feed: { byId: () => ({ invalidate: () => {} }) },
@@ -198,7 +198,10 @@ describe("FeedForm", () => {
     )
     expect(upgrade).toBeDefined()
     act(() => upgrade?.click())
-    expect(mocks.presentSettings).toHaveBeenCalledWith("plan")
+    expect(mocks.openPlanPage).toHaveBeenCalledWith({
+      plan: "basic",
+      source: "paid_route_preview",
+    })
   })
 
   test("says why a feed could not be loaded", async () => {
