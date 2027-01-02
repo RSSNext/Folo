@@ -109,6 +109,16 @@ describe("links in plain text", () => {
 
     expect(linkOf(`<p>See ${href}.</p>`).links).toEqual([{ href, text: href }])
   })
+
+  it.each([
+    ["HTML style", `<style>.a { background: url(https://example.com/bg.png); }</style>`],
+    ["HTML title", `<title>See https://example.com</title>`],
+    ["SVG title", `<svg><title>See https://example.com</title></svg>`],
+    ["textarea", `<textarea>Visit https://example.com</textarea>`],
+    ["noscript", `<noscript>Open https://example.com</noscript>`],
+  ])("does not wrap URLs inside %s", (_, html) => {
+    expect(linkOf(html).links).toEqual([])
+  })
 })
 
 describe("style elements in SVG and MathML", () => {
@@ -130,6 +140,26 @@ describe("style elements in SVG and MathML", () => {
     expect(
       styleTextsOf(`<svg><style>${css}</style><rect width="1" height="1"></rect></svg>`),
     ).toEqual([[css]])
+  })
+
+  it("keeps an SVG style element containing a URL", () => {
+    const css = ".a { fill: url(https://example.com/pattern.svg#p) }"
+
+    expect(
+      styleTextsOf(`<svg><style>${css}</style><rect width="1" height="1"></rect></svg>`),
+    ).toEqual([[css]])
+  })
+
+  it("keeps a MathML style element containing a URL", () => {
+    const css = ".a { background: url(https://example.com/bg.png) }"
+
+    expect(styleTextsOf(`<math><style>${css}</style></math>`)).toEqual([[css]])
+  })
+
+  it("keeps an HTML style element containing a URL", () => {
+    const css = ".a { background: url(https://example.com/bg.png); }"
+
+    expect(styleTextsOf(`<style>${css}</style><p>Text</p>`)).toEqual([[css]])
   })
 
   it.each([
