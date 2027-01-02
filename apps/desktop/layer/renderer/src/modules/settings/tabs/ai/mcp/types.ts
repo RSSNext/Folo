@@ -99,4 +99,25 @@ export const MCP_PRESETS: MCPPreset[] = [
       url: "https://mcp.api.fabric.so/mcp",
     },
   },
+
+  {
+    id: "atomicmail",
+    name: "atomicmail",
+    displayName: "Atomic Mail",
+    icon: tw`i-mgc-mail-cute-re`,
+    descriptionKey: "integration.mcp.preset.atomicmail.description",
+    featureKeys: [
+      "integration.mcp.preset.features.search_email",
+      "integration.mcp.preset.features.read_email",
+      "integration.mcp.preset.features.reply_email",
+    ],
+
+    quickSetup: true,
+    authRequired: true,
+    configTemplate: {
+      name: "Atomic Mail",
+      transportType: "streamable-http",
+      url: "https://mcp.atomicmail.ai/mcp",
+    },
+  },
 ]
