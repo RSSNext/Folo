@@ -112,6 +112,16 @@ describe("utils", () => {
     expect(formatTimeToSeconds("90")).toBe(90)
     expect(formatTimeToSeconds("1:30:00")).toBe(5400)
     expect(formatTimeToSeconds("45:10")).toBe(2710)
+    expect(formatTimeToSeconds("1:30")).toBe(90)
+    expect(formatTimeToSeconds("01:02:03")).toBe(3723)
+    expect(formatTimeToSeconds("1:30:00.5")).toBe(5400)
+    // minutes of 100 or more and hours of 24 or more are not wrapped
+    expect(formatTimeToSeconds("123:45")).toBe(7425)
+    expect(formatTimeToSeconds("24:00:00")).toBe(86400)
+    expect(formatTimeToSeconds("25:00:00")).toBe(90000)
+    expect(formatTimeToSeconds("100:00:00")).toBe(360000)
+    expect(formatTimeToSeconds("abc")).toBeUndefined()
+    expect(formatTimeToSeconds("1:30:00:00")).toBeUndefined()
   })
 
   test("formatNumber", () => {
