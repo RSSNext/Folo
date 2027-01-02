@@ -430,14 +430,19 @@ export const formatTimeToSeconds = (time?: string | number) => {
 }
 
 /**
+ * Returns `null` for text that is not a time.
+ *
  * @example
  * ```ts
  * timeStringToSeconds("1:30") // 90
  * timeStringToSeconds("1:30:00") // 5400
+ * timeStringToSeconds("https://example.com") // null
  * ```
  */
 export function timeStringToSeconds(time: string): number | null {
-  const timeParts = time.split(":").map(Number)
+  // Number("") is 0, so an empty part, as in "1:", needs its own NaN
+  const timeParts = time.split(":").map((part) => (part.trim() ? Number(part) : Number.NaN))
+  if (timeParts.some(Number.isNaN)) return null
 
   if (timeParts.length === 2) {
     const [minutes, seconds] = timeParts

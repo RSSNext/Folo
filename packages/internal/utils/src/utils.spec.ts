@@ -8,6 +8,7 @@ import {
   formatTimeToSeconds,
   isBizId,
   omitShallow,
+  timeStringToSeconds,
   toScientificNotation,
 } from "./utils"
 
@@ -122,6 +123,26 @@ describe("utils", () => {
     expect(formatTimeToSeconds("100:00:00")).toBe(360000)
     expect(formatTimeToSeconds("abc")).toBeUndefined()
     expect(formatTimeToSeconds("1:30:00:00")).toBeUndefined()
+  })
+
+  test("timeStringToSeconds", () => {
+    expect(timeStringToSeconds("1:30")).toBe(90)
+    expect(timeStringToSeconds("01:30:00")).toBe(5400)
+    expect(timeStringToSeconds("125:30")).toBe(7530)
+    expect(timeStringToSeconds("00:01:02.5")).toBe(62.5)
+    expect(timeStringToSeconds(" 1:30 ")).toBe(90)
+
+    // Text with one or two colons that is not a time
+    expect(timeStringToSeconds("https://example.com")).toBeNull()
+    expect(timeStringToSeconds("Release notes: version 2")).toBeNull()
+    expect(timeStringToSeconds("1:30 Introduction")).toBeNull()
+    expect(timeStringToSeconds("Note:")).toBeNull()
+    expect(timeStringToSeconds("1:")).toBeNull()
+    expect(timeStringToSeconds(":")).toBeNull()
+
+    expect(timeStringToSeconds("90")).toBeNull()
+    expect(timeStringToSeconds("1:2:3:4")).toBeNull()
+    expect(timeStringToSeconds("")).toBeNull()
   })
 
   test("formatNumber", () => {
