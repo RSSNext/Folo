@@ -23,5 +23,6 @@ export function sanitizeHTMLString(dirtyDocumentString: string) {
     }
   })
 
-  return purify.sanitize(dirtyDocumentString, { ADD_TAGS: ["iframe"] })
+  // linkedom needs the html and body elements to build a document that Readability can walk.
+  return purify.sanitize(dirtyDocumentString, { ADD_TAGS: ["iframe"], WHOLE_DOCUMENT: true })
 }
