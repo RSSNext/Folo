@@ -7,6 +7,9 @@ name: 🌐 CI Build web and SSR server
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-ssr
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/mobile-main' }}
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build web and SSR server
@@ -19,6 +22,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           lfs: true
       - name: Cache turbo build setup
         uses: actions/cache@v6

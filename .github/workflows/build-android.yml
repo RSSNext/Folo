@@ -26,6 +26,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.inputs.profile }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build Android apk for device
@@ -39,6 +42,9 @@ jobs:
         )
       )
     runs-on: ubuntu-latest
+    permissions:
+      # Create Release Draft publishes the APK as a draft release when release is true
+      contents: write
     steps:
       - name: 🧹 Claim disk space
         run: |
@@ -52,6 +58,8 @@ jobs:
 
       - name: 📦 Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: 📦 Setup pnpm
         uses: pnpm/action-setup@v6
