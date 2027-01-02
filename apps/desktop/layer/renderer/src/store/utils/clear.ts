@@ -73,12 +73,3 @@ export const getSignedInAfterClear = (): MeModel | null => {
 export const forgetSignedInAfterClear = () => {
   localStorage.removeItem(SIGNED_IN_AS_KEY)
 }
-
-const storedUserId = getStorageNS("user_id")
-export const clearDataIfLoginOtherAccount = (newUserId: string) => {
-  const oldUserId = localStorage.getItem(storedUserId)
-  localStorage.setItem(storedUserId, newUserId)
-  if (oldUserId !== newUserId) {
-    return clearLocalPersistStoreData()
-  }
-}

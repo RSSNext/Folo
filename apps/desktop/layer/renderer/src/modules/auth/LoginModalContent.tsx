@@ -6,6 +6,7 @@ import { MotionButtonBase } from "@follow/components/ui/button/index.js"
 import { useIsDark } from "@follow/hooks"
 import { IN_ELECTRON } from "@follow/shared"
 import type { LoginRuntime } from "@follow/shared/auth"
+import { useSocialSignInProvider } from "@follow/shared/social-sign-in"
 import { stopPropagation } from "@follow/utils/dom"
 import { cn } from "@follow/utils/utils"
 import { m } from "motion/react"
@@ -34,6 +35,7 @@ export const LoginModalContent = (props: LoginModalContentProps) => {
   const { t } = useTranslation(["app", "common"])
   const { data: authProviders, isLoading } = useAuthProviders()
   const { status } = useSession()
+  const signInProvider = useSocialSignInProvider()
 
   const isMobile = useMobile()
 
@@ -187,6 +189,7 @@ export const LoginModalContent = (props: LoginModalContentProps) => {
                 <button
                   data-testid={`login-provider-${key}`}
                   type="button"
+                  disabled={!!signInProvider && key !== "credential"}
                   onClick={() => {
                     if (key === "credential") {
                       setIsEmail(true)
@@ -194,7 +197,7 @@ export const LoginModalContent = (props: LoginModalContentProps) => {
                       loginHandler(key, "app")
                     }
                   }}
-                  className="group center relative w-full gap-2 rounded-xl border border-border bg-material-medium py-3.5 pl-5 font-medium backdrop-blur-sm transition-colors duration-200 hover:border-folo/30 hover:bg-folo/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 focus-visible:ring-offset-2"
+                  className="group center relative w-full gap-2 rounded-xl border border-border bg-material-medium py-3.5 pl-5 font-medium backdrop-blur-sm transition-colors duration-200 hover:border-folo/30 hover:bg-folo/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 focus-visible:ring-offset-2 disabled:opacity-60"
                 >
                   {provider.icon64 ? (
                     <img

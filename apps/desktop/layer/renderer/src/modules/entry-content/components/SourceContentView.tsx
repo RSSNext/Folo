@@ -6,12 +6,14 @@ import { useTranslation } from "react-i18next"
 
 import { useShowSourceContent } from "~/atoms/source-content"
 import { m } from "~/components/common/Motion"
+import { toSafeEmbedUrl } from "~/lib/safe-embed-url"
 
 import { EntryContentLoading } from "./entry-content/EntryContentLoading"
 
 const ViewTag = IN_ELECTRON ? "webview" : "iframe"
 
-export const SourceContentView = ({ src }: { src: string }) => {
+export const SourceContentView = ({ src: sourceUrl }: { src: string }) => {
+  const src = toSafeEmbedUrl(sourceUrl)
   const showSourceContent = useShowSourceContent()
   const [loading, setLoading] = useState(true)
   const webviewRef = useRef<HTMLIFrameElement | null>(null)
@@ -31,6 +33,8 @@ export const SourceContentView = ({ src }: { src: string }) => {
       abortController.abort()
     }
   }, [src, showSourceContent])
+
+  if (!src) return null
 
   return (
     <div className="relative flex size-full flex-col">

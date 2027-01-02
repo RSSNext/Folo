@@ -14,6 +14,8 @@ import {
   twoFactorClient,
 } from "better-auth/client/plugins"
 
+import { openSocialSignInPage, startSocialSignIn } from "./social-sign-in"
+
 type AuthPlugin = AuthPlugins[number]
 
 export const baseAuthPlugins = [
@@ -108,6 +110,23 @@ export class Auth {
     })
   }
 
+  signInWithProvider = (provider: string, callbackURL: string) =>
+    startSocialSignIn(provider, () =>
+      this.authClient.signIn.social({
+        provider: provider as "google" | "github" | "apple",
+        callbackURL,
+        // A refused sign-in, such as account_not_linked, comes back to the app with `?error=`
+        // instead of ending on the API's error page
+        errorCallbackURL: callbackURL,
+      }),
+    )
+
+  /** Adds an account of a provider to the one that is signed in, for which it is asked in the same way */
+  linkProvider = (provider: string) =>
+    startSocialSignIn(provider, () =>
+      this.authClient.linkSocial({ provider: provider as "google" | "github" | "apple" }),
+    )
+
   loginHandler = async (
     provider: string,
     runtime?: LoginRuntime,
@@ -120,7 +139,9 @@ export class Auth {
     const { email, password, headers } = args ?? {}
     const callbackURL = runtime === "app" ? `${this.options.webURL}/login` : this.options.webURL
     if (IN_ELECTRON && provider !== "credential" && provider !== "magicLink") {
-      window.open(`${this.options.webURL}/login?provider=${provider}`)
+      openSocialSignInPage(provider, () => {
+        window.open(`${this.options.webURL}/login?provider=${provider}`)
+      })
     } else {
       if (provider === "credential") {
         if (!email || !password) {
@@ -145,13 +166,7 @@ export class Auth {
         )
       }
 
-      this.authClient.signIn.social({
-        provider: provider as "google" | "github" | "apple",
-        callbackURL,
-        // A refused sign-in, such as account_not_linked, comes back to the app with `?error=`
-        // instead of ending on the API's error page
-        errorCallbackURL: callbackURL,
-      })
+      await this.signInWithProvider(provider, callbackURL)
     }
   }
 }

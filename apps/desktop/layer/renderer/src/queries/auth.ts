@@ -222,10 +222,10 @@ export const signOut = async () => {
   reloadAtAppRoot()
 }
 
-export const deleteUser = async ({ TOTPCode }: { TOTPCode?: string }) => {
-  if (!TOTPCode) {
-    return
-  }
+/**
+ * @param TOTPCode - required by the server only when two-factor authentication is enabled
+ */
+export const deleteUser = async ({ TOTPCode }: { TOTPCode?: string } = {}) => {
   const res = await deleteUserFn({
     TOTPCode,
   })

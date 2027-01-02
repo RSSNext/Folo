@@ -92,6 +92,7 @@ jobs:
           else
             gh release create "$tag_name" "${ota_files[@]}" \
               --verify-tag \
+              --latest=false \
               --title "$release_title" \
               --notes "OTA release assets for the ${OTA_CHANNEL} channel."
           fi

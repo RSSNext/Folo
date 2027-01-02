@@ -26,6 +26,7 @@ vi.mock("electron", () => ({
   screen: {},
   shell: { openExternal: mocks.openExternal },
 }))
+vi.mock("~/constants/app", () => ({ BUILT_IN_RENDER_ENTRY_DIR: "/app/dist/renderer" }))
 vi.mock("~/env", () => ({ isMacOS: true, isWindows: false }))
 vi.mock("~/helper", () => ({
   filePathToAppUrl: (filePath: string) => `app://folo.is${filePath}`,
@@ -127,5 +128,95 @@ describe("main window navigation", () => {
       expect(mocks.openExternal).toHaveBeenCalledWith("mailto:someone@example.com")
     })
     expect(mocks.ask).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("frames and webviews", () => {
+  const bindWindow = () => {
+    const window = new FakeWindow()
+    const bindEvents = Reflect.get(WindowManager, "bindEvents") as (window: BrowserWindow) => void
+    bindEvents.call(WindowManager, window as unknown as BrowserWindow)
+    return window
+  }
+  const navigation = (url: string, isMainFrame: boolean) => ({
+    isMainFrame,
+    preventDefault: vi.fn(),
+    url,
+  })
+  const localPages = ["app://folo.is/app/dist/renderer/index.html", "file:///tmp/page.html"]
+  const otherPages = ["https://www.youtube.com/embed/1", "http://example.com/", "about:blank"]
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  describe.each(["will-frame-navigate", "will-redirect"])("%s", (eventName) => {
+    it("keeps frames of the window from local pages only", () => {
+      const { webContents } = bindWindow()
+
+      for (const url of localPages) {
+        const event = navigation(url, false)
+        webContents.emit(eventName, event)
+        expect(event.preventDefault, url).toHaveBeenCalledTimes(1)
+      }
+      for (const url of otherPages) {
+        const event = navigation(url, false)
+        webContents.emit(eventName, event)
+        expect(event.preventDefault, url).not.toHaveBeenCalled()
+      }
+    })
+
+    it("leaves the window's own page alone", () => {
+      const event = navigation(localPages[0]!, true)
+      bindWindow().webContents.emit(eventName, event)
+
+      expect(event.preventDefault).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])("keeps webviews from local pages (main frame: %s)", (isMainFrame) => {
+      const guest = new EventEmitter()
+      bindWindow().webContents.emit("did-attach-webview", {}, guest)
+
+      for (const url of localPages) {
+        const event = navigation(url, isMainFrame)
+        guest.emit(eventName, event)
+        expect(event.preventDefault, url).toHaveBeenCalledTimes(1)
+      }
+      for (const url of otherPages) {
+        const event = navigation(url, isMainFrame)
+        guest.emit(eventName, event)
+        expect(event.preventDefault, url).not.toHaveBeenCalled()
+      }
+    })
+  })
+
+  const attachWebview = (src?: string) => {
+    const event = { preventDefault: vi.fn() }
+    const webPreferences = {
+      contextIsolation: false,
+      nodeIntegration: true,
+      preload: "/preload.js",
+    }
+    bindWindow().webContents.emit("will-attach-webview", event, webPreferences, { src })
+    return { event, webPreferences }
+  }
+
+  it("starts a webview with a web page, without a preload script or Node", () => {
+    for (const src of ["https://www.youtube.com/embed/1", "http://example.com/"]) {
+      const { event, webPreferences } = attachWebview(src)
+
+      expect(event.preventDefault).not.toHaveBeenCalled()
+      expect(webPreferences).toEqual({
+        contextIsolation: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+      })
+    }
+  })
+
+  it("does not start a webview without a web page", () => {
+    for (const src of [...localPages, "about:blank", "data:text/html,text", "", undefined]) {
+      expect(attachWebview(src).event.preventDefault, src).toHaveBeenCalledTimes(1)
+    }
   })
 })

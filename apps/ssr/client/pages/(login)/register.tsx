@@ -14,6 +14,7 @@ import {
 } from "@follow/components/ui/form/index.jsx"
 import { Input } from "@follow/components/ui/input/index.js"
 import { useIsDark } from "@follow/hooks"
+import { useSocialSignInProvider } from "@follow/shared/social-sign-in"
 import { tracker } from "@follow/tracker"
 import { describeAuthError } from "@follow/utils/auth-error"
 import { cn } from "@follow/utils/utils"
@@ -64,6 +65,7 @@ function RegisterForm() {
   const isDark = useIsDark()
 
   const { data: authProviders } = useAuthProviders()
+  const signInProvider = useSocialSignInProvider()
 
   async function onSubmit(values: z.infer<typeof formSchema>) {
     setIsSubmitting(true)
@@ -162,6 +164,7 @@ function RegisterForm() {
           {Object.entries(authProviders || []).map(([key, provider]) => (
             <MotionButtonBase
               key={key}
+              disabled={!!signInProvider && key !== "credential"}
               onClick={() => {
                 if (key === "credential") {
                   setIsEmail(true)
@@ -169,7 +172,7 @@ function RegisterForm() {
                   loginHandler(key, "app")
                 }
               }}
-              className="center relative w-full gap-2 rounded-xl border p-2.5 pl-5 font-semibold duration-200 hover:bg-material-medium"
+              className="center relative w-full gap-2 rounded-xl border p-2.5 pl-5 font-semibold duration-200 hover:bg-material-medium disabled:opacity-60"
             >
               <img
                 className={cn(

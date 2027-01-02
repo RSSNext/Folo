@@ -89,12 +89,20 @@ export const ensureNotificationsTokenSent = async () => {
   await updateNotificationsToken()
 }
 
+/**
+ * Stops push notifications to this computer for the account that signs out. The request names the
+ * token of this computer. Without one the server would forget every computer of the account with
+ * this system, and the others would stop getting notifications as well.
+ */
 export const deleteNotificationsToken = async () => {
   // A pending retry would register the device again for the account that signs out
   cancelRetry()
   retryCount = 0
   store.delete("notifications-token-sent")
+  const token = store.get("notifications-credentials")?.fcm?.token
+  if (!token) return
   await apiClient.messaging.deleteToken({
     channel: notificationChannel,
+    token,
   })
 }

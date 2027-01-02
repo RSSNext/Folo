@@ -770,6 +770,7 @@
   "profile.current_password.placeholder": "現在のパスワードを入力",
   "profile.delete_account.confirm_description": "アカウントを削除してもよろしいですか？\nこの操作は元に戻せず、反映まで最大 2 日かかる場合があります。",
   "profile.delete_account.confirm_title": "アカウントを削除",
+  "profile.delete_account.failed": "アカウントは削除されませんでした",
   "profile.delete_account.label": "アカウントを削除",
   "profile.edit_email": "メールを編集",
   "profile.edit_profile": "プロフィールを編集",

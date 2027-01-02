@@ -230,3 +230,27 @@ describe("ensureNotificationsTokenSent", () => {
     expect(createTokenMock).not.toHaveBeenCalled()
   })
 })
+
+describe("deleteNotificationsToken", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    storeData.clear()
+  })
+
+  it("names the token of this computer, so that the others keep theirs", async () => {
+    storeData.set("notifications-credentials", credentials)
+
+    await deleteNotificationsToken()
+
+    expect(apiClient.messaging.deleteToken).toHaveBeenCalledWith({
+      channel: "macos",
+      token: credentials.fcm.token,
+    })
+  })
+
+  it("asks for nothing when this computer has no token", async () => {
+    await deleteNotificationsToken()
+
+    expect(apiClient.messaging.deleteToken).not.toHaveBeenCalled()
+  })
+})

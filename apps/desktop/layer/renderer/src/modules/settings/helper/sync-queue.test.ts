@@ -237,6 +237,8 @@ describe("desktop spotlight setting sync", () => {
   })
 
   test("a logged tab does not override a local change that is still waiting to be sent", async () => {
+    // What is enqueued is sent a second later, which would be in the middle of another test
+    vi.useFakeTimers()
     const handler = getSyncModelHandler("setting")!
     setGeneralSetting("actionLanguage", "ja")
     settingSyncQueue.enqueue("general", { actionLanguage: "ja" })

@@ -7,7 +7,7 @@ import { app, BrowserWindow, clipboard, dialog, session, shell } from "electron"
 import { getIpcContext, IpcMethod, IpcService } from "electron-ipc-decorator"
 import path from "pathe"
 
-import { START_IN_TRAY_ARGS } from "~/constants/app"
+import { BUILT_IN_RENDER_ENTRY_DIR, START_IN_TRAY_ARGS } from "~/constants/app"
 import { isMacOS } from "~/env"
 import { filePathToAppUrl } from "~/helper"
 import { getCacheDir, getCacheSize } from "~/lib/cleaner"
@@ -76,11 +76,10 @@ export class AppService extends IpcService {
 
   @IpcMethod()
   rendererUpdateReload(): void {
-    const __dirname = fileURLToPath(new URL(".", import.meta.url))
     const allWindows = BrowserWindow.getAllWindows()
     const dynamicRenderEntry = loadDynamicRenderEntry()
 
-    const appLoadEntry = dynamicRenderEntry || path.resolve(__dirname, "../renderer/index.html")
+    const appLoadEntry = dynamicRenderEntry || path.resolve(BUILT_IN_RENDER_ENTRY_DIR, "index.html")
     logger.info("appLoadEntry", appLoadEntry)
     const mainWindow = WindowManager.getMainWindow()
 

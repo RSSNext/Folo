@@ -17,6 +17,7 @@ import { useIsInParagraphContext } from "~/components/ui/markdown/renderers/ctx"
 import { createHeadingRenderer } from "~/components/ui/markdown/renderers/Heading"
 import { MarkdownInlineImage } from "~/components/ui/markdown/renderers/InlineImage"
 import { Media } from "~/components/ui/media/Media"
+import { toSafeEmbedUrl } from "~/lib/safe-embed-url"
 
 const youtubeEmbedRegex = /^https:\/\/(?:www\.)?(?:youtube\.com|youtube-nocookie\.com)\/embed\//
 
@@ -248,11 +249,10 @@ export const parseHtml = (
 const Iframe: Components["iframe"] = ({ node, ...props }) => {
   const { width, height, src: originalSrc, referrerPolicy, ...rest } = props
   const autoPlayVideo = useGeneralSettingKey("autoPlayVideo")
+  const embedUrl = toSafeEmbedUrl(originalSrc)
+  if (!embedUrl) return null
   // Embedded players such as Bilibili's start on their own unless their src says otherwise
-  const src =
-    !autoPlayVideo && typeof originalSrc === "string"
-      ? disableEmbedAutoPlay(originalSrc)
-      : originalSrc
+  const src = autoPlayVideo ? embedUrl : disableEmbedAutoPlay(embedUrl)
 
   // Apply security sandbox attributes and responsive styling
   return createElement("iframe", {
