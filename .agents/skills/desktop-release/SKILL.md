@@ -214,7 +214,7 @@ Use a merge commit: the repository's default merge message puts the PR title in 
 
 ### C3. Get the Windows installer signed (SignPath)
 
-The release run's Windows job submits the installer to SignPath (organization `8c651516-fdaf-40a1-9fea-001dffde850e`, project `Folo`, signing policy `release-signing`, artifact configuration `github`). The request waits for manual approval, and the step gives up after about ten minutes. Because of `continue-on-error`, the step and the job still report success and the unsigned installer ships. That is how 1.12.0 and 1.14.0 went out unsigned; the step status never tells you whether signing happened.
+The release run's Windows job submits the installer to SignPath (organization `8c651516-fdaf-40a1-9fea-001dffde850e`, project `Folo`, signing policy `release-signing`, artifact configuration `github`). The Windows Arm64 job sends a second request for its own installer. Each request waits for manual approval, and the step gives up after about ten minutes. Because of `continue-on-error`, the step and the job still report success and the unsigned installer ships. That is how 1.12.0 and 1.14.0 went out unsigned; the step status never tells you whether signing happened.
 
 1. Sign in to `https://app.signpath.io` in Chrome early, so you are ready when the request arrives (Okta sign-in at `login.signpath.io`; 1Password per `references/browser-and-credentials.md`).
 2. Wait in the background for the signing step to start:
@@ -231,6 +231,7 @@ The release run's Windows job submits the installer to SignPath (organization `8
    gh run view <release-run> --job "$JOB" --log | grep -iE 'signing request status is|timed out|not completed' | tail -3
    ```
    The last line must say `Completed`. C4 checks the signature on the published file.
+5. Do steps 2 to 4 for the job `release (windows-11-arm)` too.
 
 If it timed out anyway, the unsigned installer is already out: `publish-release` attaches it to the prerelease and the OTA worker, which only skips drafts, starts offering it to direct installs within about five minutes. Tell the user right away. The fix is `gh run rerun --job "$JOB"` (the job's `databaseId`), which reruns the Windows job and the dependent `publish-release` (the release becomes a prerelease again and its assets are replaced), followed by a timely approval and the C4 checks. Whether to turn the release into a draft meanwhile, which stops the distribution, is the user's call.
 
@@ -243,7 +244,7 @@ gh release view "desktop/v$VERSION" --json isDraft,isPrerelease,assets \
   --jq '{isDraft, isPrerelease, assets: [.assets[].name]}'
 ```
 
-Expected assets: `Folo-<version>-linux-x64.AppImage`, `Folo-<version>-linux-x64.deb`, `Folo-<version>-macos-arm64.dmg` and `.zip`, `Folo-<version>-macos-x64.dmg` and `.zip`, `Folo-<version>-windows-x64.exe`, `latest.yml`, `latest-mac.yml`, `latest-linux.yml`, `manifest.yml`, `ota-release.json`, `render-asset.tar.gz`, plus `dist.tar.zst` in `ota` mode.
+Expected assets: `Folo-<version>-linux-x64.AppImage`, `Folo-<version>-linux-x64.deb`, `Folo-<version>-macos-arm64.dmg` and `.zip`, `Folo-<version>-macos-x64.dmg` and `.zip`, `Folo-<version>-windows-x64.exe`, `Folo-<version>-windows-arm64.exe`, `latest.yml`, `latest-arm64.yml`, `latest-mac.yml`, `latest-linux.yml`, `manifest.yml`, `ota-release.json`, `render-asset.tar.gz`, plus `dist.tar.zst` in `ota` mode.
 
 Download into `$SCRATCH/release` (`gh release download "desktop/v$VERSION" -p <pattern> -D "$SCRATCH/release"`) and check:
 

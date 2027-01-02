@@ -405,7 +405,13 @@ const config: ForgeConfig = {
       yml.releaseDate = new Date().toISOString()
 
       if (makeResults[0]?.platform && ymlMapsMap[makeResults[0].platform] && basePath) {
-        const ymlPath = path.join(basePath, ymlMapsMap[makeResults[0].platform])
+        // Both Windows builds go to one release, so the Arm64 file must not replace latest.yml
+        const isWindowsArm64 =
+          makeResults[0].platform === "win32" && makeResults[0].arch === "arm64"
+        const ymlPath = path.join(
+          basePath,
+          isWindowsArm64 ? "latest-arm64.yml" : ymlMapsMap[makeResults[0].platform],
+        )
 
         const ymlStr = yaml.dump(yml, {
           lineWidth: -1,

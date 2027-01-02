@@ -45,7 +45,13 @@ const CONTENT_TYPES = new Map([
   [".woff2", "font/woff2"],
   [".xml", "application/xml"],
 ])
-const DESKTOP_MANIFEST_FILE_NAMES = new Set(["latest.yml", "latest-mac.yml", "latest-linux.yml"])
+const WINDOWS_ARM64_MANIFEST_FILE_NAME = "latest-arm64.yml"
+const DESKTOP_MANIFEST_FILE_NAMES = new Set([
+  "latest.yml",
+  WINDOWS_ARM64_MANIFEST_FILE_NAME,
+  "latest-mac.yml",
+  "latest-linux.yml",
+])
 
 /**
  * @typedef {{
@@ -663,7 +669,13 @@ async function collectDesktopPlatformEntries(input) {
   /** @type {Record<string, any>} */
   const result = {}
 
-  for (const manifestPath of walkFiles(input.makeDir)) {
+  // Older x64 apps install the first .exe in the list, so the Windows Arm64 one must come last
+  const isWindowsArm64 = (path) => path.endsWith(`/${WINDOWS_ARM64_MANIFEST_FILE_NAME}`)
+  const manifestPaths = walkFiles(input.makeDir).sort(
+    (a, b) => Number(isWindowsArm64(a)) - Number(isWindowsArm64(b)),
+  )
+
+  for (const manifestPath of manifestPaths) {
     const fileName = manifestPath.split("/").at(-1)
     if (!fileName || !DESKTOP_MANIFEST_FILE_NAMES.has(fileName)) {
       continue

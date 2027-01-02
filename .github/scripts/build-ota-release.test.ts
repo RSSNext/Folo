@@ -545,7 +545,7 @@ releaseDate: 2026-04-11T10:00:00.000Z
         },
         {
           relativeDir: join("out", "make", "squirrel.windows", "arm64"),
-          manifestName: "latest.yml",
+          manifestName: "latest-arm64.yml",
           contents: `
 version: 1.5.1
 files:
@@ -564,7 +564,11 @@ releaseDate: 2026-04-11T11:00:00.000Z
       repo: "Folo",
     })
 
-    expect(result.otaMetadata.desktop.app.platforms.windows.files).toHaveLength(2)
+    // x64 first: older x64 apps install the first .exe in the list
+    expect(
+      result.otaMetadata.desktop.app.platforms.windows.files.map((file) => file.filename),
+    ).toEqual(["Folo-1.5.1-windows-x64.exe", "Folo-1.5.1-windows-arm64.exe"])
+    expect(result.otaMetadata.desktop.app.platforms.windows.manifest.name).toBe("latest.yml")
     expect(result.otaMetadata.desktop.app.platforms.windows.releaseDate).toBe(
       "2026-04-11T11:00:00.000Z",
     )

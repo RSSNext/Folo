@@ -29,7 +29,8 @@ allowBuilds:
   "@firebase/util": true
   "@tsslint/core": true
   "@tsslint/compat-eslint": true
-  bufferutil: true
+  # Comes with native files for x64 and macOS; ws works without it, so don't compile it elsewhere
+  bufferutil: false
   core-js: true
   dtrace-provider: true
   electron: true
