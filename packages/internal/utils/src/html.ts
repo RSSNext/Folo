@@ -374,7 +374,16 @@ const trimUrlTrailingPunctuation = (url: string) => {
 }
 
 function rehypeUrlToAnchor(tree: CompatibleVisitParentsTree) {
-  const tagsShouldNotBeWrapped = new Set(["a", "pre", "code"])
+  const tagsShouldNotBeWrapped = new Set([
+    "a",
+    "pre",
+    "code",
+    "style",
+    "title",
+    "script",
+    "textarea",
+    "noscript",
+  ])
   // https://chatgpt.com/share/37e0ceec-5c9e-4086-b9d6-5afc1af13bb0
   visitParents(tree, "text", (node, ancestors) => {
     const textNode = node as Text
