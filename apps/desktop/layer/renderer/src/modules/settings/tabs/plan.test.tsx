@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   upgrade: vi.fn(),
   role: "free" as string,
   yearlySwitch: null as { plan: string; periodEnd: string | null } | null,
+  trialWithoutPaymentMethod: null as { plan: string; interval: string; endsAt: string } | null,
 }))
 
 const plan = (name: string, role: string, tier: number, month: number, year: number) => ({
@@ -47,7 +48,7 @@ vi.mock("@follow/tracker", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
-      options?.total ? `${key} ${options.total}` : key,
+      [key, options?.total, options?.price].filter(Boolean).join(" "),
   }),
 }))
 vi.mock("~/atoms/server-configs", () => ({
@@ -67,10 +68,12 @@ vi.mock("~/lib/api-client", () => ({
 vi.mock("~/lib/auth", () => ({ subscription: { upgrade: mocks.upgrade } }))
 vi.mock("~/modules/settings/modal/use-setting-modal-hack", () => ({ showSettings: vi.fn() }))
 vi.mock("~/queries/billing", () => ({
+  billingStatusQueryKey: ["billingStatus"],
   useBillingStatus: () => ({
     data: {
       trialEligible: true,
       trialDays: 7,
+      trialWithoutPaymentMethod: mocks.trialWithoutPaymentMethod,
       unpaidRenewal: null,
       yearlySwitch: mocks.yearlySwitch,
     },
@@ -93,6 +96,7 @@ describe("the plan page", () => {
     sessionStorage.clear()
     mocks.role = UserRole.Free
     mocks.yearlySwitch = null
+    mocks.trialWithoutPaymentMethod = null
     mocks.upgrade.mockReset().mockResolvedValue({ data: {} })
   })
 
@@ -103,13 +107,13 @@ describe("the plan page", () => {
     host = null
   })
 
-  const open = async () => {
+  const open = async (client = new QueryClient()) => {
     host = document.createElement("div")
     document.body.append(host)
     root = createRoot(host)
     await act(async () => {
       root!.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={client}>
           <SettingPlan />
         </QueryClientProvider>,
       )
@@ -193,5 +197,48 @@ describe("the plan page", () => {
         metadata: { source: "yearly_switch" },
       }),
     )
+  })
+
+  test("leads who is on a trial without a payment method to Stripe's page for one", async () => {
+    mocks.role = UserRole.Plus
+    mocks.trialWithoutPaymentMethod = {
+      plan: "plus",
+      interval: "month",
+      endsAt: "2027-01-09T08:00:00.000Z",
+    }
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ code: 0, data: { url: "https://billing.stripe.test/flow" } }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {})
+    const client = new QueryClient()
+    const invalidate = vi.spyOn(client, "invalidateQueries")
+    try {
+      await open(client)
+      // What it costs after the trial, by the month as it was started, whatever the page shows
+      expect(host!.textContent).toContain("plan.trial_payment.price_month $9.99")
+
+      const button = [...host!.querySelectorAll("button")].find((item) =>
+        item.textContent?.includes("plan.trial_payment.cta"),
+      )
+      await act(async () => button!.click())
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://api.folo.is/billing/portal",
+        expect.objectContaining({ method: "POST" }),
+      )
+      expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string)).toEqual({
+        flow: "payment_method_update",
+        returnUrl: "https://app.folo.is/settings/plan",
+      })
+      expect(assign).toHaveBeenCalledWith("https://billing.stripe.test/flow")
+
+      // Back from the browser the page asks whether there is one now
+      invalidate.mockClear()
+      window.dispatchEvent(new Event("focus"))
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["billingStatus"] })
+    } finally {
+      vi.unstubAllGlobals()
+      assign.mockRestore()
+    }
   })
 })

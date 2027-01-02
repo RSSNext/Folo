@@ -19,7 +19,15 @@ import type { TFunction } from "i18next"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { LayoutChangeEvent } from "react-native"
-import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, View } from "react-native"
+import {
+  ActivityIndicator,
+  Animated,
+  AppState,
+  Easing,
+  Pressable,
+  StyleSheet,
+  View,
+} from "react-native"
 
 import { useIsPaymentEnabled, useServerConfigs } from "@/src/atoms/server-configs"
 import { DefaultHeaderBackButton } from "@/src/components/layouts/header/NavigationHeader"
@@ -34,6 +42,7 @@ import { authClient } from "@/src/lib/auth"
 import type { NavigationControllerView } from "@/src/lib/navigation/types"
 import { getMobileBillingProvider } from "@/src/lib/payment"
 import { proxyEnv } from "@/src/lib/proxy-env"
+import { queryClient } from "@/src/lib/query-client"
 import { toast } from "@/src/lib/toast"
 import { useAppleIAP } from "@/src/providers/AppleIAPProvider"
 import type { GooglePlayFreeTrial } from "@/src/providers/google-play-purchase"
@@ -44,7 +53,7 @@ import {
 import { useGooglePlayBilling } from "@/src/providers/GooglePlayBillingProvider"
 import { useColor } from "@/src/theme/colors"
 
-import { useBillingStatus } from "./billing-status"
+import { billingStatusQueryKey, useBillingStatus } from "./billing-status"
 import { checkoutMemory } from "./checkout-memory"
 import type { SubscriptionManagement, SubscriptionSource } from "./plan-billing"
 import { canChangeSubscriptionHere, getSubscriptionManagement } from "./plan-billing"
@@ -132,6 +141,9 @@ type ActiveSubscription = {
   trialEnd: string | null
   canManage: boolean
 }
+
+/** A page of Stripe's customer portal to open at once; older servers open its first page */
+type BillingPortalFlow = "payment_method_update"
 
 type BillingPortalResponse = {
   code: number
@@ -550,20 +562,23 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
     return Math.round(total / paidPlans.length)
   }, [sortedPlans])
 
-  const openStripeBillingPortal = useCallback(async () => {
-    const data = await followClient.request<BillingPortalResponse>("/billing/portal", {
-      method: "POST",
-      body: { returnUrl: proxyEnv.WEB_URL },
-    })
-    if (data.code !== 0 || !data.data?.url) {
-      throw new Error(data.message || t("subscription.actions.manage_error"))
-    }
+  const openStripeBillingPortal = useCallback(
+    async (flow?: BillingPortalFlow) => {
+      const data = await followClient.request<BillingPortalResponse>("/billing/portal", {
+        method: "POST",
+        body: { returnUrl: flow ? `${proxyEnv.WEB_URL}/settings/plan` : proxyEnv.WEB_URL, flow },
+      })
+      if (data.code !== 0 || !data.data?.url) {
+        throw new Error(data.message || t("subscription.actions.manage_error"))
+      }
 
-    await openURL(data.data.url)
-  }, [t])
+      await openURL(data.data.url)
+    },
+    [t],
+  )
 
-  const billingPortalMutation = useMutation({
-    mutationFn: openStripeBillingPortal,
+  const billingPortalMutation = useMutation<void, Error, { flow?: BillingPortalFlow }>({
+    mutationFn: ({ flow }) => openStripeBillingPortal(flow),
     onError: () => {
       toast.error(t("subscription.actions.manage_error"))
     },
@@ -666,7 +681,7 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
       return
     }
 
-    billingPortalMutation.mutate()
+    billingPortalMutation.mutate({})
   }, [activeSubscription, billingPortalMutation, googlePlay, t])
 
   const canChangeSubscription = canChangeSubscriptionHere(
@@ -738,7 +753,19 @@ export const PlanScreen: NavigationControllerView<{ selection?: PlanSelection }>
           </Text>
         </View>
 
-        {/* Paying a Stripe invoice is for installs that sell through Stripe */}
+        {/* Paying through Stripe is for installs that sell through Stripe */}
+        {billingStatus?.trialWithoutPaymentMethod && billingProvider === "stripe" ? (
+          <TrialPaymentCard
+            trial={billingStatus.trialWithoutPaymentMethod}
+            plan={sortedPlans.find(
+              (plan) => plan.planID === billingStatus.trialWithoutPaymentMethod?.plan,
+            )}
+            isProcessing={billingPortalMutation.isPending}
+            onAddPaymentMethod={() =>
+              billingPortalMutation.mutate({ flow: "payment_method_update" })
+            }
+          />
+        ) : null}
         {billingStatus?.unpaidRenewal && billingProvider === "stripe" ? (
           <UnpaidRenewalCard renewal={billingStatus.unpaidRenewal} />
         ) : null}
@@ -1436,6 +1463,110 @@ const formatMoney = (amount: number, currency: string) => {
   }
 }
 
+/** A card above the plans: what happened to a plan or is about to, and the button to act on it */
+const PlanNoticeCard = ({
+  title,
+  description,
+  action,
+  onPress,
+  isProcessing = false,
+  isQuiet = false,
+}: {
+  title: string
+  description: string
+  action: string
+  onPress: () => void
+  isProcessing?: boolean
+  /** An offer, rather than something the plan ends without */
+  isQuiet?: boolean
+}) => (
+  <View className="gap-3 rounded-3xl bg-secondary-system-grouped-background p-5">
+    <Text className="text-base font-semibold text-label">{title}</Text>
+    <Text className="text-sm leading-relaxed text-secondary-label">{description}</Text>
+    <Pressable
+      accessibilityRole="button"
+      disabled={isProcessing}
+      onPress={onPress}
+      className={cn(
+        "h-11 items-center justify-center rounded-full disabled:opacity-60",
+        isQuiet ? "border border-opaque-separator/60" : "bg-accent",
+      )}
+    >
+      {isProcessing ? (
+        <ActivityIndicator color={isQuiet ? undefined : "white"} />
+      ) : (
+        <Text
+          className={cn(
+            "text-base",
+            isQuiet ? "font-medium text-label" : "font-semibold text-white",
+          )}
+        >
+          {action}
+        </Text>
+      )}
+    </Pressable>
+  </View>
+)
+
+/** A trial that started without a payment method and ends the plan unless one is added */
+const TrialPaymentCard = ({
+  trial,
+  plan,
+  isProcessing,
+  onAddPaymentMethod,
+}: {
+  trial: NonNullable<BillingStatus["trialWithoutPaymentMethod"]>
+  plan: PaymentPlan | undefined
+  isProcessing: boolean
+  onAddPaymentMethod: () => void
+}) => {
+  const { t } = useTranslation("settings")
+
+  // The payment method is added in the browser, so look again whenever the reader comes back
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") {
+        void queryClient.invalidateQueries({ queryKey: billingStatusQueryKey })
+      }
+    })
+    return () => subscription.remove()
+  }, [])
+
+  if (!plan) return null
+
+  const price =
+    trial.interval === "year"
+      ? t("plan.trial_payment.price_year", {
+          price: formatCurrency(plan.priceInDollarsAnnual ?? 0),
+        })
+      : t("plan.trial_payment.price_month", { price: formatCurrency(plan.priceInDollars ?? 0) })
+  return (
+    <PlanNoticeCard
+      title={t("plan.trial_payment.title", { plan: plan.name })}
+      description={t("plan.trial_payment.description", {
+        plan: plan.name,
+        price,
+        date: new Date(trial.endsAt).toLocaleDateString(undefined, {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+        }),
+      })}
+      action={t("plan.trial_payment.cta")}
+      isProcessing={isProcessing}
+      onPress={() => {
+        tracker.upgradeClick({
+          source: "trial_payment",
+          plan: trial.plan,
+          interval: trial.interval,
+          trial: true,
+        })
+        onAddPaymentMethod()
+      }}
+    />
+  )
+}
+
 /** A plan Stripe ended over an unpaid renewal (often an Alipay trial), with its invoice to pay */
 const UnpaidRenewalCard = ({
   renewal,
@@ -1447,34 +1578,23 @@ const UnpaidRenewalCard = ({
   const amount = formatMoney(renewal.amount, renewal.currency)
 
   return (
-    <View className="gap-3 rounded-3xl bg-secondary-system-grouped-background p-5">
-      <Text className="text-base font-semibold text-label">
-        {t("plan.unpaid_renewal.title", { plan: planName })}
-      </Text>
-      <Text className="text-sm leading-relaxed text-secondary-label">
-        {t("plan.unpaid_renewal.description", {
-          date: dayjs(renewal.endedAt).format("MMMM D, YYYY"),
-          amount,
-        })}
-      </Text>
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => {
-          tracker.checkoutStart({
-            source: "unpaid_renewal",
-            plan: renewal.plan,
-            interval: "month",
-            store: "stripe",
-          })
-          void openURL(renewal.url)
-        }}
-        className="h-11 items-center justify-center rounded-full bg-accent"
-      >
-        <Text className="text-base font-semibold text-white">
-          {t("plan.unpaid_renewal.cta", { amount })}
-        </Text>
-      </Pressable>
-    </View>
+    <PlanNoticeCard
+      title={t("plan.unpaid_renewal.title", { plan: planName })}
+      description={t("plan.unpaid_renewal.description", {
+        date: dayjs(renewal.endedAt).format("MMMM D, YYYY"),
+        amount,
+      })}
+      action={t("plan.unpaid_renewal.cta", { amount })}
+      onPress={() => {
+        tracker.checkoutStart({
+          source: "unpaid_renewal",
+          plan: renewal.plan,
+          interval: "month",
+          store: "stripe",
+        })
+        void openURL(renewal.url)
+      }}
+    />
   )
 }
 
@@ -1496,25 +1616,13 @@ const YearlySwitchCard = ({
   )
 
   return (
-    <View className="gap-3 rounded-3xl bg-secondary-system-grouped-background p-5">
-      <Text className="text-base font-semibold text-label">
-        {t("plan.yearly_switch.title", { value: savings })}
-      </Text>
-      <Text className="text-sm leading-relaxed text-secondary-label">
-        {t("plan.yearly_switch.description", { plan: plan.name })}
-      </Text>
-      <Pressable
-        accessibilityRole="button"
-        disabled={isProcessing}
-        onPress={onSwitch}
-        className="h-11 items-center justify-center rounded-full border border-opaque-separator/60 disabled:opacity-60"
-      >
-        {isProcessing ? (
-          <ActivityIndicator />
-        ) : (
-          <Text className="text-base font-medium text-label">{t("plan.yearly_switch.cta")}</Text>
-        )}
-      </Pressable>
-    </View>
+    <PlanNoticeCard
+      title={t("plan.yearly_switch.title", { value: savings })}
+      description={t("plan.yearly_switch.description", { plan: plan.name })}
+      action={t("plan.yearly_switch.cta")}
+      isProcessing={isProcessing}
+      isQuiet
+      onPress={onSwitch}
+    />
   )
 }

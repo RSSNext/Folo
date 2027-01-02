@@ -198,6 +198,11 @@ export interface BillingStatus {
   /** A Stripe checkout starts with the free trial: the account never had one */
   trialEligible: boolean
   trialDays: number | null
+  /**
+   * A running Stripe trial that started without a payment method and still has none, so the plan
+   * ends with it. Older servers leave it out.
+   */
+  trialWithoutPaymentMethod?: { plan: string; interval: BillingInterval; endsAt: string } | null
   /** A plan Stripe ended over an unpaid renewal, whose open invoice can still be paid once */
   unpaidRenewal: {
     plan: string

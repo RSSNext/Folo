@@ -19,8 +19,9 @@ import type {
 import { getInitialInterval } from "@follow/utils/upgrade"
 import { cn } from "@follow/utils/utils"
 import NumberFlow from "@number-flow/react"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { TFunction } from "i18next"
+import type { ReactNode } from "react"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
@@ -32,7 +33,7 @@ import { followClient } from "~/lib/api-client"
 import { subscription } from "~/lib/auth"
 import { checkoutMemory } from "~/modules/plan-upgrade/checkout-memory"
 import { takePendingPlanSelection } from "~/modules/plan-upgrade/plan-selection"
-import { useBillingStatus } from "~/queries/billing"
+import { billingStatusQueryKey, useBillingStatus } from "~/queries/billing"
 
 const APPLE_SUBSCRIPTION_MANAGEMENT_URL = "https://apps.apple.com/account/subscriptions"
 const GOOGLE_PLAY_SUBSCRIPTION_MANAGEMENT_URL =
@@ -109,15 +110,23 @@ const formatFeatureValue = (
   return value
 }
 
-const openStripeBillingPortal = async () => {
-  const returnUrl = IN_ELECTRON ? env.VITE_WEB_URL : window.location.href
+/** A page of Stripe's customer portal to open at once; older servers open its first page */
+type BillingPortalFlow = "payment_method_update"
+
+const openStripeBillingPortal = async (flow?: BillingPortalFlow) => {
+  // A payment method is asked for on the plan page, which shows then that it is there
+  const returnUrl = flow
+    ? `${env.VITE_WEB_URL}/settings/plan`
+    : IN_ELECTRON
+      ? env.VITE_WEB_URL
+      : window.location.href
   const res = await fetch(`${env.VITE_API_URL}/billing/portal`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
     credentials: "include",
-    body: JSON.stringify({ returnUrl }),
+    body: JSON.stringify({ returnUrl, flow }),
   })
   const data = (await res.json()) as BillingPortalResponse
   if (!res.ok || data.code !== 0 || !data.data?.url) {
@@ -209,9 +218,9 @@ const useActiveSubscription = () => {
   })
 }
 
-const useBillingPortal = () => {
+const useBillingPortal = (flow?: BillingPortalFlow) => {
   return useMutation({
-    mutationFn: openStripeBillingPortal,
+    mutationFn: () => openStripeBillingPortal(flow),
     onError: (error) => {
       toast.error(error.message)
     },
@@ -263,6 +272,9 @@ export function SettingPlan() {
 
   return (
     <section className="mt-4 space-y-8">
+      {billingStatus?.trialWithoutPaymentMethod && (
+        <TrialPaymentNotice trial={billingStatus.trialWithoutPaymentMethod} plans={plans} />
+      )}
       {billingStatus?.unpaidRenewal && (
         <UnpaidRenewalNotice renewal={billingStatus.unpaidRenewal} />
       )}
@@ -345,6 +357,95 @@ const formatMoney = (amount: number, currency: string) => {
   }
 }
 
+/** A box above the plans: what happened to a plan or is about to, and the button to act on it */
+const PlanPageNotice = ({
+  className,
+  title,
+  description,
+  action,
+}: {
+  className: string
+  title: string
+  description: string
+  action: ReactNode
+}) => (
+  <div className="@container">
+    <div
+      className={cn(
+        "flex flex-col gap-3 rounded-xl border p-4 @md:flex-row @md:items-center",
+        className,
+      )}
+    >
+      <div className="flex-1 space-y-1">
+        <p className="text-sm font-semibold text-text">{title}</p>
+        <p className="text-xs leading-relaxed text-text-secondary">{description}</p>
+      </div>
+      {action}
+    </div>
+  </div>
+)
+
+/** A trial that started without a payment method and ends the plan unless one is added */
+const TrialPaymentNotice = ({
+  trial,
+  plans,
+}: {
+  trial: NonNullable<BillingStatus["trialWithoutPaymentMethod"]>
+  plans: PaymentPlan[]
+}) => {
+  const { t } = useTranslation("settings")
+  const queryClient = useQueryClient()
+  const addPaymentMethod = useBillingPortal("payment_method_update")
+  const plan = plans.find((item) => item.planID === trial.plan)
+
+  // The payment method is added in the browser, so look again whenever the reader comes back
+  useEffect(() => {
+    const refresh = () => {
+      void queryClient.invalidateQueries({ queryKey: billingStatusQueryKey })
+    }
+    window.addEventListener("focus", refresh)
+    return () => window.removeEventListener("focus", refresh)
+  }, [queryClient])
+
+  if (!plan) return null
+
+  const price =
+    trial.interval === "year"
+      ? t("plan.trial_payment.price_year", { price: formatPlanPrice(plan.priceInDollarsAnnual) })
+      : t("plan.trial_payment.price_month", { price: formatPlanPrice(plan.priceInDollars) })
+  return (
+    <PlanPageNotice
+      className="border-blue/30 bg-blue/5"
+      title={t("plan.trial_payment.title", { plan: plan.name })}
+      description={t("plan.trial_payment.description", {
+        plan: plan.name,
+        price,
+        date: new Date(trial.endsAt).toLocaleDateString(undefined, {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+        }),
+      })}
+      action={
+        <Button
+          isLoading={addPaymentMethod.isPending}
+          onClick={() => {
+            tracker.upgradeClick({
+              source: "trial_payment",
+              plan: trial.plan,
+              interval: trial.interval,
+              trial: true,
+            })
+            addPaymentMethod.mutate()
+          }}
+        >
+          {t("plan.trial_payment.cta")}
+        </Button>
+      }
+    />
+  )
+}
+
 /** A plan Stripe ended over an unpaid renewal (often an Alipay trial), with its invoice to pay */
 const UnpaidRenewalNotice = ({
   renewal,
@@ -356,32 +457,29 @@ const UnpaidRenewalNotice = ({
   const amount = formatMoney(renewal.amount, renewal.currency)
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-orange/30 bg-orange/5 p-4 @md:flex-row @md:items-center">
-      <div className="flex-1 space-y-1">
-        <p className="text-sm font-semibold text-text">
-          {t("plan.unpaid_renewal.title", { plan: planName })}
-        </p>
-        <p className="text-xs leading-relaxed text-text-secondary">
-          {t("plan.unpaid_renewal.description", {
-            date: new Date(renewal.endedAt).toLocaleDateString(),
-            amount,
-          })}
-        </p>
-      </div>
-      <Button
-        onClick={() => {
-          tracker.checkoutStart({
-            source: "unpaid_renewal",
-            plan: renewal.plan,
-            interval: "month",
-            store: "stripe",
-          })
-          window.open(renewal.url, "_blank")
-        }}
-      >
-        {t("plan.unpaid_renewal.cta", { amount })}
-      </Button>
-    </div>
+    <PlanPageNotice
+      className="border-orange/30 bg-orange/5"
+      title={t("plan.unpaid_renewal.title", { plan: planName })}
+      description={t("plan.unpaid_renewal.description", {
+        date: new Date(renewal.endedAt).toLocaleDateString(),
+        amount,
+      })}
+      action={
+        <Button
+          onClick={() => {
+            tracker.checkoutStart({
+              source: "unpaid_renewal",
+              plan: renewal.plan,
+              interval: "month",
+              store: "stripe",
+            })
+            window.open(renewal.url, "_blank")
+          }}
+        >
+          {t("plan.unpaid_renewal.cta", { amount })}
+        </Button>
+      }
+    />
   )
 }
 
@@ -413,23 +511,20 @@ const YearlySwitchNotice = ({
   if (!plan) return null
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-green/30 bg-green/5 p-4 @md:flex-row @md:items-center">
-      <div className="flex-1 space-y-1">
-        <p className="text-sm font-semibold text-text">
-          {t("plan.yearly_switch.title", { value: planSavings })}
-        </p>
-        <p className="text-xs leading-relaxed text-text-secondary">
-          {t("plan.yearly_switch.description", { plan: plan.name })}
-        </p>
-      </div>
-      <Button
-        variant="outline"
-        isLoading={switchMutation.isPending}
-        onClick={() => switchMutation.mutate()}
-      >
-        {t("plan.yearly_switch.cta")}
-      </Button>
-    </div>
+    <PlanPageNotice
+      className="border-green/30 bg-green/5"
+      title={t("plan.yearly_switch.title", { value: planSavings })}
+      description={t("plan.yearly_switch.description", { plan: plan.name })}
+      action={
+        <Button
+          variant="outline"
+          isLoading={switchMutation.isPending}
+          onClick={() => switchMutation.mutate()}
+        >
+          {t("plan.yearly_switch.cta")}
+        </Button>
+      }
+    />
   )
 }
 
