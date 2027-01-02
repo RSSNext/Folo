@@ -3,6 +3,9 @@ import type { Metadata } from 'next/types'
 import { MarkdownContent } from '~/components/ui/markdown'
 import { getMarkdownContent } from '~/components/ui/markdown/get-markdown-content'
 import { siteInfo } from '~/constants/site'
+import { generateLocaleParams } from '~/i18n/routing'
+
+export const generateStaticParams = generateLocaleParams
 
 export const metadata: Metadata = {
   title: 'Terms of Service',

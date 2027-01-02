@@ -1,6 +1,8 @@
 import { getBackgroundGradient } from "@follow/utils/color"
 import * as React from "react"
 
+import { fetchImage } from "../../lib/og/fetch-image"
+
 export const OGCanvas = ({ children, seed }: { children: React.ReactNode; seed: string }) => {
   const [bgAccent, bgAccentLight] = getBackgroundGradient(seed)
 
@@ -166,8 +168,8 @@ export async function getImageBase64(image: string | null | undefined) {
 
   try {
     const url = new URL(image)
-    const res = await fetch(image, {
-      signal: AbortSignal.timeout(5000),
+    const res = await fetchImage(image, {
+      timeout: 5000,
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",

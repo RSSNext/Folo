@@ -60,7 +60,6 @@ interface RenderGlobalContext {
   goToList: ({ id, view }: { id: string; view?: number }) => void
 
   // user data
-  clearIfLoginOtherAccount: (newUserId: string) => void
   applyOneTimeToken: (token: string) => void
 
   /// Utils

@@ -1,0 +1,12 @@
+# The names hold a hash, so a copy never goes stale. But a rule holds for answers of 404 as well, such as
+# one in the seconds in which a new version reaches every machine, and those must not stay for a year.
+/_next/static/*
+  Cache-Control: public, max-age=600, stale-while-revalidate=31536000
+/apple-app-site-association
+  Content-Type: application/json
+  Cache-Control: public, max-age=300
+/.well-known/apple-app-site-association
+  Content-Type: application/json
+  Cache-Control: public, max-age=300
+/discover-sources
+  Cache-Control: public, max-age=600

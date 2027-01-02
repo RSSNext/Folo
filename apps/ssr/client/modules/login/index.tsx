@@ -4,7 +4,7 @@ import {
   getLastUsedLoginMethod,
   loginHandler,
   oneTimeToken,
-  signIn,
+  signInWithProvider,
   signOut,
   twoFactor,
 } from "@client/lib/auth"
@@ -27,6 +27,7 @@ import { Input } from "@follow/components/ui/input/index.js"
 import { LoadingCircle } from "@follow/components/ui/loading/index.jsx"
 import { useIsDark } from "@follow/hooks"
 import { DEEPLINK_SCHEME } from "@follow/shared/constants"
+import { useSocialSignInProvider } from "@follow/shared/social-sign-in"
 import {
   AUTH_SIGN_IN_FAILED_MESSAGE_KEY,
   describeAuthError,
@@ -78,7 +79,7 @@ const parseTokenFromDeepLinkPath = (path: string): string | null => {
 export function Login() {
   const { status, refetch } = useSession()
 
-  const [redirecting, setRedirecting] = useState(false)
+  const signInProvider = useSocialSignInProvider()
 
   const { data: authProviders, isLoading } = useAuthProviders()
 
@@ -95,11 +96,7 @@ export function Login() {
   const startSocialLogin = useCallback(
     (providerName: string) => {
       if (cliCallbackUrl) {
-        void signIn.social({
-          provider: providerName as "google" | "github" | "apple",
-          callbackURL: window.location.href,
-          errorCallbackURL: window.location.href,
-        })
+        void signInWithProvider(providerName, window.location.href)
         return
       }
 
@@ -128,7 +125,6 @@ export function Login() {
   useEffect(() => {
     if (provider && !isCredentialProvider && status === "unauthenticated") {
       startSocialLogin(provider)
-      setRedirecting(true)
     }
   }, [isCredentialProvider, provider, startSocialLogin, status])
 
@@ -275,6 +271,7 @@ export function Login() {
                 {Object.entries(authProviders || []).map(([key, provider]) => (
                   <MotionButtonBase
                     key={key}
+                    disabled={!!signInProvider && key !== "credential"}
                     onClick={() => {
                       if (key === "credential") {
                         setIsEmail(true)
@@ -282,7 +279,7 @@ export function Login() {
                         startSocialLogin(key)
                       }
                     }}
-                    className="center relative w-full gap-2 rounded-xl border py-3 pl-5 font-semibold duration-200 hover:bg-material-medium"
+                    className="center relative w-full gap-2 rounded-xl border py-3 pl-5 font-semibold duration-200 hover:bg-material-medium disabled:opacity-60"
                   >
                     <img
                       className={cn(
@@ -340,7 +337,9 @@ export function Login() {
     callbackUrl,
     isDark,
     lastMethod,
+    signInProvider,
   ])
+  const redirecting = !!signInProvider && signInProvider === provider
   const Content = useMemo(() => {
     switch (true) {
       case redirecting: {

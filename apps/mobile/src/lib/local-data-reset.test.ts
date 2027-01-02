@@ -1,6 +1,12 @@
+import type { MeModel } from "@follow/store/user/store"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-import { applyScheduledLocalDataReset, scheduleLocalDataReset } from "./local-data-reset"
+import {
+  applyScheduledLocalDataReset,
+  forgetSignedInAfterReset,
+  getSignedInAfterReset,
+  scheduleLocalDataReset,
+} from "./local-data-reset"
 
 const mocks = vi.hoisted(() => ({
   storage: new Map<string, string>(),
@@ -90,5 +96,32 @@ describe("local data reset", () => {
     applyScheduledLocalDataReset()
 
     expect(mocks.files.has(databaseFile("follow.db"))).toBe(false)
+  })
+
+  describe("says who had it deleted by signing in to another account", () => {
+    const user = { id: "user-b", name: "B" } as MeModel
+
+    it("once it is deleted, until that is written down", () => {
+      scheduleLocalDataReset(user)
+      expect(getSignedInAfterReset()).toBeNull()
+
+      vi.spyOn(console, "error").mockImplementation(() => {})
+      mocks.failingDelete = databaseFile("follow.db")
+      applyScheduledLocalDataReset()
+      expect(getSignedInAfterReset()).toBeNull()
+
+      mocks.failingDelete = null
+      applyScheduledLocalDataReset()
+      expect(getSignedInAfterReset()).toEqual(user)
+      forgetSignedInAfterReset()
+      expect(getSignedInAfterReset()).toBeNull()
+    })
+
+    it("and nobody after another reset", () => {
+      scheduleLocalDataReset(user)
+      scheduleLocalDataReset()
+      applyScheduledLocalDataReset()
+      expect(getSignedInAfterReset()).toBeNull()
+    })
   })
 })

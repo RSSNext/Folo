@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import { removeAppSkeleton } from "~/lib/app"
 import { attachOpenInEditor } from "~/lib/dev"
 import { getNewIssueUrl } from "~/lib/issues"
+import { shouldReloadForStaleModule } from "~/lib/stale-module-reload"
 import { clearLocalPersistStoreData } from "~/store/utils/clear"
 
 import { PoweredByFooter } from "./PoweredByFooter"
@@ -43,15 +44,12 @@ export function ErrorElement() {
   }
 
   const reloadRef = useRef(false)
-  if (
-    message.startsWith("Failed to fetch dynamically imported module") &&
-    window.sessionStorage.getItem("reload") !== "1"
-  ) {
-    if (reloadRef.current) return null
-    toast.info(t("errors_page.web_app_updated"))
-    window.sessionStorage.setItem("reload", "1")
-    window.location.reload()
+  // Stay blank until the reload happens, also when this renders again before it
+  if (reloadRef.current) return null
+  if (shouldReloadForStaleModule(message)) {
     reloadRef.current = true
+    toast.info(t("errors_page.web_app_updated"))
+    window.location.reload()
     return null
   }
 

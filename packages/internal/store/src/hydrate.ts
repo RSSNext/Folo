@@ -13,6 +13,7 @@ import { summaryActions } from "./modules/summary/store"
 import { translationActions } from "./modules/translation/store"
 import { unreadActions } from "./modules/unread/store"
 import { whoami } from "./modules/user/getters"
+import type { MeModel } from "./modules/user/store"
 import { userActions } from "./modules/user/store"
 import { loadLocalDataOwner } from "./sync/account"
 import { syncEngine } from "./sync/sync-engine"
@@ -33,11 +34,16 @@ const hydrates: Hydratable[] = [
   actionActions,
 ]
 
-export const hydrateDatabaseToStore = async (options?: { migrateDatabase?: boolean }) => {
+export const hydrateDatabaseToStore = async (options?: {
+  migrateDatabase?: boolean
+  /** Who has signed in, if the data of the account before was deleted for that */
+  signedInAs?: MeModel | null
+}) => {
   if (options?.migrateDatabase) {
     await initializeDB()
     await migrateDB()
   }
+  if (options?.signedInAs) await userActions.claimEmptyDatabase(options.signedInAs)
   await Promise.all(hydrates.map((h) => h.hydrate()))
   // Before the outbox: its changes belong to this account and are only sent with its session.
   await loadLocalDataOwner(whoami()?.id)

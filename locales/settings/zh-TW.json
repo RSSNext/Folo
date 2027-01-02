@@ -725,6 +725,7 @@
   "profile.current_password.placeholder": "輸入目前密碼",
   "profile.delete_account.confirm_description": "確定要刪除你的帳號嗎？\n此操作無法復原，且最多可能需要兩天才會生效。",
   "profile.delete_account.confirm_title": "刪除帳號",
+  "profile.delete_account.failed": "帳號沒有被刪除",
   "profile.delete_account.label": "刪除帳號",
   "profile.edit_email": "編輯電子信箱",
   "profile.edit_profile": "編輯個人資料",

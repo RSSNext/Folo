@@ -1,4 +1,3 @@
-import type { FeedViewType } from "@follow/constants"
 import { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -12,17 +11,13 @@ export const useCategoryCreationModal = () => {
   const { present } = useModalStack()
   const { mutate: addFeedsToCategoryMutation } = useBatchUpdateSubscription()
   return useCallback(
-    (view: FeedViewType, feedIds: string[]) =>
+    (feedIds: string[]) =>
       present({
         title: t("sidebar.feed_column.context_menu.title"),
         content: () => (
           <CategoryCreationModalContent
             onSubmit={(category: string) => {
-              addFeedsToCategoryMutation({
-                feedIdList: feedIds,
-                category,
-                view: view!,
-              })
+              addFeedsToCategoryMutation({ feedIdList: feedIds, category })
             }}
           />
         ),

@@ -49,25 +49,30 @@ export class GitHubRequestError extends Error {
 }
 
 /**
- * Fetches the first page of GitHub releases, newest first. Drafts are kept so callers decide how
- * to treat them.
+ * Fetches the first page of GitHub releases, newest first, or all pages. Drafts are kept so callers
+ * decide how to treat them.
  */
 export async function fetchGitHubReleases(input: {
   owner: string
   repo: string
   token: string
   etag: string | null
+  allPages?: boolean
 }): Promise<GitHubRawReleaseListResult> {
   const userAgent = `folo-ota-worker/${input.owner}.${input.repo}`
+
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": userAgent,
+    "X-GitHub-Api-Version": "2022-11-28",
+    ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}),
+  }
 
   const response = await fetch(
     `https://api.github.com/repos/${input.owner}/${input.repo}/releases`,
     {
       headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": userAgent,
-        "X-GitHub-Api-Version": "2022-11-28",
-        ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}),
+        ...headers,
         ...(input.etag ? { "If-None-Match": input.etag } : {}),
       },
     },
@@ -77,6 +82,23 @@ export async function fetchGitHubReleases(input: {
     return { kind: "not-modified" }
   }
 
+  const releases = await readReleases(response)
+  let nextPage = input.allPages ? getNextPage(response) : null
+
+  while (nextPage) {
+    const page = await fetch(nextPage, { headers })
+    releases.push(...(await readReleases(page)))
+    nextPage = getNextPage(page)
+  }
+
+  return {
+    kind: "ok",
+    etag: response.headers.get("etag"),
+    releases,
+  }
+}
+
+async function readReleases(response: Response) {
   if (!response.ok) {
     throw new GitHubRequestError({
       status: response.status,
@@ -85,11 +107,12 @@ export async function fetchGitHubReleases(input: {
     })
   }
 
-  return {
-    kind: "ok",
-    etag: response.headers.get("etag"),
-    releases: (await response.json()) as GitHubRelease[],
-  }
+  return (await response.json()) as GitHubRelease[]
+}
+
+function getNextPage(response: Response) {
+  const link = response.headers.get("link")
+  return link?.match(/<(https:\/\/api\.github\.com\/[^>]+)>;\s*rel="next"/)?.[1] ?? null
 }
 
 export function toOtaReleaseSummaries(releases: readonly GitHubRelease[]): GitHubReleaseSummary[] {

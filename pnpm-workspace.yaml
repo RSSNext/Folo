@@ -1,5 +1,6 @@
 packages:
   - apps/*
+  - apps/landing/worker
   - packages/**/*
   - apps/desktop/layer/*
   - "!apps/mobile/native/example"

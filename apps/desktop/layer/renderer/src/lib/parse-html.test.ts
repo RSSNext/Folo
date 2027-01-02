@@ -68,4 +68,24 @@ describe("parseHtml iframe", () => {
       "https://example.com/widget",
     )
   })
+
+  test.each([true, false])(
+    "gives players without a scheme https while autoplay is %s",
+    async (autoPlayVideo) => {
+      mocks.autoPlayVideo = autoPlayVideo
+
+      const src = await renderIframeSrc(
+        `<iframe src="//player.bilibili.com/player.html?bvid=BV1xx411c7mD"></iframe>`,
+      )
+
+      expect(new URL(src!).origin).toBe("https://player.bilibili.com")
+    },
+  )
+
+  test("leaves out iframes without a web address", async () => {
+    for (const src of ["/widget.html", "widget.html", "app://folo.is/index.html", ""]) {
+      expect(await renderIframeSrc(`<iframe src="${src}"></iframe>`)).toBeUndefined()
+    }
+    expect(await renderIframeSrc(`<iframe></iframe>`)).toBeUndefined()
+  })
 })

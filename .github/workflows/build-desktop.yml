@@ -162,6 +162,17 @@ jobs:
         working-directory: apps/desktop
         run: pnpm build:electron-forge ${{ env.PROD == 'false' && '--mode=staging' || '' }}
 
+      # Builds of a release are the same code, and must not wait for a window
+      - name: Start the packaged app - Windows
+        if: runner.os == 'Windows' && env.PROD == 'false'
+        working-directory: apps/desktop
+        run: pnpm check:start "out/Folo Staging-win32-x64/Folo Staging.exe"
+
+      - name: Start the packaged app - Linux
+        if: runner.os == 'Linux' && env.PROD == 'false'
+        working-directory: apps/desktop
+        run: xvfb-run --auto-servernum pnpm check:start "out/Folo Staging-linux-x64/Folo Staging"
+
       - name: Build - macOS
         if: runner.os == 'macOS' && github.event.inputs.store != 'true'
         env:

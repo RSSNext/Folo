@@ -1,11 +1,23 @@
 import type { ReaderStylePayload } from "@follow/shared/settings/reader-style"
 import type { SpotlightRule } from "@follow/shared/spotlight"
+import { isOnboardingEntryUrl } from "@follow/store/constants/onboarding"
 import type { EntryModel } from "@follow/store/entry/types"
+import { isWithinMarkdownLimits, toHtmlAsWritten } from "@follow/utils/entry-markdown"
 
 import { SharedWebViewModule } from "./index"
 
 type WebViewEntryPayload = EntryModel & {
   spotlightRules?: SpotlightRule[]
+}
+
+/**
+ * The page takes an entry with such an address for Markdown. It belongs to the installed app, so an
+ * update over the air does not reach it, and what it is not to read has to be HTML before.
+ */
+const withReadableContent = (entry: WebViewEntryPayload): WebViewEntryPayload => {
+  const { content, url } = entry
+  if (!content || !isOnboardingEntryUrl(url) || isWithinMarkdownLimits(content)) return entry
+  return { ...entry, url: null, content: toHtmlAsWritten(content) }
 }
 
 /**
@@ -25,7 +37,7 @@ export const WebViewManager = {
    */
   setEntry(entry?: WebViewEntryPayload | null): void {
     if (!entry) return
-    const json = JSON.stringify(entry)
+    const json = JSON.stringify(withReadableContent(entry))
     SharedWebViewModule.dispatch?.("setEntry", json)
   },
 

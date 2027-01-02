@@ -31,6 +31,8 @@ export class AuthService extends IpcService {
   static override readonly groupName = "auth"
 
   private pendingTwoFactorCookieHeader: string | null = null
+  /** The push token is being deleted, which takes the session */
+  private pushTokenDeletion: Promise<void> | null = null
 
   private async getManagedCookieHeader(): Promise<string> {
     const mainWindow = WindowManager.getMainWindow()
@@ -242,7 +244,8 @@ export class AuthService extends IpcService {
   @IpcMethod()
   async signOut(): Promise<void> {
     try {
-      await deleteNotificationsToken()
+      this.pushTokenDeletion = deleteNotificationsToken()
+      await this.pushTokenDeletion
     } finally {
       // Clear the synced CLI login on sign out, even when the notification token can't be
       // removed, for example offline
@@ -252,19 +255,28 @@ export class AuthService extends IpcService {
     }
   }
 
+  /**
+   * @param token of the session, if the page knows it. It does not after signing in through the
+   * browser: only the cookie has it then.
+   */
   @IpcMethod()
   async signOutRemote(token?: string): Promise<void> {
+    // The page asks for both at once
+    await this.pushTokenDeletion?.catch(() => {})
+
+    const cookieHeader = token
+      ? buildBetterAuthSessionTokenCookieHeader(env.VITE_API_URL, token)
+      : await this.getManagedCookieHeader()
     await net
       .fetch(`${env.VITE_API_URL}/better-auth/sign-out`, {
         method: "POST",
         credentials: "omit",
-        headers: this.getAuthRequestHeaders(
-          token
-            ? {
-                Cookie: buildBetterAuthSessionTokenCookieHeader(env.VITE_API_URL, token),
-              }
-            : undefined,
-        ),
+        // The server refuses a request without a type, and the session would go on
+        headers: this.getAuthRequestHeaders({
+          "content-type": "application/json",
+          ...(cookieHeader && { Cookie: cookieHeader }),
+        }),
+        body: "{}",
       })
       .catch(() => {})
 

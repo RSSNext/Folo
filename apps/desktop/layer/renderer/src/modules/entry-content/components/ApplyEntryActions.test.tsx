@@ -71,7 +71,7 @@ const EntryContentLike = ({ entryId }: { entryId: string }) => {
         <ApplyEntryActions entryId={entryId} key={entryId} />
         <ReadabilityProbe entryId={entryId} />
       </article>
-      <SourceContentPanel src="about:blank" />
+      <SourceContentPanel src="https://example.com/source" />
     </>
   )
 }
@@ -104,6 +104,11 @@ describe("ApplyEntryActions", () => {
     ;(
       globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true
+    // The source content panel has an iframe, whose page is not wanted here
+    Object.assign(Reflect.get(window, "happyDOM").settings, {
+      disableIframePageLoading: true,
+      handleDisabledFileLoadingAsSuccess: true,
+    })
   })
 
   beforeEach(() => {

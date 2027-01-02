@@ -65,6 +65,9 @@ async function runSyncGitHubReleases(env: Env) {
     repo: env.GITHUB_REPO,
     token: env.GITHUB_TOKEN,
     etag: storedEtag ?? null,
+    // The first page has the newest 30 releases. As long as nothing is stored, the older ones that
+    // some runtime versions still get their update from have to come as well.
+    allPages: !storedEtag,
   })
 
   if (releasesResult.kind === "not-modified") {

@@ -25,6 +25,7 @@ import { useEntryContent, useEntryMediaInfo } from "../../hooks"
 import { AISummary } from "../AISummary"
 import { ContainerToc } from "../entry-content/accessories/ContainerToc"
 import { EntryRenderError } from "../entry-content/EntryRenderError"
+import { InboxEmailStyle } from "../entry-content/InboxEmailStyle"
 import { ReadabilityNotice } from "../entry-content/ReadabilityNotice"
 import { EntryAttachments } from "../EntryAttachments"
 import { EntryTitle } from "../EntryTitle"
@@ -91,6 +92,7 @@ export const ArticleLayout: React.FC<EntryLayoutProps> = ({
               />
             ) : (
               <ShadowDOM injectHostStyles={!isInbox}>
+                {isInbox && <InboxEmailStyle />}
                 {!!customCSS && <MemoedDangerousHTMLStyle>{customCSS}</MemoedDangerousHTMLStyle>}
 
                 <Renderer

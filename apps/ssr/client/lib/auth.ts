@@ -45,4 +45,4 @@ export const {
 
 export const forgetPassword = auth.authClient.requestPasswordReset
 
-export const { loginHandler } = auth
+export const { loginHandler, signInWithProvider } = auth
