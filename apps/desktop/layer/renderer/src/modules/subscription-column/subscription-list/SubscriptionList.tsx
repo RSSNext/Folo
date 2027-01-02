@@ -109,10 +109,7 @@ const SubscriptionImpl = ({
     () => ({
       attributes,
       listeners,
-      style: {
-        ...style,
-        willChange: "transform",
-      },
+      style,
     }),
     [attributes, listeners, style],
   )

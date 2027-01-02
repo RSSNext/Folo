@@ -290,7 +290,7 @@ export const EntryList: FC<EntryListProps> = memo(
               return (
                 <div
                   ref={rowVirtualizer.measureElement}
-                  className="absolute left-0 top-0 w-full will-change-transform"
+                  className="absolute left-0 top-0 w-full"
                   key={virtualRow.key}
                   data-index={virtualRow.index}
                   style={{
