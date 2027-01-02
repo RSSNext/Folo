@@ -638,6 +638,8 @@
   "integration.use_browser_fetch.label": "Use Browser Fetch",
   "integration.zotero.enable.description": "Show 'Save to Zotero' button if avilable.",
   "integration.zotero.enable.label": "Enable",
+  "integration.zotero.saveArticle.description": "Send the article body and image URLs to Zotero along with the webpage.",
+  "integration.zotero.saveArticle.label": "Save article as a note",
   "integration.zotero.title": "Zotero",
   "integration.zotero.token.description": "Zotero API token, you can get it here:",
   "integration.zotero.token.label": "Zotero API Token",

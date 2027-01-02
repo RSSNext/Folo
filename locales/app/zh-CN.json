@@ -190,6 +190,7 @@
   "entry_actions.saved_to_readeck": "已保存到 Readeck。",
   "entry_actions.saved_to_readwise": "已保存到 Readwise。",
   "entry_actions.saved_to_zotero": "已保存到 Zotero。",
+  "entry_actions.saved_to_zotero_without_note": "网页已保存到 Zotero，但未能保存正文笔记。",
   "entry_actions.saving_to_notion": "正在保存到 Notion…",
   "entry_actions.share": "分享",
   "entry_actions.star": "收藏",

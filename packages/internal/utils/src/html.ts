@@ -169,6 +169,37 @@ function rehypeTrimEndBrElement() {
   return trim
 }
 
+// Export static HTML without the embedded players, styles and SVG allowed in the reader.
+export const getArticleNoteHtml = (content: string, baseUrl?: string) => {
+  const pipeline = unified()
+    .use(rehypeParse, { fragment: true })
+    .use(rehypeSanitize, {
+      ...defaultSchema,
+      attributes: { a: ["href"], img: ["src", "alt"] },
+      strip: ["script", "style", "iframe", "svg", "math"],
+    })
+    .use(rehypeStringify)
+  const tree = pipeline.runSync(pipeline.parse(content))
+  let hasImage = false
+  visit(tree as CompatibleVisitTree, "element", (node) => {
+    const element = node as Element
+    if (element.tagName !== "a" && element.tagName !== "img") return
+    const attr = element.tagName === "img" ? "src" : "href"
+    const value = element.properties[attr]
+    delete element.properties[attr]
+    if (typeof value !== "string" || !value.trim()) return
+    try {
+      const url = new URL(value, baseUrl)
+      if (url.protocol !== "https:" && url.protocol !== "http:") return
+      element.properties[attr] = url.href
+      if (attr === "src") hasImage = true
+    } catch {
+      // Keep the link text or image description when the URL cannot be resolved.
+    }
+  })
+  return hasImage || toText(tree).trim() ? pipeline.stringify(tree) : ""
+}
+
 export const parseHtml = (content: string, options?: ParseHtmlOptions) => {
   const {
     renderInlineStyle = false,

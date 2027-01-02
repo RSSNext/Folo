@@ -143,6 +143,7 @@ export interface IntegrationSettings {
 
   //zotero
   enableZotero: boolean
+  zoteroSaveArticle: boolean
   zoteroUserID: string
   zoteroToken: string
 

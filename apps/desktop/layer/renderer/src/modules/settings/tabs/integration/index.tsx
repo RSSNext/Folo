@@ -248,6 +248,10 @@ export const SettingIntegration = () => {
               label: t("integration.zotero.enable.label"),
               description: t("integration.zotero.enable.description"),
             }),
+            defineSettingItem("zoteroSaveArticle", {
+              label: t("integration.zotero.saveArticle.label"),
+              description: t("integration.zotero.saveArticle.description"),
+            }),
             defineSettingItem("zoteroUserID", {
               label: t("integration.zotero.userID.label"),
               description: (

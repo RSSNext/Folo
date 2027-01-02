@@ -638,6 +638,8 @@
   "integration.use_browser_fetch.label": "ブラウザフェッチを使用",
   "integration.zotero.enable.description": "利用可能な場合、'Zoteroに保存'ボタンを表示します。",
   "integration.zotero.enable.label": "有効",
+  "integration.zotero.saveArticle.description": "ウェブページと一緒に記事の本文と画像の URL を Zotero に送信します。",
+  "integration.zotero.saveArticle.label": "記事をノートとして保存",
   "integration.zotero.title": "Zotero",
   "integration.zotero.token.description": "Zotero APIトークン。こちらで取得できます：",
   "integration.zotero.token.label": "Zotero APIトークン",

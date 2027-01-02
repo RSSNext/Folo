@@ -190,6 +190,7 @@
   "entry_actions.saved_to_readeck": "Readeck に保存されました。",
   "entry_actions.saved_to_readwise": "Readwise に保存されました。",
   "entry_actions.saved_to_zotero": "Zotero に保存されました。",
+  "entry_actions.saved_to_zotero_without_note": "ウェブページは Zotero に保存されましたが、記事のノートは保存できませんでした。",
   "entry_actions.saving_to_notion": "Notion に保存中…",
   "entry_actions.share": "共有",
   "entry_actions.star": "スター",
